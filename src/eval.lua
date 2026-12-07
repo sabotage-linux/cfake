@@ -4202,7 +4202,14 @@ function repl_emit_files(srcdir, builddir)
             segcmds[#segcmds+1] = sc
           else
             local parts = {}
-            for _, a in ipairs(seg) do parts[#parts+1] = shell_quote(expand_all(tostring(a), nil)) end
+            for _, a in ipairs(seg) do
+              local _e = expand_all(tostring(a), nil)
+              if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then
+                parts[#parts+1] = _e
+              else
+                parts[#parts+1] = shell_quote(_e)
+              end
+            end
             segcmds[#segcmds+1] = table.concat(parts, " ")
           end
         end
@@ -4235,7 +4242,11 @@ function repl_emit_files(srcdir, builddir)
               mk:write("\t$(Q)" .. _sc .. "\n")
             else
               local _parts = {}
-              for _, _a in ipairs(_seg) do _parts[#_parts+1] = shell_quote(expand_all(tostring(_a), nil)) end
+              for _, _a in ipairs(_seg) do
+                local _e = expand_all(tostring(_a), nil)
+                if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then _parts[#_parts+1] = _e
+                else _parts[#_parts+1] = shell_quote(_e) end
+              end
               mk:write("\t$(Q)" .. table.concat(_parts, " ") .. "\n")
             end
           end
