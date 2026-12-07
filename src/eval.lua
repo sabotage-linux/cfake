@@ -454,6 +454,17 @@ reg("find_package_message", function(args)
   local found = args[3]
   if truthy(found) then io.stdout:write("-- " .. details .. "\n") end
 end)
+-- check_required_components(<pkg>): from CMakePackageConfigHelpers; validates
+-- <pkg>_FIND_COMPONENTS against <pkg>_<comp>_FOUND. Ours: accept, set FOUND.
+reg("check_required_components", function(args)
+  local pkg = tostring(args[1] or "")
+  local up = pkg:upper()
+  local comps = list_of(get_var(up .. "_FIND_COMPONENTS") or "")
+  for _, c in ipairs(comps) do
+    local cf = get_var(up .. "_" .. c:upper() .. "_FOUND")
+    if cf == nil then cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = get_var(up .. "_FOUND") or "FALSE" end
+  end
+end)
 reg("cmake_minimum_required", function(args) end)
 reg("cmake_policy", function(args) end)
 reg("include_guard", function(args) end)
@@ -538,6 +549,11 @@ local function eval_condition(args)
   local function parse_primary()
     local tok = nextarg()
     if tok == nil then return false end
+    if tok == "(" then
+      local v = parse_expr()
+      if peek() == ")" then nextarg() end
+      return v
+    end
     local up = tostring(tok):upper()
     if up == "NOT" then return not parse_primary()
     elseif up == "DEFINED" then local n = nextarg(); return is_defined(n)
@@ -1026,6 +1042,14 @@ reg("get_filename_component", function(args)
     local base = nil
     for i = 4, #args do if args[i] == "BASE_DIR" then base = args[i+1] end end
     if path:sub(1,1) ~= "/" then path = (base or cur_dir().src) .. "/" .. path end
+    do
+      local _parts = {}
+      for _c in path:gmatch("[^/]+") do
+        if _c == ".." then table.remove(_parts)
+        elseif _c ~= "." and _c ~= "" then _parts[#_parts+1] = _c end
+      end
+      path = "/" .. table.concat(_parts, "/")
+    end
     set_var(outvar, path); return
   end
   set_var(outvar, get_path_component(tostring(path), tostring(mode or "NAME")))
@@ -1558,8 +1582,9 @@ local function substitute_config(text, at_only)
       if rest:match("^%s*$") then return "#define " .. name else return "#define " .. name .. rest end
     else return "/* #undef " .. name .. " */" end
   end)
-  text = text:gsub("@PACKAGE_INIT@", "# cmake-repl PACKAGE_INIT: prefix-relative paths follow\nset(PACKAGE_PREFIX_DIR \"\"")
+  text = text:gsub("@PACKAGE_INIT@", "# cmake-repl PACKAGE_INIT\nget_filename_component(PACKAGE_PREFIX_DIR \"\001LCDBG001/../../.." .. "\" ABSOLUTE)")
   if not at_only then text = expand_vars(text) end
+  text = text:gsub("\001LCDBG001", "${CMAKE_CURRENT_LIST_DIR}")
   text = text:gsub("@([%w_]+)@", function(name) local v = get_var(name); if v == nil then return "" end; return tostring(v) end)
   return text
 end
@@ -2307,7 +2332,7 @@ local function do_execute_nodes(nodes, lo, hi)
                   set_var("PACKAGE_" .. eargs[m], _pv) end
               elseif eargs[k] == "@ONLY" then atonly = true end
             end
-            write_all(output, substitute_config(data, atonly))
+            write_all(output, substitute_config(data, true))
             gen_headers[#gen_headers+1] = tostring(output)
           end
         elseif cmd == "write_basic_package_version_file" then
@@ -2581,7 +2606,11 @@ reg("find_package", function(args)
     local dirs2 = {}
     local pfx2 = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
     if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/lib/cmake/" .. pkg2 end
-    for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do dirs2[#dirs2+1] = d .. "/lib/cmake/" .. pkg2 end
+    for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do
+      dirs2[#dirs2+1] = d .. "/lib/cmake/" .. pkg2
+      dirs2[#dirs2+1] = d .. "/share/cmake/" .. pkg2
+    end
+    if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/share/cmake/" .. pkg2 end
     dirs2[#dirs2+1] = REPL_SRCDIR .. "/" .. pkg2
     dirs2[#dirs2+1] = REPL_BUILDDIR
     for _, d in ipairs(dirs2) do
@@ -2629,9 +2658,16 @@ reg("find_package", function(args)
   -- config mode: look for <pkg>Config.cmake under prefix/lib/cmake/<pkg>, build dirs, CMAKE_PREFIX_PATH
   local search_dirs = {}
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
-  if prefix ~= "" then search_dirs[#search_dirs+1] = prefix .. "/lib/cmake/" .. pkg
+  if prefix ~= "" then
+    search_dirs[#search_dirs+1] = prefix .. "/lib/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = prefix .. "/share/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = prefix .. "/CMake"
   end
-  for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg end
+  for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do
+    search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = d .. "/share/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = d .. "/CMake"
+  end
   search_dirs[#search_dirs+1] = REPL_SRCDIR .. "/" .. pkg
   local cfg = nil
   for _, d in ipairs(search_dirs) do
@@ -2895,9 +2931,11 @@ local function parse_install_args(args)
     elseif a == "MESSAGE_NEVER" or a == "MESSAGE_LAZY" or a == "OPTIONAL" or a == "EXCLUDE_FROM_ALL" or a == "IMPORTED_RUNTIME_ARTIFACTS" then i = i + 1
     elseif a == "EXPORT_PACKAGE_DEPENDENCIES" then i = i + 1
     else
-      if mode == "TARGETS" then rec.targets[#rec.targets+1] = a
-      elseif mode == "FILES" then rec.files[#rec.files+1] = a
-      elseif mode == "DIRECTORY" then rec.directories[#rec.directories+1] = a end
+      if a ~= "" then
+        if mode == "TARGETS" then for _, part in ipairs(list_of(a)) do rec.targets[#rec.targets+1] = part end
+        elseif mode == "FILES" then for _, part in ipairs(list_of(a)) do rec.files[#rec.files+1] = part end
+        elseif mode == "DIRECTORY" then for _, part in ipairs(list_of(a)) do rec.directories[#rec.directories+1] = part end end
+      end
       i = i + 1
     end
   end
@@ -3995,6 +4033,10 @@ function repl_emit_files(srcdir, builddir)
           local incs = {}
           for _, x in ipairs(t.includes_pub or {}) do
             local sx = tostring(x)
+            local _bi = sx:match("^%$<BUILD_INTERFACE:(.*)>$")
+            local _ii = sx:match("^%$<INSTALL_INTERFACE:(.*)>$")
+            if _ii then sx = _ii
+            elseif _bi then sx = _bi end
             -- never bake build/source tree paths into an installed description;
             -- pkg-config Cflags (or the consumer's CPPFLAGS) carry the real -I.
             if not sx:find(REPL_BUILDDIR, 1, true) and not sx:find(REPL_SRCDIR, 1, true) then incs[#incs+1] = sx end
