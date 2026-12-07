@@ -343,6 +343,57 @@ reg("cmake_dependent_option", function(args)
   if not ok then cur_scope()[name] = tostring(force_val) end
 end)
 
+-- cmake_parse_arguments(<prefix> "<opts>" "<one>" "<multi>" args...)
+-- Sets <prefix>_<OPT>=TRUE, <prefix>_<ONE>=value, <prefix>_<MULTI>=a;b,
+-- <prefix>_UNPARSED_ARGUMENTS, <prefix>_KEYWORDS_MISSING_VALUES.
+reg("cmake_parse_arguments", function(args)
+  local prefix = tostring(args[1] or "ARG")
+  local opts = {}
+  for _, x in ipairs(list_of(tostring(args[2] or ""))) do opts[x] = true end
+  local one = {}
+  for _, x in ipairs(list_of(tostring(args[3] or ""))) do one[x] = true end
+  local multi = {}
+  for _, x in ipairs(list_of(tostring(args[4] or ""))) do multi[x] = true end
+  local optstate, onestate, multistate = {}, {}, {}
+  local unparsed, missing = {}, {}
+  -- tail args may arrive ;-joined (single ${ARGN} expansion): flatten first
+  do
+    local flat = {}
+    for _i = 5, #args do for _, _part in ipairs(list_of(tostring(args[_i]))) do flat[#flat+1] = _part end end
+    for _i = 5, #args do args[_i] = nil end
+    for _i, _v in ipairs(flat) do args[4 + _i] = _v end
+  end
+  local i = 5
+  local cur = nil
+  while i <= #args do
+    local a = tostring(args[i])
+    if opts[a] then
+      optstate[a] = "TRUE"; cur = nil; i = i + 1
+    elseif one[a] then
+      if args[i+1] ~= nil and not opts[tostring(args[i+1])] and not one[tostring(args[i+1])] and not multi[tostring(args[i+1])] then
+        onestate[a] = tostring(args[i+1]); i = i + 2
+      else
+        missing[#missing+1] = a; onestate[a] = ""; i = i + 1
+      end
+      cur = nil
+    elseif multi[a] then
+      cur = a; multistate[a] = multistate[a] or {}; i = i + 1
+    elseif cur then
+      multistate[cur][#multistate[cur]+1] = a; i = i + 1
+    else
+      unparsed[#unparsed+1] = a; i = i + 1
+    end
+  end
+  for k in pairs(opts) do set_var(prefix .. "_" .. k, optstate[k] or "FALSE") end
+  for k in pairs(one) do set_var(prefix .. "_" .. k, onestate[k] or "") end
+  for k in pairs(multi) do set_var(prefix .. "_" .. k, join_list(multistate[k] or {})) end
+  set_var(prefix .. "_UNPARSED_ARGUMENTS", join_list(unparsed))
+  set_var(prefix .. "_KEYWORDS_MISSING_VALUES", join_list(missing))
+end)
+-- FeatureSummary commands (normally from include(FeatureSummary); ECM docs call them bare)
+reg("add_feature_info", function(args) end)
+reg("set_package_properties", function(args) end)
+reg("feature_summary", function(args) end)
 reg("cmake_minimum_required", function(args) end)
 reg("cmake_policy", function(args) end)
 reg("include_guard", function(args) end)
@@ -455,11 +506,11 @@ local function eval_condition(args)
           return ere_find(_lhs, tostring(rhs))
         elseif uop == "IN" then -- tok IN list : args are list elements after? cmake: <value> IN <list> ; list is single var-expanded string
           return false
-        elseif uop == "VERSION_LESS" then return version_cmp(tostring(tok), tostring(rhs)) < 0
-        elseif uop == "VERSION_GREATER" then return version_cmp(tostring(tok), tostring(rhs)) > 0
-        elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) >= 0
-        elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) <= 0
-        elseif uop == "VERSION_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) == 0
+        elseif uop == "VERSION_LESS" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) < 0
+        elseif uop == "VERSION_GREATER" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) > 0
+        elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) >= 0
+        elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) <= 0
+        elseif uop == "VERSION_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) == 0
         elseif uop == "LESS_EQUAL" then return (tonumber(tok) or 0) <= (tonumber(rhs) or 0)
         elseif uop == "GREATER_EQUAL" then return (tonumber(tok) or 0) >= (tonumber(rhs) or 0)
         elseif uop == "IS_NEWER_THAN" then return false
@@ -1416,6 +1467,7 @@ local function substitute_config(text, at_only)
       if rest:match("^%s*$") then return "#define " .. name else return "#define " .. name .. rest end
     else return "/* #undef " .. name .. " */" end
   end)
+  text = text:gsub("@PACKAGE_INIT@", "# cmake-repl PACKAGE_INIT: prefix-relative paths follow\nset(PACKAGE_PREFIX_DIR \"\"")
   if not at_only then text = expand_vars(text) end
   text = text:gsub("@([%w_]+)@", function(name) local v = get_var(name); if v == nil then return "" end; return tostring(v) end)
   return text
@@ -2076,17 +2128,26 @@ local function do_execute_nodes(nodes, lo, hi)
         -- unknown command: try module-less fallback for common no-ops, else fatal with helpful message
         local noop = {cmake_language=1, cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
           define_property=1, get_cmake_property=1, get_directory_property=1, set_directory_properties=1,
-          variable_watch=1, trace=1, write_file=1, configure_package_config_file=1}
+          variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1}
         if cmd == "configure_package_config_file" then
           -- minimal: input output [INSTALL_DESTINATION ...] [PATH_VARS ...] [@ONLY]
           local input, output = eargs[1], eargs[2]
+          if input and input:sub(1,1) ~= "/" and not file_exists(input) then
+            local cand = cur_dir().src .. "/" .. input
+            if file_exists(cand) then input = cand end
+          end
+          if output and output:sub(1,1) ~= "/" then output = cur_dir().bin .. "/" .. output end
           local data = read_all(input)
           if data then
             local pathvars = {}
             local atonly = false
             for k = 3, #eargs do
               if eargs[k] == "PATH_VARS" then
-                for m = k + 1, #eargs do if eargs[m] == "INSTALL_DESTINATION" or eargs[m] == "@ONLY" or eargs[m] == "NO_SET_AND_CHECK_MACRO" or eargs[m] == "NO_CHECK_REQUIRED_COMPONENTS_MACRO" then break end; set_var(eargs[m], get_var(eargs[m]) or eargs[m]) end
+                for m = k + 1, #eargs do if eargs[m] == "INSTALL_DESTINATION" or eargs[m] == "@ONLY" or eargs[m] == "NO_SET_AND_CHECK_MACRO" or eargs[m] == "NO_CHECK_REQUIRED_COMPONENTS_MACRO" then break end
+                  local _pv = get_var(eargs[m]) or ""
+                  local _pfx = get_var("CMAKE_INSTALL_PREFIX") or ""
+                  if _pfx ~= "" and _pv:sub(1, #_pfx + 1) == _pfx .. "/" then _pv = _pv:sub(#_pfx + 2) end
+                  set_var("PACKAGE_" .. eargs[m], _pv) end
               elseif eargs[k] == "@ONLY" then atonly = true end
             end
             write_all(output, substitute_config(data, atonly))
