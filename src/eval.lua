@@ -332,8 +332,9 @@ reg("set", function(args, ctx)
     if a == "FORCE" then force = true end
   end
   if is_cache then
-    -- set(VAR val CACHE TYPE "doc" [FORCE])
-    local val = rest[1] ~= nil and tostring(rest[1]) or ""
+    -- set(VAR val CACHE TYPE "doc" [FORCE]) | set(VAR CACHE TYPE "doc")
+    local val = ""
+    if rest[1] ~= "CACHE" then val = rest[1] ~= nil and tostring(rest[1]) or "" end
     local ctype, cdoc = "STRING", ""
     for i, a in ipairs(rest) do
       if a == "CACHE" then ctype = rest[i+1] or "STRING"; cdoc = rest[i+2] or "" end
@@ -634,12 +635,47 @@ local function ere_find(s, pat)
     for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, "") end
     return false
   end
-  local lp = ere_to_lua(pat)
-  local caps = { s:match(lp) }
-  local a, b = s:find(lp)
-  set_var("CMAKE_MATCH_0", (a and s:sub(a, b)) or "")
-  for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
-  return a ~= nil
+  local function try_pat(patstr)
+    local lp = ere_to_lua(patstr)
+    local caps = { s:match(lp) }
+    local a, b = s:find(lp)
+    if a then
+      set_var("CMAKE_MATCH_0", s:sub(a, b))
+      for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
+      return true
+    end
+    return false
+  end
+  if try_pat(pat) then return true end
+  -- optional groups "(...)?" have no Lua equivalent: try removing them
+  local function strip_opt_groups(ps)
+    local out, i = {}, 1
+    while i <= #ps do
+      -- find "(...)?" pattern: '(' ... matching ')' followed by '?'
+      if ps:sub(i, i) == "(" then
+        local depth, j = 0, i
+        while j <= #ps do
+          local c = ps:sub(j, j)
+          if c == "(" then depth = depth + 1
+          elseif c == ")" then depth = depth - 1; if depth == 0 then break end end
+          j = j + 1
+        end
+        if ps:sub(j+1, j+1) == "?" then
+          i = j + 2  -- skip group and '?'
+        else
+          out[#out+1] = ps:sub(i, j); i = j + 1
+        end
+      else
+        out[#out+1] = ps:sub(i, i); i = i + 1
+      end
+    end
+    return table.concat(out)
+  end
+  local stripped = strip_opt_groups(tostring(pat))
+  if stripped ~= pat and try_pat(stripped) then return true end
+  set_var("CMAKE_MATCH_0", "")
+  for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, "") end
+  return false
 end
 S.ere_find = ere_find
 local function eval_condition(args)
@@ -676,9 +712,11 @@ local function eval_condition(args)
       if binops[uop] then
         nextarg()
         local rhs = nextarg()
-        if uop == "EQUAL" then return tonumber(tok) == tonumber(rhs)
-        elseif uop == "LESS" then return (tonumber(tok) or 0) < (tonumber(rhs) or 0)
-        elseif uop == "GREATER" then return (tonumber(tok) or 0) > (tonumber(rhs) or 0)
+        local _ltok = tostring(get_var(tostring(tok)) or tok)
+        local _rtok = tostring(get_var(tostring(rhs)) or rhs)
+        if uop == "EQUAL" then return tonumber(_ltok) == tonumber(_rtok)
+        elseif uop == "LESS" then return (tonumber(_ltok) or 0) < (tonumber(_rtok) or 0)
+        elseif uop == "GREATER" then return (tonumber(_ltok) or 0) > (tonumber(_rtok) or 0)
         elseif uop == "STREQUAL" then return tostring(get_var(tostring(tok)) or tok) == tostring(get_var(tostring(rhs)) or rhs)
         elseif uop == "MATCHES" then
           local _lhs = tostring(get_var(tostring(tok)) or tok)
@@ -690,14 +728,14 @@ local function eval_condition(args)
         elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) >= 0
         elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) <= 0
         elseif uop == "VERSION_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) == 0
-        elseif uop == "LESS_EQUAL" then return (tonumber(tok) or 0) <= (tonumber(rhs) or 0)
-        elseif uop == "GREATER_EQUAL" then return (tonumber(tok) or 0) >= (tonumber(rhs) or 0)
+        elseif uop == "LESS_EQUAL" then return (tonumber(_ltok) or 0) <= (tonumber(_rtok) or 0)
+        elseif uop == "GREATER_EQUAL" then return (tonumber(_ltok) or 0) >= (tonumber(_rtok) or 0)
         elseif uop == "IS_NEWER_THAN" then return false
         end
       end
       if uop == "IN_LIST" then
         nextarg(); local lst = nextarg()
-        for _, x in ipairs(list_of(lst)) do if x == tostring(tok) then return true end end
+        for _, x in ipairs(list_of(lst)) do if x == tostring(get_var(tostring(tok)) or tok) then return true end end
         return false
       end
     end
@@ -846,8 +884,37 @@ reg("string", function(args)
       local outvar, pat = args[4], args[3]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
-      local lp = tostring(pat):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s")
-      local out = {}; for m in s:gmatch(lp) do out[#out+1] = m end
+      local out = {}
+      -- try each ERE alternative separately, collecting whole-match substrings in order
+      do
+        local alts = {}
+        local cur, depth, esc = "", 0, false
+        local patstr = tostring(pat)
+        for i = 1, #patstr do
+          local c = patstr:sub(i, i)
+          if esc then cur = cur .. c; esc = false
+          elseif c == "\\" then cur = cur .. c; esc = true
+          elseif c == "(" then depth = depth + 1; cur = cur .. c
+          elseif c == ")" then depth = depth - 1; cur = cur .. c
+          elseif c == "|" and depth == 0 then alts[#alts+1] = cur; cur = ""
+          else cur = cur .. c end
+        end
+        alts[#alts+1] = cur
+        local hits = {}
+        for _, alt in ipairs(alts) do
+          local lp = ere_to_lua(alt)
+          local pos = 1
+          while pos <= #s do
+            local a, b = s:find(lp, pos)
+            if not a then break end
+            hits[#hits+1] = {a, s:sub(a, b)}
+            pos = b + 1
+            if b < a then pos = a + 1 end
+          end
+        end
+        table.sort(hits, function(x, y) return x[1] < y[1] end)
+        for _, h in ipairs(hits) do out[#out+1] = h[2] end
+      end
       set_var(outvar, join_list(out))
     end
   elseif sub == "TOLOWER" then
@@ -1004,31 +1071,72 @@ reg("file", function(args)
     set_var(outvar, join_list(uniq))
   elseif sub == "GLOB_RECURSE" then
     local outvar = args[2]; local pats = {}
-    for i = 3, #args do if args[i] ~= "FOLLOW_SYMLINKS" and args[i] ~= "LIST_DIRECTORIES" and args[i] ~= "RELATIVE" then pats[#pats+1] = args[i] end end
+    local _follow = false
+    local _i = 3
+    while _i <= #args do
+      local _a = args[_i]
+      if _a == "FOLLOW_SYMLINKS" then _follow = true; _i = _i + 1
+      elseif _a == "LIST_DIRECTORIES" then _i = _i + 1
+      elseif _a == "RELATIVE" then _i = _i + 2
+      else pats[#pats+1] = _a; _i = _i + 1 end
+    end
     local rel = nil
     for i = 3, #args - 1 do if args[i] == "RELATIVE" then rel = args[i+1] end end
     local results = {}
     for _pi, _pp in ipairs(pats) do if _pp:sub(1,1) ~= "/" then pats[_pi] = cur_dir().src .. "/" .. _pp end end
+    local function _glob_to_lua(pat)
+      local out = "^"
+      for _ci = 1, #pat do
+        local _c = pat:sub(_ci, _ci)
+        if _c == "*" then out = out .. ".*"
+        elseif _c == "?" then out = out .. "."
+        elseif _c:match("[%(%)%.%+%-%[%]%^%$]") then out = out .. "%" .. _c
+        else out = out .. _c end
+      end
+      return out .. "$"
+    end
     for _, pat in ipairs(pats) do
       if pat ~= rel then
-        local base = basename(pat); local root = dirname(pat)
-        local h = io.popen("find -- '" .. root:gsub("'", "'\\''") .. "' -name '" .. base:gsub("'", "'\\''") .. "' 2>/dev/null | sort")
-        if h then for line in h:lines() do results[#results+1] = line end; h:close() end
+        -- static prefix dir: up to first component containing * ? [
+        local _root = pat
+        do
+          local _parts = {}
+          for _comp in pat:gmatch("[^/]+") do
+            if _comp:find("[*?%[]") then break end
+            _parts[#_parts+1] = _comp
+          end
+          _root = "/" .. table.concat(_parts, "/")
+          if _root == "/" then _root = pat:sub(1,1) == "/" and "/" or "." end
+        end
+        local _basepat = basename(pat)
+        local _luapat = _glob_to_lua(_basepat)
+        local _h = io.popen("find -- '" .. _root:gsub("'", "'\\''") .. "' -type f 2>/dev/null | sort")
+        if _h then
+          for _line in _h:lines() do
+            if basename(_line):match(_luapat) then results[#results+1] = _line end
+          end
+          _h:close()
+        end
         for _, f in ipairs(ls_glob(pat)) do
           local dup = false; for _, r in ipairs(results) do if r == f then dup = true end end
           if not dup then results[#results+1] = f end
         end
       end
     end
+    do
+      local _seen = {}; local _uniq = {}
+      for _, _r in ipairs(results) do if not _seen[_r] then _seen[_r] = true; _uniq[#_uniq+1] = _r end end
+      results = _uniq
+    end
     table.sort(results)
     if rel then for i, r in ipairs(results) do if r:sub(1, #rel + 1) == rel .. "/" then results[i] = r:sub(#rel + 2) end end end
     set_var(outvar, join_list(results))
   elseif sub == "WRITE" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    write_all(path, table.concat(parts, ""))
+    write_all(path, (table.concat(parts, ""):gsub("\001", ";")))
   elseif sub == "APPEND" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    local f = io.open(path, "a"); if f then f:write(table.concat(parts, "")); f:close() end
+    local f = io.open(path, "a"); if f then f:write((table.concat(parts, ""):gsub("\001", ";"))); f:close() end
   elseif sub == "READ" then
     local path, outvar = args[2], args[3]
     local data = read_all(path) or ""
@@ -1043,13 +1151,22 @@ reg("file", function(args)
   elseif sub == "MAKE_DIRECTORY" then
     for i = 2, #args do mkdir_p2(args[i]) end
   elseif sub == "COPY" then
-    -- file(COPY src... DESTINATION dir [FILES_MATCHING ...] [PATTERN ...])
+    -- file(COPY src... DESTINATION dir [FILES_MATCHING ...] [PATTERN ...]
+    --      [FILE_PERMISSIONS perm...] [DIRECTORY_PERMISSIONS perm...])
     local dest = nil; local srcs = {}
-    for i = 2, #args do
-      if args[i] == "DESTINATION" then dest = args[i+1]
-      elseif args[i] == "FILES_MATCHING" or args[i] == "PATTERN" or args[i] == "USE_SOURCE_PERMISSIONS" then
-        -- skip pattern args crudely: copy all files (tests dir inputs)
-      else srcs[#srcs+1] = args[i] end
+    local _ci = 2
+    while _ci <= #args do
+      local _ca = args[_ci]
+      if _ca == "DESTINATION" then dest = args[_ci+1]; _ci = _ci + 2
+      elseif _ca == "FILES_MATCHING" or _ca == "USE_SOURCE_PERMISSIONS" then
+        _ci = _ci + 1
+      elseif _ca == "PATTERN" then
+        _ci = _ci + 2
+        if args[_ci] == "EXCLUDE" then _ci = _ci + 1 end
+      elseif _ca == "FILE_PERMISSIONS" or _ca == "DIRECTORY_PERMISSIONS" then
+        _ci = _ci + 1
+        while _ci <= #args and tostring(args[_ci]):match("^[A-Z_]+$") and args[_ci] ~= "DESTINATION" and args[_ci] ~= "PATTERN" and args[_ci] ~= "FILES_MATCHING" do _ci = _ci + 1 end
+      else srcs[#srcs+1] = _ca; _ci = _ci + 1 end
     end
     if dest then
       mkdir_p2(dest)
@@ -1330,6 +1447,13 @@ reg("project", function(args)
   set_var("CMAKE_PROJECT_NAME", name)
   set_var("PROJECT_SOURCE_DIR", cur.src)
   set_var("PROJECT_BINARY_DIR", cur.bin)
+  set_var(name .. "_SOURCE_DIR", cur.src)
+  set_var(name .. "_BINARY_DIR", cur.bin)
+  if #scopes > 1 then
+    scopes[#scopes-1][name .. "_SOURCE_DIR"] = cur.src
+    scopes[#scopes-1][name .. "_BINARY_DIR"] = cur.bin
+  end
+  set_var(name .. "_VERSION", version)
   -- version parts
   local parts = {}
   for n in version:gmatch("[^%.]+") do parts[#parts+1] = n end
@@ -1363,7 +1487,17 @@ local function add_target(name, ttype, srcs, ctx)
     local _to = tostring(part):match("^%$<TARGET_OBJECTS:(.+)>$")
     if _to then
       local _ot = targets[resolve_target(_to)]
-      if _ot then for _, _os in ipairs(_ot.sources or {}) do t.sources[#t.sources+1] = _os end end
+      if _ot then
+        t._from_obj = t._from_obj or {}
+        for _, _os in ipairs(_ot.sources or {}) do
+          local _oss = tostring(_os)
+          if _oss:sub(1,1) ~= "/" and _ot.dir_src and _oss:sub(1, #_ot.dir_src + 1) ~= _ot.dir_src .. "/" then
+            _oss = _ot.dir_src .. "/" .. _oss
+          end
+          t._from_obj[_oss] = _ot.name
+          t.sources[#t.sources+1] = _oss
+        end
+      end
     else
       t.sources[#t.sources+1] = part
     end
@@ -1479,7 +1613,26 @@ reg("add_custom_target", function(args)
       i = i + 1
     end
   end
-  customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, depends = depends, byproducts = byproducts, dir = cur_dir()}
+  local _segments = {}
+  do
+    local _in_cmd = false
+    local _cur = {}
+    for _, _a in ipairs(args) do
+      if _a == "COMMAND" then
+        if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _cur = {} end
+        _in_cmd = true
+      elseif _in_cmd then
+        if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" then
+          _in_cmd = false
+        else
+          _cur[#_cur+1] = _a
+        end
+      end
+    end
+    if #_cur > 0 then _segments[#_segments+1] = _cur end
+    if #_segments == 0 then _segments = {command} end
+  end
+  customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir()}
   custom_targets[tostring(name)] = true
 end)
 reg("add_custom_command", function(args)
@@ -1508,12 +1661,34 @@ reg("add_custom_command", function(args)
       i = i + 1
     end
   end
-  -- multiple COMMAND segments: cmake allows COMMAND c1 ... COMMAND c2 ... ; our loops already collect all into one list with 'COMMAND' tokens consumed; join with && at emit time needs markers. Accept limitation: treat as one command (scripts rarely chain).
+  -- multiple COMMAND segments preserved as segments list for emission joined by &&
+  local segments = {}
+  do
+    local curseg = {}
+    -- command[] currently has COMMAND keywords stripped; re-split not possible here.
+    -- Instead handled below by re-scanning args for COMMAND boundaries.
+    local in_cmd = false
+    for _, a in ipairs(args) do
+      if a == "COMMAND" then
+        if in_cmd and #curseg > 0 then segments[#segments+1] = curseg; curseg = {} end
+        in_cmd = true
+      elseif in_cmd then
+        -- stop collecting at mode keywords that end the command list
+        if a == "OUTPUT" or a == "DEPENDS" or a == "BYPRODUCTS" or a == "COMMENT" or a == "WORKING_DIRECTORY" or a == "VERBATIM" or a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" or a == "MAIN_DEPENDENCY" or a == "TARGET" or a == "POST_BUILD" or a == "PRE_BUILD" or a == "PRE_LINK" then
+          in_cmd = false
+        else
+          curseg[#curseg+1] = a
+        end
+      end
+    end
+    if #curseg > 0 then segments[#segments+1] = curseg end
+    if #segments == 0 then segments = {command} end
+  end
   if target_mode then
-    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir}
+    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir}
   else
     if main_dep then depends[#depends+1] = main_dep end
-    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, dir = cur_dir(), workdir = workdir, comment = comment}
+    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment}
   end
 end)
 reg("add_dependencies", function(args)
@@ -1610,8 +1785,18 @@ reg("target_sources", function(args)
   local t = targets[resolve_target(args[1])]
   if not t then return end
   local items = scope_items(args, 2)
-  for _, col in pairs(items) do for _, x in ipairs(col) do for _, part in ipairs(list_of(tostring(x))) do t.sources[#t.sources+1] = part end end end
-  -- FILE_SET ... ignore already consumed as source-ish; acceptable
+  for _, col in pairs(items) do for _, x in ipairs(col) do for _, part in ipairs(list_of(tostring(x))) do
+    local _to = tostring(part):match("^%$<TARGET_OBJECTS:(.+)>$")
+    if _to then
+      local _ot = targets[resolve_target(_to)]
+      if _ot then t._from_obj = t._from_obj or {}; for _, _os in ipairs(_ot.sources or {}) do
+        local _oss = tostring(_os)
+        if _oss:sub(1,1) ~= "/" and _ot.dir_src and _oss:sub(1, #_ot.dir_src + 1) ~= _ot.dir_src .. "/" then _oss = _ot.dir_src .. "/" .. _oss end
+        t._from_obj[_oss] = _ot.name
+        t.sources[#t.sources+1] = _oss
+      end end
+    else t.sources[#t.sources+1] = part end
+  end end end
 end)
 reg("target_link_directories", function(args)
   local t = targets[resolve_target(args[1])]; if not t then return end
@@ -1800,7 +1985,13 @@ reg("execute_process", function(args)
     else i = i + 1 end
   end
   if #command == 0 then return end
-  local out, rc = repl.execute(command)
+  local _exec_cmd = command
+  if workdir and workdir ~= "" then
+    local _parts = {}
+    for _, _a in ipairs(command) do _parts[#_parts+1] = shell_quote_early(tostring(_a)) end
+    _exec_cmd = {"sh", "-c", "cd -- " .. shell_quote_early(tostring(workdir)) .. " && exec " .. table.concat(_parts, " ")}
+  end
+  local out, rc = repl.execute(_exec_cmd)
   if strip and out then out = out:gsub("%s+$", "") end
   if outvar then set_var(outvar, out or "") end
   if errvar then set_var(errvar, "") end
@@ -1862,11 +2053,17 @@ reg_check("check_symbol_exists", function(args)
   local sym, header, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
   local code = ""
+  local _tcflags = tostring(S.tc and S.tc.CFLAGS or "") .. " " .. tostring(S.tc and S.tc.CXXFLAGS or "") .. " " .. tostring(S.tc and S.tc.CPPFLAGS or "")
+  if _tcflags:find("_GNU_SOURCE", 1, true) then code = code .. "#define _GNU_SOURCE 1\n" end
   if header and header ~= ""  then
     for _, h in ipairs(list_of(header)) do code = code .. "#include <" .. h .. ">\n" end
   end
   code = code .. "int main(void){ return (int)(long)" .. tostring(sym) .. "; }\n"
   local ok = repl.probe_link(false, code, req_extra())
+  if not ok then
+    local _code2 = code:gsub("int main%(void%)", "int main()")
+    ok = repl.probe_link(true, _code2, req_extra())
+  end
   set_check_result(var, ok and "1" or "")
 end)
 reg_check("check_library_exists", function(args)
@@ -1906,6 +2103,22 @@ reg_check("check_c_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   local ok = repl.probe_compile(false, tostring(code), "")
+  set_check_result(var, ok and "1" or "")
+end)
+reg_check("check_include_file_cxx", function(args)
+  local header, var = args[1], args[2]
+  if get_var(var) ~= nil then return end
+  local code = "#include <" .. tostring(header) .. ">\nint main(){return 0;}\n"
+  local ok = repl.probe_compile(true, code, "")
+  set_check_result(var, ok and "1" or "")
+end)
+reg_check("check_include_files_cxx", function(args)
+  local headers, var = args[1], args[2]
+  if get_var(var) ~= nil then return end
+  local code = ""
+  for _, h in ipairs(list_of(headers)) do code = code .. "#include <" .. h .. ">\n" end
+  code = code .. "int main(){return 0;}\n"
+  local ok = repl.probe_compile(true, code, "")
   set_check_result(var, ok and "1" or "")
 end)
 reg_check("check_cxx_symbol_exists", function(args)
@@ -1952,14 +2165,25 @@ reg_check("check_type_size", function(args)
   if get_var(var) ~= nil then return end
   local is_cxx = false
   for i = 3, #args do if args[i] == "LANGUAGE" and args[i+1] and args[i+1]:upper():find("CXX") then is_cxx = true end end
+  local _builtin_only = false
+  for i = 3, #args do if args[i] == "BUILTIN_TYPES_ONLY" then _builtin_only = true end end
   local found = nil
   for n = 1, 16 do
-    local code = "int arr[sizeof(" .. tostring(typ) .. ") == " .. n .. " ? 1 : -1];\nint main(void){return 0;}\n"
-    if is_cxx then code = "int arr[sizeof(" .. tostring(typ) .. ") == " .. n .. " ? 1 : -1];\nint main(){return 0;}\n" end
+    local code = ""
+    if not _builtin_only and not is_cxx then
+      code = "#include <sys/types.h>\n#include <stdint.h>\n#include <stddef.h>\n"
+    elseif not _builtin_only and is_cxx then
+      code = "#include <cstdint>\n#include <cstddef>\n"
+    end
+    local _ri = get_var("CMAKE_REQUIRED_INCLUDES") or ""
+    if _ri ~= "" then for _, _h in ipairs(list_of(_ri)) do code = code .. "#include <" .. tostring(_h) .. ">\n" end end
+    code = code .. "int arr[sizeof(" .. tostring(typ) .. ") == " .. n .. " ? 1 : -1];\n"
+    code = code .. (is_cxx and "int main(){return 0;}\n" or "int main(void){return 0;}\n")
     if repl.probe_compile(is_cxx, code, "") then found = n; break end
   end
-  set_var(var, found and tostring(found) or "")
-  set_var(var .. "_COMPILED", found and "TRUE" or "FALSE")
+  set_check_result(var, found and tostring(found) or "")
+  set_check_result("HAVE_" .. tostring(var), found and "1" or "")
+  set_check_result(var .. "_COMPILED", found and "TRUE" or "FALSE")
 end)
 reg_check("check_struct_has_member", function(args)
   local struct, member, header, var = args[1], args[2], args[3], args[4]
@@ -2189,6 +2413,9 @@ local function parse_file(path)
         if depth == 0 then adv(); break end
         depth = depth - 1
         raw_parts[#raw_parts+1] = adv()
+      elseif c == "\\" then
+        raw_parts[#raw_parts+1] = adv()
+        if i <= n then raw_parts[#raw_parts+1] = adv() end
       else
         raw_parts[#raw_parts+1] = adv()
       end
@@ -2226,7 +2453,9 @@ local function parse_file(path)
           local close = "]" .. eq .. "]"
           local j = raw:find(close, p2, true)
           if not j then fatal("unterminated bracket argument") end
-          args[#args+1] = raw:sub(p2 + 1 + #eq + 1, j - 1)
+          local _bracket = raw:sub(p2 + 1 + #eq + 1, j - 1)
+          _bracket = _bracket:gsub("\\;", "\001")
+          args[#args+1] = _bracket
           p2 = j + #close
         else
           local parts = {}
@@ -2238,6 +2467,10 @@ local function parse_file(path)
               local e = pk()
               if e == " " then parts[#parts+1] = " "
               elseif e == ";" then parts[#parts+1] = "\001"
+              elseif e == '"' then parts[#parts+1] = '"'
+              elseif e == "\\" then parts[#parts+1] = "\\"
+              elseif e == "(" then parts[#parts+1] = "("
+              elseif e == ")" then parts[#parts+1] = ")"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             elseif cc == '"' then
@@ -2832,6 +3065,18 @@ reg("find_package", function(args)
     set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
     return
   end
+  if pkg == "Git" or pkg == "Hg" or pkg == "PythonInterp" or pkg == "Python3Interp" or pkg == "Perl" then
+    local _prog = pkg; if pkg == "Hg" then _prog = "hg" elseif pkg == "Git" then _prog = "git" elseif pkg:find("Python") then _prog = "python3" end
+    local _out, _rc = repl.execute({"sh", "-c", "command -v " .. shell_quote_early(_prog)})
+    if _rc == 0 and _out and _out:match("%S") then
+      local _path = tostring(_out):gsub("%s+$", "")
+      if pkg == "Git" then set_var("GIT_EXECUTABLE", _path); set_var("GIT_FOUND", "TRUE") end
+      if pkg == "Hg" then set_var("HG_EXECUTABLE", _path); set_var("HG_FOUND", "TRUE") end
+      set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
+      set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      return
+    end
+  end
   if repl_find_fallback(pkg, up, version) then return end
   -- (legacy inline fallback kept below for reference; unreachable)
   local pc_out = pkg_try(pkg)
@@ -3208,6 +3453,18 @@ local function init_state(tc, defines)
   root["PROJECT_SOURCE_DIR"] = root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR
   root["PROJECT_BINARY_DIR"] = root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR
   root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
+  root["CMAKE_C_OUTPUT_EXTENSION"] = ".o"
+  root["CMAKE_SHARED_LIBRARY_PREFIX"] = "lib"
+  root["CMAKE_SHARED_LIBRARY_SUFFIX"] = ".so"
+  root["CMAKE_STATIC_LIBRARY_PREFIX"] = "lib"
+  root["CMAKE_STATIC_LIBRARY_SUFFIX"] = ".a"
+  root["CMAKE_CFG_INTDIR"] = ""
+  root["CMAKE_EXECUTABLE_SUFFIX"] = ""
+  root["CMAKE_CXX_OUTPUT_EXTENSION"] = ".o"
+  root["CMAKE_C_IMPLICIT_LINK_LIBRARIES"] = ""
+  root["CMAKE_CXX_IMPLICIT_LINK_LIBRARIES"] = ""
+  root["CMAKE_SIZEOF_VOID_P"] = (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4")
+  if tc.TARGET_PROCESSOR == "unknown" then root["CMAKE_SIZEOF_VOID_P"] = "8" end
   root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
   -- per-config flags empty (Q1)
   for _, lang in ipairs({"C", "CXX"}) do
@@ -3514,6 +3771,9 @@ local function link_closure(t, seen_targets, out, outdirs)
         seen_targets[resolved] = true
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
         link_closure(lt, seen_targets, out, outdirs)
+        seen_targets[resolved] = nil
+      else
+        if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
       end
     elseif lt and lt.imported then
       emit_imported_links(lt, lo, out, {})
@@ -3543,7 +3803,7 @@ local function script_mode_command(cmd)
     for _i = 4, #cmd do rest[#rest+1] = tostring(cmd[_i]) end
     local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
     local function joined() local o = {}; for _, a in ipairs(rest) do o[#o+1] = shq(expand_all(tostring(a), nil)) end; return table.concat(o, " ") end
-    if sub == "tar" and #rest >= 3 then
+    if sub == "tar" and #rest >= 2 then
       -- cmake -E tar <czf|cjf| show...> <archive> <files...>
       -- busybox tar has no xz: route J through xz explicitly (works everywhere xz exists)
       local mode = tostring(rest[1])
@@ -3553,6 +3813,19 @@ local function script_mode_command(cmd)
       local fl = table.concat(files, " ")
       if mode == "cJf" then
         return "tar cf - " .. fl .. " | { if [ -x /opt/xz/bin/xz ]; then /opt/xz/bin/xz -c; elif command -v xz >/dev/null 2>&1; then xz -c; else python3 -c \"import sys,lzma; sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read()))\"; fi; } > " .. shq(arch)
+      elseif mode:sub(1,1) == "x" then
+        if arch:sub(-4) == ".zip" then
+          if #files == 0 then
+            return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. "; else python3 -c \"import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall()\" " .. shq(arch) .. "; fi"
+          end
+          return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. " " .. fl .. "; else python3 -c \"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n) for n in sys.argv[2:] if n in z.namelist()]\" " .. shq(arch) .. " " .. fl .. "; fi"
+        end
+        local _flags = "x"
+        if mode:find("z", 1, true) then _flags = _flags .. "z" end
+        if mode:find("j", 1, true) then _flags = _flags .. "j" end
+        if mode:find("J", 1, true) then _flags = _flags .. "J" end
+        if #files == 0 then return "tar " .. _flags .. "f " .. shq(arch) end
+        return "tar " .. _flags .. "f " .. shq(arch) .. " " .. fl
       end
       return "tar " .. mode .. " " .. shq(arch) .. " " .. fl
     elseif sub == "echo" then return "echo " .. joined()
@@ -3749,6 +4022,7 @@ function repl_emit_files(srcdir, builddir)
     local a = src_abs(t, src)
     local rel
     if a:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then rel = a:sub(#t.dir_src + 2)
+    elseif a:sub(1, #t.dir_bin + 1) == t.dir_bin .. "/" then rel = a:sub(#t.dir_bin + 2)
     elseif a:sub(1, #builddir + 1) == builddir .. "/" then rel = a:sub(#builddir + 2)
     else rel = a:gsub("^/", "") end
     local suffix = host_of_target(t) and ".host.o" or ".o"
@@ -3770,6 +4044,16 @@ function repl_emit_files(srcdir, builddir)
     if not truthy(t.props.EXCLUDE_FROM_ALL) then mk:write(" " .. shell_quote(target_out_rel(t))) end
   end
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mk:write(" " .. c.name) end end
+  do
+    local _phase_counts = {}
+    for _, c in ipairs(R.customs or {}) do
+      if c.kind == "target_phase" and targets[resolve_target(c.target)] then
+        local _rt = resolve_target(c.target)
+        _phase_counts[_rt] = (_phase_counts[_rt] or 0) + 1
+        mk:write(" POST_" .. _rt .. "_" .. _phase_counts[_rt])
+      end
+    end
+  end
   mk:write("\n\n")
   -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
   for _, t in ipairs(real_targets) do
@@ -3823,7 +4107,12 @@ function repl_emit_files(srcdir, builddir)
   -- target vars
   for _, t in ipairs(real_targets) do
     local objs = {}
-    for _, s in ipairs(t.sources or {}) do if classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM" then objs[#objs+1] = obj_rel(t, s) end end
+    local _seen_obj = {}
+    for _, s in ipairs(t.sources or {}) do if classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM" then
+      local _origin = t._from_obj and t._from_obj[tostring(s)]
+      local _obj = (_origin and targets[_origin]) and obj_rel(targets[_origin], s) or obj_rel(t, s)
+      if not _seen_obj[_obj] then _seen_obj[_obj] = true; objs[#objs+1] = _obj end
+    end end
     t._objs = objs
     mk:write(t.name .. "_OBJS := " .. table.concat(objs, " ") .. "\n")
     mk:write(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
@@ -3877,15 +4166,18 @@ function repl_emit_files(srcdir, builddir)
         outs[#outs+1] = rel_or_abs(builddir, _oo)
       end
       local deps = {}
-      for _, d in ipairs(c.depends or {}) do
+      local _flat_out_deps = {}
+      for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flat_out_deps[#_flat_out_deps+1] = part end end
+      for _, d in ipairs(_flat_out_deps) do
         local dd = tostring(d)
-        -- target dependency?
         local rt = targets[resolve_target(dd)]
         if rt and not rt.imported and rt.type ~= "INTERFACE" then deps[#deps+1] = "$(" .. resolve_target(dd) .. "_OUT)"
+        elseif custom_targets[dd] then deps[#deps+1] = dd
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
+        elseif file_exists((c.dir and c.dir.src or builddir) .. "/" .. dd) then deps[#deps+1] = (c.dir and c.dir.src or builddir) .. "/" .. dd
         else deps[#deps+1] = dd end
       end
-      mk:write(table.concat(outs, " ") .. ": | " .. table.concat(deps, " ") .. "\n")
+      mk:write(table.concat(outs, " ") .. ": " .. table.concat(deps, " ") .. "\n")
       local wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
       if not c.workdir and outs[1] then
         local _od = dirname(outs[1])
@@ -3900,10 +4192,21 @@ function repl_emit_files(srcdir, builddir)
           cmdline[#cmdline+1] = shell_quote(e)
         end
       end
-      if #cmdline > 0 then
-        local _sc = script_mode_command(c.command)
-        if _sc then mk:write("\t$(Q)" .. wd .. _sc .. "\n")
-        else mk:write("\t$(Q)" .. wd .. table.concat(cmdline, " ") .. "\n") end
+      do
+        local segcmds = {}
+        local segs = c.segments
+        if not segs or #segs == 0 then segs = {c.command} end
+        for _, seg in ipairs(segs) do
+          local sc = script_mode_command(seg)
+          if sc then
+            segcmds[#segcmds+1] = sc
+          else
+            local parts = {}
+            for _, a in ipairs(seg) do parts[#parts+1] = shell_quote(expand_all(tostring(a), nil)) end
+            segcmds[#segcmds+1] = table.concat(parts, " ")
+          end
+        end
+        if #segcmds > 0 then mk:write("\t$(Q)" .. wd .. table.concat(segcmds, " && ") .. "\n") end
       end
       mk:write("\n")
     elseif c.kind == "target" then
@@ -3916,30 +4219,37 @@ function repl_emit_files(srcdir, builddir)
         local rt = targets[resolve_target(dd)]
         if rt and not rt.imported and rt.type ~= "INTERFACE" then deps[#deps+1] = "$(" .. resolve_target(dd) .. "_OUT)"
         elseif custom_targets[dd] then deps[#deps+1] = dd
+        elseif generated[dd] then deps[#deps+1] = dd
+        elseif generated[(c.dir and c.dir.bin or builddir) .. "/" .. dd] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
         else deps[#deps+1] = dd end
       end
       mk:write(c.name .. ": " .. table.concat(deps, " ") .. "\n")
-      if #c.command > 0 then
-        local cmdline = {}
-        for _, a in ipairs(c.command or {}) do cmdline[#cmdline+1] = shell_quote(expand_all(tostring(a), nil)) end
-        local _sc = script_mode_command(c.command)
-        if _sc then mk:write("\t$(Q)" .. _sc .. "\n")
-        elseif cmdline[1] == "cmake-repl" and c.command[2] == "-P" then
-          mk:write("\t$(Q)echo \"uninstall script \" .. tostring(c.command[3]) .. \" skipped: run make install DESTDIR=... to stage, or remove files manually\"\n")
-        else
-          mk:write("\t$(Q)" .. table.concat(cmdline, " ") .. "\n")
+      do
+        local _segs = c.segments
+        if not _segs or #_segs == 0 then _segs = {c.command} end
+        for _, _seg in ipairs(_segs) do
+          if #_seg > 0 then
+            local _sc = script_mode_command(_seg)
+            if _sc then
+              mk:write("\t$(Q)" .. _sc .. "\n")
+            else
+              local _parts = {}
+              for _, _a in ipairs(_seg) do _parts[#_parts+1] = shell_quote(expand_all(tostring(_a), nil)) end
+              mk:write("\t$(Q)" .. table.concat(_parts, " ") .. "\n")
+            end
+          end
         end
       end
       mk:write(".PHONY: " .. c.name .. "\n\n")
     elseif c.kind == "target_phase" then
-      -- POST_BUILD: attach each command as its own recipe line on a unique stamp target
+      -- POST_BUILD: stamp depends on the built target file, so it runs after link.
+      -- The stamp is added to `all:` by the pre-scan below the all: line.
       local t = targets[resolve_target(c.target)]
       if t then
         t._phase_n = (t._phase_n or 0) + 1
         local stamp = "POST_" .. t.name .. "_" .. t._phase_n
-        mk:write("$(" .. t.name .. "_OUT): " .. stamp .. "\n")
-        mk:write(stamp .. ":\n")
+        mk:write(stamp .. ": $(" .. t.name .. "_OUT)\n")
         local cmdline = {}
         for _, a in ipairs(c.command or {}) do cmdline[#cmdline+1] = shell_quote(expand_all(tostring(a), nil)) end
         local _wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
@@ -3983,6 +4293,12 @@ function repl_emit_files(srcdir, builddir)
     for _, x in ipairs(expand_tokens_for_target(_iface_incs, t.name)) do incs[#incs+1] = x end
     local defs = {}
     for _, x in ipairs(expand_tokens_for_target(t.defs_priv or {}, t.name)) do defs[#defs+1] = x end
+    if t.props.COMPILE_DEFINITIONS and t.props.COMPILE_DEFINITIONS ~= "" then
+      for _, x in ipairs(expand_tokens_for_target(list_of(t.props.COMPILE_DEFINITIONS), t.name)) do defs[#defs+1] = x end
+    end
+    if t.props.INTERFACE_COMPILE_DEFINITIONS and t.imported then
+      -- imported targets handled via collect_link_interface; nothing here
+    end
     for _, x in ipairs(expand_tokens_for_target(_iface_defs, t.name)) do defs[#defs+1] = x end
     for _, x in ipairs(dir_defs) do for _, part in ipairs(list_of(tostring(x))) do defs[#defs+1] = part end end
     local opts = {}
@@ -3998,13 +4314,16 @@ function repl_emit_files(srcdir, builddir)
     -- link closure
     local link_toks = {}
     link_closure(t, {}, link_toks, nil)
-    link_toks = dedupe_list(link_toks)
+    -- NOTE: no dedupe: projects repeat libraries (a b a) for archive circularity
     local link_file_deps = {}
     for _, tok in ipairs(link_toks) do
       if tok:match("^%$%(.*_OUT%)$") or tok:find("%.so", 1, true) or tok:find("%.a", 1, true) then link_file_deps[#link_file_deps+1] = tok end
     end
     local linkopts = {}
     for _, x in ipairs(expand_tokens_for_target(t.linkopts or {}, t.name)) do linkopts[#linkopts+1] = x end
+    if t.props.LINK_FLAGS and t.props.LINK_FLAGS ~= "" then
+      for _part in tostring(t.props.LINK_FLAGS):gmatch("[^; \t]+") do linkopts[#linkopts+1] = _part end
+    end
     if t._dir_rec and t._dir_rec.link_opts then for _, x in ipairs(t._dir_rec.link_opts) do linkopts[#linkopts+1] = x end end
     local linkdirs = {}
     for _, x in ipairs(t.linkdirs or {}) do if tostring(x) ~= "" then linkdirs[#linkdirs+1] = "-L" .. tostring(x) end end
@@ -4068,7 +4387,8 @@ function repl_emit_files(srcdir, builddir)
     -- per-source rules
     for _, s in ipairs(t.sources or {}) do
       local cls = classify_source(s)
-      if cls == "C" or cls == "CXX" or cls == "ASM" then
+      if (cls == "C" or cls == "CXX" or cls == "ASM") and not (t._from_obj and t._from_obj[tostring(s)]) and not (t._emitted_obj and t._emitted_obj[obj_rel(t, s)]) then
+        t._emitted_obj = t._emitted_obj or {}; t._emitted_obj[obj_rel(t, s)] = true
         local obj = obj_rel(t, s)
         local sp = src_abs(t, s)
         local odir = dirname(obj)
@@ -4092,6 +4412,32 @@ function repl_emit_files(srcdir, builddir)
         end
         local optflags = ""
         for _, o in ipairs(opts) do optflags = optflags .. " " .. tostring(o) end
+        do
+          local _spmap = R.source_props or {}
+          local _cands = {tostring(s), basename(tostring(s)), sp}
+          if sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _cands[#_cands+1] = sp:sub(#t.dir_src + 2) end
+          if sp:sub(1, #builddir + 1) == builddir .. "/" then _cands[#_cands+1] = sp:sub(#builddir + 2) end
+          local _seen_sp = {}
+          for _, _cand in ipairs(_cands) do
+            local _props = _spmap[_cand]
+            if _props and not _seen_sp[_cand] then
+              _seen_sp[_cand] = true
+              local _cf = _props.COMPILE_FLAGS or _props.COMPILE_OPTIONS or ""
+              if _cf ~= "" then
+                for _part in tostring(_cf):gmatch("[^; \t]+") do optflags = optflags .. " " .. _part end
+              end
+              local _cd = _props.COMPILE_DEFINITIONS or ""
+              if _cd ~= "" then
+                for _, _part in ipairs(list_of(_cd)) do
+                  local _dt = tostring(_part):gsub('"', '\\"'):gsub("`", "\\`")
+                  if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. _dt
+                  elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. _dt
+                  else defflags = defflags .. " -D" .. _dt end
+                end
+              end
+            end
+          end
+        end
         -- gen headers in binary dir are order-only deps
         local gdeps = ""
         for g, _ in pairs(generated) do

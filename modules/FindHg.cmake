@@ -1,0 +1,10 @@
+# Mercurial program probe. Sets HG_FOUND, HG_EXECUTABLE.
+if(DEFINED _CMAKE_REPL_FINDHG_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_FINDHG_INCLUDED 1)
+find_program(HG_EXECUTABLE NAMES hg)
+if(HG_EXECUTABLE AND NOT HG_EXECUTABLE MATCHES "NOTFOUND")
+  set(HG_FOUND TRUE)
+endif()
+find_package_handle_standard_args(Hg REQUIRED_VARS HG_EXECUTABLE)

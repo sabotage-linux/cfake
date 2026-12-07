@@ -1,0 +1,12 @@
+# Perl via find_program(perl). Sets PERL_EXECUTABLE, PERL_FOUND, version.
+if(DEFINED _CMAKE_REPL_FINDPERL_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_FINDPERL_INCLUDED 1)
+find_program(PERL_EXECUTABLE NAMES perl)
+if(PERL_EXECUTABLE AND NOT PERL_EXECUTABLE MATCHES "NOTFOUND")
+  set(PERL_FOUND TRUE)
+  execute_process(COMMAND "${PERL_EXECUTABLE}" -e "print $^V" OUTPUT_VARIABLE _perlver)
+  string(REGEX MATCH "[0-9]+\\.[0-9]+(\\.[0-9]+)?" PERL_VERSION "${_perlver}")
+endif()
+find_package_handle_standard_args(Perl REQUIRED_VARS PERL_EXECUTABLE VERSION_VAR PERL_VERSION)
