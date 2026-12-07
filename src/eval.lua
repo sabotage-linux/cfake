@@ -1691,6 +1691,135 @@ reg("add_custom_command", function(args)
     customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment}
   end
 end)
+
+-- Qt5 tool commands (qt5_wrap_ui / qt5_add_resources / qt5_add_translation).
+-- Qt config files publish tools as imported executable targets
+-- (Qt5::uic, Qt5::rcc, Qt5::lrelease, Qt5::lupdate) and variables
+-- Qt5Widgets_UIC_EXECUTABLE / Qt5Core_RCC_EXECUTABLE /
+-- Qt5_LRELEASE_EXECUTABLE / Qt5_LUPDATE_EXECUTABLE holding the target name.
+local function qt_tool_path(varnames, toolname)
+  for _, vn in ipairs(varnames) do
+    local v = get_var(vn)
+    if v and v ~= "" then
+      local tt = targets[resolve_target(tostring(v))]
+      if tt and tt.imported then
+        local loc = tt.props.IMPORTED_LOCATION or ""
+        if loc == "" then for _k, _v in pairs(tt.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then loc = _v; break end end end
+        if loc ~= "" then return loc end
+      end
+      if tostring(v):sub(1,1) == "/" then return tostring(v) end
+    end
+  end
+  local _qc = targets["Qt5::Core"] or targets["Qt5::Widgets"]
+  if _qc then
+    local _qloc = _qc.props.IMPORTED_LOCATION or ""
+    if _qloc == "" then for _k, _v in pairs(_qc.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _qloc = _v; break end end end
+    if _qloc ~= "" then
+      local _bindir = dirname(dirname(_qloc))
+      for _, _cand in ipairs({_bindir .. "/bin/" .. toolname, _bindir .. "/libexec/" .. toolname}) do
+        if file_exists(_cand) then return _cand end
+      end
+    end
+  end
+  local _h = io.popen("command -v " .. toolname .. " 2>/dev/null")
+  if _h then local _p = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close(); if _p ~= "" then return _p end end
+  return toolname
+end
+local function qt_abs_input(f)
+  f = tostring(f)
+  if f:sub(1,1) == "/" then return f end
+  return cur_dir().src .. "/" .. f
+end
+reg("qt5_wrap_ui", function(args)
+  local outvar = args[1]
+  do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
+  local uic = qt_tool_path({"Qt5Widgets_UIC_EXECUTABLE", "QT_UIC_EXECUTABLE"}, "uic")
+  local outs = {}
+  local opts = {}
+  local in_opts = false
+  for i = 2, #args do
+    if args[i] == "OPTIONS" then in_opts = true
+    elseif in_opts then opts[#opts+1] = tostring(args[i])
+    else
+      local infile = qt_abs_input(args[i])
+      local outfile = cur_dir().bin .. "/ui_" .. stem_of(basename(tostring(args[i]))) .. ".h"
+      local cmd = {uic}
+      for _, o in ipairs(opts) do cmd[#cmd+1] = o end
+      cmd[#cmd+1] = "-o"; cmd[#cmd+1] = outfile; cmd[#cmd+1] = infile
+      customs[#customs+1] = {kind = "output", outputs = {outfile}, byproducts = {}, depends = {infile}, command = cmd, segments = {cmd}, dir = cur_dir(), workdir = nil, comment = nil}
+      outs[#outs+1] = outfile
+    end
+  end
+  set_var(outvar, join_list(outs))
+end)
+reg("qt5_add_resources", function(args)
+  local outvar = args[1]
+  do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
+  local rcc = qt_tool_path({"Qt5Core_RCC_EXECUTABLE", "QT_RCC_EXECUTABLE"}, "rcc")
+  local outs = {}
+  local opts = {}
+  local in_opts = false
+  for i = 2, #args do
+    if args[i] == "OPTIONS" then in_opts = true
+    elseif in_opts then opts[#opts+1] = tostring(args[i])
+    else
+      local infile = qt_abs_input(args[i])
+      local stem = stem_of(basename(tostring(args[i])))
+      local outfile = cur_dir().bin .. "/qrc_" .. stem .. ".cpp"
+      local cmd = {rcc}
+      for _, o in ipairs(opts) do cmd[#cmd+1] = o end
+      cmd[#cmd+1] = "--name"; cmd[#cmd+1] = stem; cmd[#cmd+1] = "--output"; cmd[#cmd+1] = outfile; cmd[#cmd+1] = infile
+      customs[#customs+1] = {kind = "output", outputs = {outfile}, byproducts = {}, depends = {infile}, command = cmd, segments = {cmd}, dir = cur_dir(), workdir = nil, comment = nil}
+      outs[#outs+1] = outfile
+    end
+  end
+  set_var(outvar, join_list(outs))
+end)
+reg("qt5_add_translation", function(args)
+  local outvar = args[1]
+  do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
+  local lrelease = qt_tool_path({"Qt5_LRELEASE_EXECUTABLE", "QT_LRELEASE_EXECUTABLE"}, "lrelease")
+  local outs = {}
+  for i = 2, #args do
+    if args[i] == "OPTIONS" then break end
+    local infile = qt_abs_input(args[i])
+    local tsname = basename(tostring(args[i]))
+    local qmname = tsname:gsub("%.ts$", ".qm")
+    local outfile = cur_dir().bin .. "/" .. qmname
+    local cmd = {lrelease}
+    cmd[#cmd+1] = "-qm"; cmd[#cmd+1] = outfile; cmd[#cmd+1] = infile
+    customs[#customs+1] = {kind = "output", outputs = {outfile}, byproducts = {}, depends = {infile}, command = cmd, segments = {cmd}, dir = cur_dir(), workdir = nil, comment = nil}
+    outs[#outs+1] = outfile
+  end
+  set_var(outvar, join_list(outs))
+end)
+reg("qt5_create_translation", function(args)
+  -- qt5_create_translation(qm_files ts_files... sources...): run lupdate then lrelease per ts.
+  local outvar = args[1]
+  do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
+  local lrelease = qt_tool_path({"Qt5_LRELEASE_EXECUTABLE", "QT_LRELEASE_EXECUTABLE"}, "lrelease")
+  local lupdate = qt_tool_path({"Qt5_LUPDATE_EXECUTABLE", "QT_LUPDATE_EXECUTABLE"}, "lupdate")
+  local tsfiles = {}; local srcfiles = {}
+  for i = 2, #args do
+    if args[i] == "OPTIONS" then break end
+    local a = tostring(args[i])
+    if a:sub(-3) == ".ts" then tsfiles[#tsfiles+1] = qt_abs_input(a) else srcfiles[#srcfiles+1] = qt_abs_input(a) end
+  end
+  local outs = {}
+  for _, ts in ipairs(tsfiles) do
+    local qm = ts:gsub("%.ts$", ".qm")
+    local cmd1 = {lupdate}
+    for _, s in ipairs(srcfiles) do cmd1[#cmd1+1] = s end
+    cmd1[#cmd1+1] = "-ts"; cmd1[#cmd1+1] = ts
+    local cmd2 = {lrelease, "-qm", qm, ts}
+    local deps = {ts}
+    for _, s in ipairs(srcfiles) do deps[#deps+1] = s end
+    customs[#customs+1] = {kind = "output", outputs = {qm}, byproducts = {ts}, depends = deps, command = cmd1, segments = {cmd1, cmd2}, dir = cur_dir(), workdir = nil, comment = nil}
+    outs[#outs+1] = qm
+  end
+  set_var(outvar, join_list(outs))
+end)
+
 reg("add_dependencies", function(args)
   local tname = args[1]
   local t = targets[resolve_target(tname)]
@@ -3184,12 +3313,16 @@ reg("find_package_handle_standard_args", function(args)
   -- args: REQUIRED_VARS v1 v2... [VERSION_VAR x] [REASON_FAILURE_MESSAGE m] [HANDLE_COMPONENTS]
   local reqvars = {}; local version_var = nil; local handle_comps = false
   local mode = nil
+  local _saw_reqvars = false
+  for i = 2, #args do if args[i] == "REQUIRED_VARS" then _saw_reqvars = true end end
+  if not _saw_reqvars then mode = "req" end
   for i = 2, #args do
     local a = args[i]
     if a == "REQUIRED_VARS" then mode = "req"
     elseif a == "VERSION_VAR" then mode = "ver"
     elseif a == "HANDLE_COMPONENTS" then handle_comps = true; mode = nil
     elseif a == "REASON_FAILURE_MESSAGE" then mode = "msg"
+    elseif a == "DEFAULT_MSG" then if not _saw_reqvars then mode = "req" end
     elseif a == "CONFIG_MODE" then mode = nil
     else
       if mode == "req" then reqvars[#reqvars+1] = a
@@ -3386,6 +3519,9 @@ local function init_state(tc, defines)
   root["CMAKE_CURRENT_BINARY_DIR"] = REPL_BUILDDIR
   root["CMAKE_PROJECT_NAME"] = ""
   root["CMAKE_VERSION"] = "3.31.8"
+  root["CMAKE_MAJOR_VERSION"] = "3"
+  root["CMAKE_MINOR_VERSION"] = "31"
+  root["CMAKE_PATCH_VERSION"] = "8"
   root["CMAKE_COMMAND"] = "cmake-repl"
   root["CMAKE_ROOT"] = cache_vars["CMAKE_ROOT"] or (REPL_SHARE or "")
   root["CMAKE_CTEST_COMMAND"] = "ctest"
@@ -4072,9 +4208,10 @@ function repl_emit_files(srcdir, builddir)
                 local _hdata = read_all(_hpath)
                 if _hdata and _hdata:find("Q_OBJECT", 1, true) then
                   local _stem = stem_of(basename(_inc))
-                  _added[#_added+1] = {header = _hpath, stem = _stem}
-                  local _mocsrc = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/moc_" .. _stem .. ".cpp"
-                  t.sources[#t.sources+1] = _mocsrc
+                  if not _seen_hdr2["moc:" .. _stem] then
+                    _seen_hdr2["moc:" .. _stem] = true
+                    _added[#_added+1] = {header = _hpath, stem = _stem}
+                  end
                 end
               end
             end
@@ -4082,6 +4219,10 @@ function repl_emit_files(srcdir, builddir)
         end
       end
       t._automoc_headers = _added
+      if #_added > 0 then
+        t._mocs_unity = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/mocs_compilation.cpp"
+        t.sources[#t.sources+1] = t._mocs_unity
+      end
     end
   end
   -- AUTOMOC .moc-include scan: #include "<base>.moc" / <base>.moc in sources
@@ -4376,18 +4517,37 @@ function repl_emit_files(srcdir, builddir)
         local _h = io.popen("command -v moc 2>/dev/null"); if _h then moc_bin = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close() end
       end
       if moc_bin ~= "" then
+        local _mocflags = ""
+        for _, _d in ipairs(dir_incs) do if tostring(_d) ~= "" then _mocflags = _mocflags .. " -I" .. norm_slash_dot(tostring(_d)) end end
+        for _, _d in ipairs(incs) do if tostring(_d) ~= "" and tostring(_d) ~= "." then _mocflags = _mocflags .. " -I" .. make_escape(norm_slash_dot(tostring(_d))) end end
+        for _, _d in ipairs(defs) do
+          local _dt = tostring(_d)
+          if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then _mocflags = _mocflags .. " " .. _dt
+          elseif _dt:sub(1,1) ~= "-" then _mocflags = _mocflags .. " -D" .. _dt end
+        end
+        local _unity_lines = {}
         for _, _hh in ipairs(t._automoc_headers) do
           local _mocout = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/moc_" .. _hh.stem .. ".cpp"
+          _unity_lines[#_unity_lines+1] = '#include "moc_' .. _hh.stem .. '.cpp"'
           automoc_out[#automoc_out+1] = _mocout
           mk:write(_mocout .. ": " .. _hh.header .. "\n")
           mk:write("\t$(Q)mkdir -p " .. dirname(_mocout) .. "\n")
-          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. " " .. shell_quote(_hh.header) .. " -o " .. _mocout .. "\n\n")
+          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(_hh.header) .. " -o " .. _mocout .. "\n\n")
+        end
+        if t._mocs_unity and #_unity_lines > 0 then
+          local _unity_abs = t._mocs_unity
+          if _unity_abs:sub(1,1) ~= "/" then _unity_abs = REPL_BUILDDIR .. "/" .. _unity_abs end
+          do local _mh = io.popen("mkdir -p -- '" .. dirname(_unity_abs):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
+          local _uf = assert(io.open(_unity_abs, "w"))
+          _uf:write("// generated by cmake-repl AUTOMOC unity\n")
+          for _, _l in ipairs(_unity_lines) do _uf:write(_l .. "\n") end
+          _uf:close()
         end
         for _, _mi in ipairs(t._automoc_includes or {}) do
           automoc_out[#automoc_out+1] = _mi.out
           mk:write(_mi.out .. ": " .. _mi.src .. "\n")
           mk:write("\t$(Q)mkdir -p " .. dirname(_mi.out) .. "\n")
-          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. " " .. shell_quote(_mi.src) .. " -o " .. _mi.out .. "\n\n")
+          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(_mi.src) .. " -o " .. _mi.out .. "\n\n")
         end
         if #automoc_out > 0 then
           dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir"
