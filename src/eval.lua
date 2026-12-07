@@ -359,6 +359,36 @@ local function ere_to_lua(pat)
   return lp
 end
 local function ere_find(s, pat)
+  -- ERE alternation "a|b|c" has no Lua-pattern equivalent: try each branch.
+  local _alts = {}
+  do
+    local _cur, _depth, _esc = "", 0, false
+    for _i = 1, #tostring(pat) do
+      local _c = tostring(pat):sub(_i, _i)
+      if _esc then _cur = _cur .. _c; _esc = false
+      elseif _c == "\\" then _cur = _cur .. _c; _esc = true
+      elseif _c == "(" then _depth = _depth + 1; _cur = _cur .. _c
+      elseif _c == ")" then _depth = _depth - 1; _cur = _cur .. _c
+      elseif _c == "|" and _depth == 0 then _alts[#_alts+1] = _cur; _cur = ""
+      else _cur = _cur .. _c end
+    end
+    _alts[#_alts+1] = _cur
+  end
+  if #_alts > 1 then
+    for _, _alt in ipairs(_alts) do
+      local _lp2 = ere_to_lua(_alt)
+      local _a2 = s:find(_lp2)
+      if _a2 then
+        local _caps2 = { s:match(_lp2) }
+        set_var("CMAKE_MATCH_0", s:sub(_a2, select(2, s:find(_lp2))))
+        for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, _caps2[_ci] or "") end
+        return true
+      end
+    end
+    set_var("CMAKE_MATCH_0", "")
+    for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, "") end
+    return false
+  end
   local lp = ere_to_lua(pat)
   local caps = { s:match(lp) }
   local a, b = s:find(lp)
@@ -531,7 +561,7 @@ reg("string", function(args)
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
     set_var(args[2], table.concat(parts, ""))
   elseif sub == "REPLACE" then
-    local outvar, from, to = args[2], args[3], args[4]
+    local outvar, from, to = args[4], args[2], args[3]
     local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
     local s = table.concat(parts, "")
     -- cmake REPLACE is literal, not pattern: escape lua magic
@@ -551,13 +581,13 @@ reg("string", function(args)
       local ok, res = pcall(function() return s:gsub(lp, lr) end)
       set_var(outvar, ok and res or s)
     elseif op == "MATCH" then
-      local outvar, pat = args[3], args[4]
+      local outvar, pat = args[4], args[3]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
       ere_find(s, tostring(pat))
       set_var(outvar, get_var("CMAKE_MATCH_0") or "")
     elseif op == "MATCHALL" then
-      local outvar, pat = args[3], args[4]
+      local outvar, pat = args[4], args[3]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
       local lp = tostring(pat):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s")
