@@ -1126,12 +1126,14 @@ reg("set_target_properties", function(args)
         else
           local k = tostring(args[i]); local v = tostring(args[i+1] or "")
           t.props[k] = v
-          if k == "COMPILE_OPTIONS" then
-            for _, part in ipairs(list_of(v)) do t.opts_priv[#t.opts_priv+1] = part end
+          if k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
+            for _part in v:gmatch("[^; \t]+") do t.opts_priv[#t.opts_priv+1] = _part end
+          elseif k == "LINK_FLAGS" then
+            for _, part in ipairs(list_of(v)) do t.linkopts[#t.linkopts+1] = part end
           elseif k == "INTERFACE_COMPILE_OPTIONS" then
             for _, part in ipairs(list_of(v)) do t.opts_pub[#t.opts_pub+1] = part end
-          elseif k == "LINK_OPTIONS" or k == "INTERFACE_LINK_OPTIONS" then
-            for _, part in ipairs(list_of(v)) do t.linkopts[#t.linkopts+1] = part end
+          elseif k == "LINK_OPTIONS" or k == "INTERFACE_LINK_OPTIONS" or k == "LINK_FLAGS" then
+            for _part in v:gmatch("[^; \t]+") do t.linkopts[#t.linkopts+1] = _part end
           end
           i = i + 2
         end
@@ -1407,7 +1409,24 @@ local function apply_scope(t, field_priv, field_pub, args, from)
 end
 reg("target_include_directories", function(args)
   local t = targets[resolve_target(args[1])]; if not t then return end
-  apply_scope(t, "includes_priv", "includes_pub", args, 2)
+  local items = scope_items(args, 2)
+  local function resolve_dirs(list)
+    local out = {}
+    local _fl = {}
+    for _, x in ipairs(list) do for _, part in ipairs(list_of(tostring(x))) do _fl[#_fl+1] = part end end
+    list = _fl
+    for _, x in ipairs(list) do
+      local v = tostring(x)
+      if v ~= "" and v:sub(1,1) ~= "/" and not v:find("%$<", 1, true) and v:sub(1,2) ~= "-I" then
+        v = cur_dir().src .. "/" .. v
+      end
+      out[#out+1] = v
+    end
+    return out
+  end
+  for _, x in ipairs(resolve_dirs(items.PRIVATE)) do t.includes_priv[#t.includes_priv+1] = x end
+  for _, x in ipairs(resolve_dirs(items.PUBLIC)) do t.includes_priv[#t.includes_priv+1] = x; t.includes_pub[#t.includes_pub+1] = x end
+  for _, x in ipairs(resolve_dirs(items.INTERFACE)) do t.includes_pub[#t.includes_pub+1] = x end
 end)
 reg("target_compile_definitions", function(args)
   local t = targets[resolve_target(args[1])]; if not t then return end
@@ -1480,6 +1499,9 @@ reg("add_link_options", function(args)
 end)
 reg("include_directories", function(args)
   local d = cur_dir(); d.includes = d.includes or {}
+  local _flat = {}
+  for _, a in ipairs(args) do for _, part in ipairs(list_of(tostring(a))) do _flat[#_flat+1] = part end end
+  args = _flat
   for _, a in ipairs(args) do
     if a ~= "SYSTEM" and a ~= "BEFORE" and a ~= "AFTER" then
       local v = tostring(a)
@@ -2800,6 +2822,14 @@ reg("pkg_check_modules", function(args)
   set_var(prefix .. "_LIBRARY_DIRS", join_list(libdirs))
   set_var(prefix .. "_LDFLAGS", join_list(libs))
   set_var(prefix .. "_CFLAGS", join_list(incs))
+  do
+    local _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(pkgs, " "))
+    if _vrc == 0 and _vout then
+      local _vv = tostring(_vout):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
+      local _parts = list_of(_vv)
+      set_var(prefix .. "_VERSION", _parts[1] or _vv)
+    end
+  end
   set_var(prefix .. "_FOUND", allfound and "TRUE" or "FALSE")
   cur_scope()[prefix .. "_FOUND"] = allfound and "TRUE" or "FALSE"
   if required and not allfound then fatal("pkg_check_modules(" .. prefix .. " REQUIRED) failed for: " .. table.concat(pkgs, " ")) end
@@ -3467,7 +3497,9 @@ function repl_emit_files(srcdir, builddir)
   end
   -- all: line
   mk:write("all:")
-  for _, t in ipairs(real_targets) do mk:write(" " .. shell_quote(target_out_rel(t))) end
+  for _, t in ipairs(real_targets) do
+    if not truthy(t.props.EXCLUDE_FROM_ALL) then mk:write(" " .. shell_quote(target_out_rel(t))) end
+  end
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mk:write(" " .. c.name) end end
   mk:write("\n\n")
   -- target vars
@@ -3581,6 +3613,9 @@ function repl_emit_files(srcdir, builddir)
   for _, t in ipairs(real_targets) do
     local host = host_of_target(t)
     local is_cxx_t = (t.lang == "CXX")
+    if not is_cxx_t then
+      for _, _s in ipairs(t.sources or {}) do if classify_source(_s) == "CXX" then is_cxx_t = true; break end end
+    end
     local ar_tool = host and "ar" or "$(AR)"
     local ranlib_tool = host and "ranlib" or "$(RANLIB)"
     -- compile flags: required(target) + dir + props, then user CPPFLAGS/CFLAGS last (blog5),
@@ -3627,8 +3662,8 @@ function repl_emit_files(srcdir, builddir)
     for _, x in ipairs(expand_tokens_for_target(t.linkopts or {}, t.name)) do linkopts[#linkopts+1] = x end
     if t._dir_rec and t._dir_rec.link_opts then for _, x in ipairs(t._dir_rec.link_opts) do linkopts[#linkopts+1] = x end end
     local linkdirs = {}
-    for _, x in ipairs(t.linkdirs or {}) do linkdirs[#linkdirs+1] = "-L" .. tostring(x) end
-    if t._dir_rec and t._dir_rec.linkdirs then for _, x in ipairs(t._dir_rec.linkdirs) do linkdirs[#linkdirs+1] = "-L" .. tostring(x) end end
+    for _, x in ipairs(t.linkdirs or {}) do if tostring(x) ~= "" then linkdirs[#linkdirs+1] = "-L" .. tostring(x) end end
+    if t._dir_rec and t._dir_rec.linkdirs then for _, x in ipairs(t._dir_rec.linkdirs) do if tostring(x) ~= "" then linkdirs[#linkdirs+1] = "-L" .. tostring(x) end end end
     if t._dir_rec and t._dir_rec.link_libs then
       for _, x in ipairs(t._dir_rec.link_libs) do
         for _, part in ipairs(list_of(tostring(x))) do
