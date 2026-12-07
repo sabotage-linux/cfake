@@ -1272,6 +1272,12 @@ local function substitute_config(text, at_only)
 end
 reg("configure_file", function(args)
   local input, output = args[1], args[2]
+  -- relative input/output resolve against the current directory (cmake rule)
+  if input and input:sub(1,1) ~= "/" and not file_exists(input) then
+    local cand = cur_dir().src .. "/" .. input
+    if file_exists(cand) then input = cand end
+  end
+  if output and output:sub(1,1) ~= "/" then output = cur_dir().bin .. "/" .. output end
   local at_only = false; local copyonly = false; local nocolon = false
   for i = 3, #args do if args[i] == "@ONLY" then at_only = true elseif args[i] == "COPYONLY" then copyonly = true elseif args[i] == "NO_SOURCE_PERMISSIONS" then end end
   local data = read_all(input)
@@ -1299,9 +1305,21 @@ local function probe_cxx_header(tc, headers)
   code = code .. "int main(){return 0;}\n"
   return repl.probe_compile(true, code, "")
 end
+local function shell_quote_early(s)
+  s = tostring(s)
+  if s == "" then return "''" end
+  if s:find("^[%w_@%+%=:,./%-]+$") then return s end
+  return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+shell_quote = shell_quote_early
 local function pkg_try(pkg)
-  local out, rc = repl.pkg_config("--cflags --libs " .. pkg)
-  if rc == 0 and out then return out end
+  local out, rc = repl.pkg_config("--cflags --libs " .. shell_quote(pkg))
+  if rc == 0 and out and out:match("%S") then return out end
+  return nil
+end
+local function pkg_try_version(pkg, op, ver)
+  local out, rc = repl.pkg_config("--cflags --libs '" .. pkg .. " " .. op .. " " .. ver .. "'")
+  if rc == 0 and out and out:match("%S") then return out end
   return nil
 end
 S.pkg_try = pkg_try
@@ -1969,8 +1987,14 @@ end
 S.find_module_file = find_module_file
 local included_guards = {}
 local function do_include_file(path)
+  local _prev_list = cur_scope()["CMAKE_CURRENT_LIST_FILE"]
+  local _prev_dir = cur_scope()["CMAKE_CURRENT_LIST_DIR"]
+  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = path
+  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
   local nodes = parse_file(path)
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = _prev_list
+  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then return end
     error(res)
@@ -2039,34 +2063,61 @@ reg("add_subdirectory", function(args)
   enter_subdir(src, bin)
 end)
 
-local function repl_find_fallback(pkg, up)
-  -- blog5 fallback when no Find<Name>.cmake module exists:
-  -- 1) pkg-config --cflags --libs <pkg> (honors PKG_CONFIG_* env via C probe)
-  -- 2) compile+link probe for -l<pkg-lower> then -l<UP>
+local function repl_find_fallback(pkg, up, version)
+  -- Order (blog5): 1) $PKG_CONFIG (C probe already honours $PKG_CONFIG env,
+  --    else triplet-pkg-config, else pkg-config)  2) direct -l<name> link probe
+  --    with the compiler as configured (-L/-I come from LDFLAGS/CPPFLAGS env).
+  -- Nothing about where the library lives is hardcoded.
   local pc = pkg_try(pkg)
+  local pcmod = pkg
+  if (not pc) and version then pc = pkg_try_version(pkg, ">=", version); pcmod = pkg end
+  if not pc then pc = pkg_try(pkg:lower()) end
+  if not pc then pc = pkg_try(pkg:lower():gsub("_", "-")) end
   if pc then
-    local incs, libs = {}, {}
+    local incs, libs, incflags, linkflags = {}, {}, {}, {}
     for tok in pc:gmatch("%S+") do
-      if tok:sub(1,2) == "-I" then incs[#incs+1] = tok:sub(3)
-      elseif tok:sub(1,2) == "-L" or tok:sub(1,2) == "-l" or tok:sub(1,2) == "-D" then libs[#libs+1] = tok
-      else libs[#libs+1] = tok end
+      if tok:sub(1,2) == "-I" then incs[#incs+1] = tok:sub(3); incflags[#incflags+1] = tok
+      elseif tok:sub(1,2) == "-L" then libs[#libs+1] = tok; linkflags[#linkflags+1] = tok
+      elseif tok:sub(1,2) == "-l" or tok:sub(1,2) == "-D" or tok:sub(1,2) == "-pthread" then libs[#libs+1] = tok; linkflags[#linkflags+1] = tok
+      else libs[#libs+1] = tok; linkflags[#linkflags+1] = tok end
     end
     set_var(up .. "_INCLUDE_DIRS", join_list(incs))
     set_var(up .. "_INCLUDE_DIR", incs[1] or "")
     set_var(up .. "_LIBRARIES", join_list(libs))
     set_var(up .. "_LIBRARY", libs[1] or "")
+    set_var(up .. "_CFLAGS", join_list(incflags))
+    set_var(up .. "_LDFLAGS", join_list(linkflags))
     set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
     set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+    -- imported-style target for target_link_libraries(<pkg>) consumers
+    local tname = pkg
+    if not targets[tname] and not alias_map[tname] then
+      local tt = add_target(tname, "UNKNOWN", {})
+      tt.imported = true
+      tt.props.INTERFACE_INCLUDE_DIRECTORIES = join_list(incs)
+      tt.props.INTERFACE_LINK_LIBRARIES = join_list(linkflags)
+      tt.props.CMAKE_REPL_PKGCONFIG_MODULE = pcmod
+    end
     return true
   end
-  for _, cand in ipairs({pkg:lower(), pkg, up}) do
+  local _cands, _seen = {}, {}
+  for _, cand in ipairs({pkg:lower(), pkg, up, pkg:lower():gsub("_", "-")}) do if not _seen[cand] then _seen[cand] = true; _cands[#_cands+1] = cand end end
+  for _, cand in ipairs(_cands) do
     if repl.probe_link(false, "int main(void){return 0;}\n", "-l" .. cand) then
       set_var(up .. "_LIBRARIES", "-l" .. cand)
       set_var(up .. "_LIBRARY", "-l" .. cand)
       set_var(up .. "_INCLUDE_DIRS", "")
       set_var(up .. "_INCLUDE_DIR", "")
+      set_var(up .. "_CFLAGS", "")
+      set_var(up .. "_LDFLAGS", "-l" .. cand)
       set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
       set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      local tname = pkg
+      if not targets[tname] and not alias_map[tname] then
+        local tt = add_target(tname, "UNKNOWN", {})
+        tt.imported = true
+        tt.props.INTERFACE_LINK_LIBRARIES = "-l" .. cand
+      end
       return true
     end
   end
@@ -2120,6 +2171,57 @@ reg("find_package", function(args)
     set_var(up .. "_FOUND", fv or "FALSE")
     return
   end
+  -- our own export descriptions: <set>Targets.cmake with cmake-repl-target lines.
+  -- These carry no prefix paths; consuming them means $PKG_CONFIG first, then -l<name>.
+  local function try_repl_export(pkg2, up2)
+    local dirs2 = {}
+    local pfx2 = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
+    if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/lib/cmake/" .. pkg2 end
+    for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do dirs2[#dirs2+1] = d .. "/lib/cmake/" .. pkg2 end
+    dirs2[#dirs2+1] = REPL_SRCDIR .. "/" .. pkg2
+    dirs2[#dirs2+1] = REPL_BUILDDIR
+    for _, d in ipairs(dirs2) do
+      local cands2 = {pkg2 .. "Targets.cmake", pkg2:lower() .. "Targets.cmake", pkg2 .. "TargetsTargets.cmake"}
+      -- also any *Targets.cmake in the dir (export set name is free-form)
+      do local h2 = io.popen("ls '" .. d:gsub("'", "'\\''") .. "'/*Targets.cmake 2>/dev/null")
+         if h2 then for _ln in h2:lines() do cands2[#cands2+1] = basename(_ln) end; h2:close() end end
+      for _, cand in ipairs(cands2) do
+        local path2 = d .. "/" .. cand
+        if file_exists(path2) then
+          local data2 = read_all(path2) or ""
+          local any = false
+          for line in data2:gmatch("[^\n]+") do
+            local spec = line:match("^#%s*cmake%-repl%-target:%s*(.*)$")
+            if spec then
+              any = true
+              local kv = {}
+              for tok in spec:gmatch("%S+") do
+                local k, v = tok:match("^([^=]+)=(.*)$")
+                if k then kv[k] = v end
+              end
+              local tname2 = kv.name or pkg2
+              if not targets[tname2] and not alias_map[tname2] then
+                local tt2 = add_target(tname2, kv.type or "UNKNOWN", {})
+                tt2.imported = true
+                if kv.pkgconfig then tt2.props.INTERFACE_PKGCONFIG_MODULE = kv.pkgconfig end
+                if kv.libs then tt2.props.INTERFACE_LINK_LIBRARIES = kv.libs end
+                if kv.inc then tt2.props.INTERFACE_INCLUDE_DIRECTORIES = kv.inc end
+                if kv.fallback then tt2.props.INTERFACE_LINK_LIBRARIES = (tt2.props.INTERFACE_LINK_LIBRARIES and (tt2.props.INTERFACE_LINK_LIBRARIES .. ";") or "") .. kv.fallback end
+              end
+            end
+          end
+          if any then
+            set_var(up2 .. "_FOUND", "TRUE"); cur_scope()[up2 .. "_FOUND"] = "TRUE"
+            set_var(pkg2 .. "_FOUND", "TRUE"); cur_scope()[pkg2 .. "_FOUND"] = "TRUE"
+            if not data2:find("pkgconfig=", 1, true) then repl_find_fallback(pkg2, up2, version) end
+            return true
+          end
+        end
+      end
+    end
+    return false
+  end
+  if try_repl_export(pkg, up) then return end
   -- config mode: look for <pkg>Config.cmake under prefix/lib/cmake/<pkg>, build dirs, CMAKE_PREFIX_PATH
   local search_dirs = {}
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
@@ -2141,7 +2243,7 @@ reg("find_package", function(args)
     set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
     return
   end
-  if repl_find_fallback(pkg, up) then return end
+  if repl_find_fallback(pkg, up, version) then return end
   -- (legacy inline fallback kept below for reference; unreachable)
   local pc_out = pkg_try(pkg)
   if pc_out then
@@ -2560,21 +2662,23 @@ end
 -- host targets / plain host libs; linking a target binary into it is an error
 -- at emit time. add_custom_command(COMMAND $<TARGET_FILE:gen>) then works
 -- under cross because gen is the host binary path.
--- Q6 elaborated (install EXPORT): minimal faithful subset.
+-- Q6 (install EXPORT): we emit a description, not hardcoded paths.
 --   install(EXPORT <set> DESTINATION <dir> [NAMESPACE ns] [FILE name])
---   emits <dir>/<set>Targets.cmake (default name <set>Targets.cmake under
---   destination) defining IMPORTED targets in a form our own find_package
---   config mode can consume:
---     add_library(<ns><t> STATIC IMPORTED) / set_target_properties(... IMPORTED_LOCATION ...,
---       INTERFACE_INCLUDE_DIRECTORIES ..., INTERFACE_LINK_LIBRARIES ...)
---   Paths are absolute install paths (prefix + relative). INTERFACE_LINK_LIBRARIES
---   carries plain -l names and imported target names, not build-tree paths.
---   Per-config locations, LINK_DEPENDS, and full property parity are NOT emitted.
---   Nothing in the 55 consumes another package's export at build time today;
---   this covers downstream find_package(Config) for tier-1 libs (cJSON, libuv).
---   install(TARGETS ... EXPORT <set>) attaches the target to the set.
+--   writes <dir>/<set>Targets.cmake containing, per target, one line:
+--     # cmake-repl-target: <name> pkgconfig=<module> libs=-lfoo;-lm inc=-I<dir> depends=<...>
+--   or, when no pkg-config module name is known for the target:
+--     # cmake-repl-target: <name> libs=-l<outputname> inc=<prefix/include> depends=<...>
+--   Rationale: if the compiler is configured correctly (right -L in LDFLAGS,
+--   right -I in CPPFLAGS), "-lssl" just works wherever libssl lives, and
+--   pkg-config already describes the same thing. Baking an absolute
+--   IMPORTED_LOCATION into the file would break cross builds and DESTDIR.
+--   The consumer (find_package config mode, below) reads these lines and
+--   asks $PKG_CONFIG first, then falls back to plain -l<name> / -I<dir>.
+--   Link closure at build time likewise uses the plain flags, never a
+--   baked-in prefix path.
 local fees = {}
-local function shell_quote(s)
+local fees = {}
+function shell_quote(s)
   s = tostring(s)
   if s == "" then return "''" end
   if s:find("^[%w_@%+%=:,./%-]+$") then return s end
@@ -2646,8 +2750,24 @@ local function link_closure(t, seen_targets, out, outdirs)
         link_closure(lt, seen_targets, out, outdirs)
       end
     elseif lt and lt.imported then
+      local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CMAKE_REPL_PKGCONFIG_MODULE or ""
+      local _pc = nil
+      if pcm ~= "" then
+        _pc = pkg_try(pcm)
+        if _pc then for tok in _pc:gmatch("%S+") do out[#out+1] = tok end end
+      end
+      -- no pkg-config module (or pkg-config failed): fall back to plain -l<name>
+      -- using the token itself (e.g. target_link_libraries(x demofoo) -> -ldemofoo).
+      -- The -L path comes from LDFLAGS in the environment; nothing is baked in.
+      if pcm == "" or not _pc then
+        local tok2 = lo
+        if tok2:sub(1,2) ~= "-l" and not tok2:find("/", 1, true) and tok2:sub(1,1) ~= "$" then out[#out+1] = "-l" .. tok2
+        elseif tok2:sub(1,2) == "-l" then out[#out+1] = tok2 end
+      end
+      local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
+      if ill ~= "" then for _, x in ipairs(list_of(ill)) do out[#out+1] = x end end
       local loc = lt.props.IMPORTED_LOCATION or ""
-      if loc ~= "" then out[#out+1] = loc end
+      if loc ~= "" and pcm == "" and ill == "" then out[#out+1] = loc end
     else
       -- plain token: expand genex subset
       local e = expand_all(lo, t.name)
@@ -2880,6 +3000,10 @@ function repl_emit_files(srcdir, builddir)
     local link_toks = {}
     link_closure(t, {}, link_toks, nil)
     link_toks = dedupe_list(link_toks)
+    local link_file_deps = {}
+    for _, tok in ipairs(link_toks) do
+      if tok:match("^%$%(.*_OUT%)$") or tok:find("%.so", 1, true) or tok:find("%.a", 1, true) then link_file_deps[#link_file_deps+1] = tok end
+    end
     local linkopts = {}
     for _, x in ipairs(expand_tokens_for_target(t.linkopts or {}, t.name)) do linkopts[#linkopts+1] = x end
     if t._dir_rec and t._dir_rec.link_opts then for _, x in ipairs(t._dir_rec.link_opts) do linkopts[#linkopts+1] = x end end
@@ -2937,7 +3061,7 @@ function repl_emit_files(srcdir, builddir)
       if t.props.SOVERSION or t.props.VERSION then
         if t.type == "SHARED" then soname_flag = " -Wl,-soname,$(" .. t.name .. "_SONAME)" end
       end
-      mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
+      mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)" .. comp .. " -shared" .. soname_flag .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
@@ -2953,7 +3077,7 @@ function repl_emit_files(srcdir, builddir)
       end
     elseif t.type == "EXECUTABLE" then
       local comp = host and (is_cxx_t and "$(HOSTCXX)" or "$(HOSTCC)") or (is_cxx_t and "$(CXX)" or "$(CC)")
-      mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
+      mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)" .. comp .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
     elseif t.type == "OBJECT" then
@@ -3100,10 +3224,31 @@ function repl_emit_files(srcdir, builddir)
   if cc_json then cc_json:write("\n]\n"); cc_json:close() end
   mk:close()
 
-  -- ---------- EXPORT files (Q6 minimal) ----------
+  -- ---------- EXPORT files (Q6): description only, no baked paths ----------
+  local function pkg_module_for_target(t, tn)
+    -- 1) explicit property, 2) the .pc file this project installs for it,
+    -- 3) the target name itself mapped (libcjson project installs libcjson.pc)
+    if t.props.CMAKE_REPL_PKGCONFIG_MODULE and t.props.CMAKE_REPL_PKGCONFIG_MODULE ~= "" then
+      return t.props.CMAKE_REPL_PKGCONFIG_MODULE
+    end
+    local oname = t.props.OUTPUT_NAME or tn
+    -- look for an install(FILES ...pc) record mentioning this target's pc
+    -- (best effort: any .pc installed by this project whose name contains oname)
+    for _, rec in ipairs(R.installs or {}) do
+      if rec.kind == "FILES" and rec.files then
+        for _, f in ipairs(rec.files) do
+          local base = basename(tostring(f))
+          if base:sub(-3) == ".pc" then
+            local mod = base:sub(1, -4)
+            if mod == oname or mod == "lib" .. oname or mod == tn or mod == "lib" .. tn then return mod end
+          end
+        end
+      end
+    end
+    return nil
+  end
   for _, ex in ipairs(R.exports or {}) do
     local fname = ex.name .. "Targets.cmake"
-    -- find install EXPORT rec for file/destination/namespace
     local destdir = nil; local ns = ""; local file = fname
     for _, rec in ipairs(R.installs or {}) do
       if rec.kind == "EXPORT_INSTALL" and rec.export == ex.name then
@@ -3112,23 +3257,48 @@ function repl_emit_files(srcdir, builddir)
     end
     if destdir then
       local lines = {}
-      lines[#lines+1] = "# generated by cmake-repl (minimal EXPORT). Imported targets for find_package(Config).\n"
+      lines[#lines+1] = "# generated by cmake-repl. Description only: ask $PKG_CONFIG first, then -l<name>.\n"
+      lines[#lines+1] = "# Do not edit; the install prefix is deliberately not baked in here.\n"
       for _, tn in ipairs(ex.targets or {}) do
         local t = targets[resolve_target(tn)]
         if t then
-          local iname = ns .. tn
-          local ttype = t.type == "SHARED" and "SHARED" or (t.type == "EXECUTABLE" and "EXECUTABLE" or "STATIC")
-          lines[#lines+1] = "add_library(" .. iname .. " " .. ttype .. " IMPORTED)\n"
-          local loc = prefix .. "/" .. (gv("CMAKE_INSTALL_LIBDIR") or "lib") .. "/" .. target_filename(t)
-          if t.type == "EXECUTABLE" then loc = prefix .. "/" .. (gv("CMAKE_INSTALL_BINDIR") or "bin") .. "/" .. target_filename(t) end
-          lines[#lines+1] = "set_target_properties(" .. iname .. " PROPERTIES IMPORTED_LOCATION \"" .. loc .. "\""
+          local mod = pkg_module_for_target(t, tn)
+          local oname = t.props.OUTPUT_NAME or tn
+          local bits = {}
+          bits[#bits+1] = "name=" .. ns .. tn
+          bits[#bits+1] = "type=" .. t.type
+          if mod then bits[#bits+1] = "pkgconfig=" .. mod end
+          local plainlibs = {}
+          for _, x in ipairs(t.link_libs or {}) do
+            local sx = tostring(x)
+            local rr = resolve_target(sx)
+            if targets[rr] and not targets[rr].imported then plainlibs[#plainlibs+1] = ns .. rr
+            elseif sx:sub(1,2) == "-l" then plainlibs[#plainlibs+1] = sx
+            elseif sx:find("/", 1, true) then plainlibs[#plainlibs+1] = sx
+            else plainlibs[#plainlibs+1] = "-l" .. sx end
+          end
+          bits[#bits+1] = "libs=" .. table.concat(plainlibs, ";")
           local incs = {}
-          for _, x in ipairs(t.includes_pub or {}) do incs[#incs+1] = x end
-          if #incs > 0 then lines[#lines+1] = " INTERFACE_INCLUDE_DIRECTORIES \"" .. table.concat(incs, ";") .. "\"" end
-          local ll = {}
-          for _, x in ipairs(t.link_libs or {}) do ll[#ll+1] = x end
-          if #ll > 0 then lines[#lines+1] = " INTERFACE_LINK_LIBRARIES \"" .. table.concat(ll, ";") .. "\"" end
-          lines[#lines+1] = ")\n"
+          for _, x in ipairs(t.includes_pub or {}) do
+            local sx = tostring(x)
+            -- never bake build/source tree paths into an installed description;
+            -- pkg-config Cflags (or the consumer's CPPFLAGS) carry the real -I.
+            if not sx:find(REPL_BUILDDIR, 1, true) and not sx:find(REPL_SRCDIR, 1, true) then incs[#incs+1] = sx end
+          end
+          if #incs > 0 then bits[#bits+1] = "inc=" .. table.concat(incs, ";") end
+          if not mod then
+            -- fallback description: plain -l<output> with headers under include
+            bits[#bits+1] = "fallback=-l" .. oname
+          end
+          lines[#lines+1] = "# cmake-repl-target: " .. table.concat(bits, " ") .. "\n"
+          -- also define the imported target so target_link_libraries(ns::x) works in-tree;
+          -- its INTERFACE flags stay name-based (no prefix path).
+          lines[#lines+1] = "add_library(" .. ns .. tn .. " " .. (t.type == "EXECUTABLE" and "EXECUTABLE" or t.type) .. " IMPORTED)\n"
+          local props = {}
+          if mod then props[#props+1] = 'INTERFACE_PKGCONFIG_MODULE "' .. mod .. '"' end
+          if #plainlibs > 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. '"' end
+          if #incs > 0 then props[#props+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(incs, ";") .. '"' end
+          if #props > 0 then lines[#lines+1] = "set_target_properties(" .. ns .. tn .. " PROPERTIES " .. table.concat(props, " ") .. ")\n" end
         end
       end
       local f = assert(io.open(builddir .. "/" .. file, "w"))

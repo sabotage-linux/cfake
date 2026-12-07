@@ -84,15 +84,30 @@ void toolchain_free(Toolchain *tc) {
 int is_cross(Toolchain *tc) { return tc->cross_compile[0] != 0; }
 /* run shell-less via /bin/sh -c with a built command line. CC may hold spaces. */
 static int run_shell(const char *cmd, char **out, size_t outsz) {
-  int pipefd[2]; if (out && pipe(pipefd)) return -1;
-  pid_t pid = fork();
-  if (pid == 0) {
-    if (out) { dup2(pipefd[1], 1); }
-    int devnull = open("/dev/null", O_WRONLY); if (devnull >= 0) { /*keep stderr for debugging*/ }
-    execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127);
+  if (out) {
+    /* capture via temp file + system(): no pipe/fd interaction with the
+       host process (Lua, probes) at all. */
+    char tmpl[] = "/tmp/cmake-repl-cap-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return -1;
+    char full[9216];
+    /* stdout -> temp file; stderr passes through so pkg-config/probe
+       diagnostics stay visible (probe compiles add their own 2>/dev/null). */
+    snprintf(full, sizeof full, "%s > %s", cmd, tmpl);
+    int st = system(full);
+    close(fd);
+    FILE *f = fopen(tmpl, "r");
+    size_t tot = 0;
+    if (f) { tot = fread(*out, 1, outsz - 1, f); fclose(f); }
+    (*out)[tot] = 0;
+    unlink(tmpl);
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    return -1;
   }
-  if (out) { close(pipefd[1]); ssize_t n = read(pipefd[0], out, outsz - 1); close(pipefd[0]); if (n < 0) n = 0; out[n] = 0; }
-  int st = 0; waitpid(pid, &st, 0);
+  int st = 0;
+  pid_t pid = fork();
+  if (pid == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127); }
+  waitpid(pid, &st, 0);
   if (WIFEXITED(st)) return WEXITSTATUS(st);
   return -1;
 }
@@ -134,6 +149,8 @@ char *probe_run(Toolchain *tc, const char *const *argv, int *rc) {
 }
 char *pkg_config_run(Toolchain *tc, const char *args, int *rc) {
   char cmd[8192]; snprintf(cmd, sizeof cmd, "%s %s", tc->pkg_config, args);
+  if (tc->verbose) fprintf(stderr, "[pkg-config] %s\n", cmd);
   static char outbuf[65536]; int r = run_shell(cmd, (char *[1]){outbuf}, sizeof outbuf);
+  if (tc->verbose) fprintf(stderr, "[pkg-config] rc=%d out=[%s]\n", r, outbuf);
   if (rc) *rc = r; return outbuf;
 }

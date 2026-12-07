@@ -36,10 +36,21 @@ compiles and links that target with HOSTCC/HOSTCXX and plain ar/ranlib.
 Native builds: no-op. Cross builds: other targets keep CC/CROSS_COMPILE.
 No second configure run is needed.
 
-install(EXPORT) (Q6): minimal Targets files. install(EXPORT <set>
-DESTINATION <dir>) writes <set>Targets.cmake with IMPORTED targets
-(IMPORTED_LOCATION, INTERFACE_INCLUDE_DIRECTORIES, INTERFACE_LINK_LIBRARIES).
-Full upstream export fidelity is not emitted.
+Finding libraries and install(EXPORT) (Q6): nothing about where a library
+lives is hardcoded. With a properly configured compiler, "-lssl" links
+libssl wherever it is (the -L path comes from LDFLAGS), and pkg-config
+describes the same thing. Order is always: $PKG_CONFIG first (env
+PKG_CONFIG wins, then <triplet>-pkg-config, then pkg-config; honouring
+PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR), then a direct -l<name> link
+probe with the compiler as configured. install(EXPORT <set> DESTINATION
+<dir>) therefore writes a description only, one line per target:
+  # cmake-repl-target: name=X type=SHARED pkgconfig=demofoo libs=-lm
+No absolute library path and no install prefix is baked into that file,
+so cross builds and DESTDIR stay correct. Consumer side find_package
+reads the description, asks $PKG_CONFIG for the module, and falls back
+to plain -l<name> plus the consumer's own CPPFLAGS/LDFLAGS. The format
+can grow a field whenever a real consumer needs one (see
+tests/demo-export/run.sh).
 
 Divergences from upstream cmake:
 - No network: FetchContent, ExternalProject_Add, file(DOWNLOAD) fail loudly.
