@@ -3332,10 +3332,16 @@ local function script_mode_command(cmd)
     local function shq2(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
     local function esc2(s) return tostring(s):gsub("[#&]", function(c) return "\\" .. c end) end
     local tmp = defs[cf_dst] .. ".repltmp"
-    local seds = {
-      "-e " .. shq2("s#@git_info@#" .. esc2(git_info) .. "#g"),
-      "-e " .. shq2("s#" .. "$" .. "{git_info}#" .. esc2(git_info) .. "#g"),
-    }
+    local seds = {}
+    local function add_sed(pat, repl)
+      seds[#seds+1] = "-e " .. shq2("s#" .. pat .. "#" .. esc2(repl) .. "#g")
+    end
+    add_sed("@git_info@", git_info)
+    add_sed("$" .. "{git_info}", git_info)
+    for _k, _v in pairs(defs) do
+      add_sed("@" .. _k .. "@", _v)
+      add_sed("$" .. "{" .. _k .. "}", _v)
+    end
     return "sed " .. table.concat(seds, " ") .. " " .. shq2(defs[cf_src]) .. " > " .. shq2(tmp) .. " && mv " .. shq2(tmp) .. " " .. shq2(defs[cf_dst])
   end
   if #reads == 0 or not writevar then return nil end
