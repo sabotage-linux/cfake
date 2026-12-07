@@ -1,11 +1,36 @@
-# ZLIB: pkg-config first (zlib), then -lz probe. Sets ZLIB_FOUND,
-# ZLIB_INCLUDE_DIRS, ZLIB_INCLUDE_DIR, ZLIB_LIBRARIES, ZLIB_LIBRARY.
-# Implemented in the evaluator fallback; this module only steers the
-# pkg-config module name and legacy variable spellings.
+# ZLIB via $PKG_CONFIG (zlib) first, then -lz probe. Sets ZLIB_FOUND,
+# ZLIB_INCLUDE_DIR(S), ZLIB_LIBRARIES, ZLIB_LIBRARY and ZLIB::ZLIB.
 if(DEFINED _CMAKE_REPL_FINDZLIB_INCLUDED)
   return()
 endif()
 set(_CMAKE_REPL_FINDZLIB_INCLUDED 1)
-# All real work happens in repl_find_fallback (see eval.lua); the
-# find_package wrapper re-runs it when ZLIB_FOUND stays unset/false.
-set(ZLIB_FOUND FALSE)
+pkg_check_modules(_ZLIB_PC zlib)
+if(_ZLIB_PC_FOUND)
+  set(ZLIB_INCLUDE_DIR "${_ZLIB_PC_INCLUDE_DIRS}")
+  set(ZLIB_INCLUDE_DIRS "${_ZLIB_PC_INCLUDE_DIRS}")
+  foreach(_t IN LISTS _ZLIB_PC_LIBRARIES)
+    if(_t MATCHES "^-lz")
+      set(ZLIB_LIBRARY "${_t}")
+    endif()
+  endforeach()
+  if(NOT ZLIB_LIBRARY)
+    set(ZLIB_LIBRARY "-lz")
+  endif()
+  set(ZLIB_LIBRARIES "-lz")
+  set(ZLIB_FOUND TRUE)
+else()
+  check_library_exists(z gzopen "" HAVE_LIBZ)
+  if(HAVE_LIBZ)
+    check_include_file(zlib.h HAVE_ZLIB_H)
+    set(ZLIB_LIBRARY "-lz")
+    set(ZLIB_LIBRARIES "-lz")
+    set(ZLIB_INCLUDE_DIR "")
+    set(ZLIB_INCLUDE_DIRS "")
+    set(ZLIB_FOUND TRUE)
+  endif()
+endif()
+find_package_handle_standard_args(ZLIB REQUIRED_VARS ZLIB_LIBRARY)
+if(ZLIB_FOUND AND NOT TARGET ZLIB::ZLIB)
+  add_library(ZLIB::ZLIB INTERFACE IMPORTED)
+  set_target_properties(ZLIB::ZLIB PROPERTIES INTERFACE_LINK_LIBRARIES "-lz" INTERFACE_INCLUDE_DIRECTORIES "${ZLIB_INCLUDE_DIRS}")
+endif()

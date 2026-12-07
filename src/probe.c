@@ -364,8 +364,9 @@ static int do_probe(Toolchain *tc, int is_cxx, const char *code, const char *ext
   const char *compiler = is_cxx ? tc->cxx : tc->cc;
   const char *flags = is_cxx ? tc->cxxflags : tc->cflags;
   if (link_it)
-    snprintf(cmd, sizeof cmd, "%s %s %s %s \"%s\" -o \"%s\" %s %s 2>/dev/null",
-      compiler, tc->cppflags, flags, extra ? extra : "", src, out, tc->ldflags, "");
+    /* libraries AFTER the source object: ld resolves left-to-right */
+    snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s 2>/dev/null",
+      compiler, tc->cppflags, flags, src, out, tc->ldflags, extra ? extra : "");
   else
     snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" 2>/dev/null",
       compiler, tc->cppflags, flags, extra ? extra : "", src, out);
