@@ -1,0 +1,4 @@
+Vendored Lua 5.2.4 sources (src/*.c, src/*.h from lua-5.2.4.tar.gz),
+minus lua.c/luac.c/print.c and minus *.o build artifacts.
+Used only for development builds. The shippable release links system Lua
+(see ../Makefile: LUA_CFLAGS/LUA_LIBS, USE_SYSTEM_LUA=1).

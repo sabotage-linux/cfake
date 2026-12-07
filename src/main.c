@@ -1,0 +1,75 @@
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <limits.h>
+#include "probe.h"
+#include "engine.h"
+
+static char buf_a[4096], buf_b[4096], buf_c[4096];
+static const char *abspath(const char *p, char *dst, size_t n) {
+  if (!p || !*p) p = ".";
+  if (p[0] == '/') { snprintf(dst, n, "%s", p); return dst; }
+  char cwd[2048]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+  snprintf(dst, n, "%s/%s", cwd, p); return dst;
+}
+static int dir_exists(const char *p) { /* use access on dir */
+  return access(p, 4) == 0 && access(p, 0) == 0;
+}
+int main(int argc, char **argv) {
+  char *defines[512]; int ndef = 0;
+  const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
+  for (int i = 1; i < argc; i++) {
+    const char *a = argv[i];
+    if (strncmp(a, "-D", 2) == 0 && a[2]) {
+      if (ndef < 510) defines[ndef++] = (char *)a + 2;
+    } else if (strcmp(a, "-S") == 0 && i + 1 < argc) srcdir_arg = argv[++i];
+    else if (strncmp(a, "-S", 2) == 0 && a[2]) srcdir_arg = a + 2;
+    else if (strcmp(a, "-B") == 0 && i + 1 < argc) builddir_arg = argv[++i];
+    else if (strncmp(a, "-B", 2) == 0 && a[2]) builddir_arg = a + 2;
+    else if (strncmp(a, "--prefix=", 9) == 0) prefix_arg = a + 9;
+    else if (strcmp(a, "--prefix") == 0 && i + 1 < argc) prefix_arg = argv[++i];
+    else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
+      /* accept silently: compat flag */
+    } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
+      printf("cmake-repl 0.1 (drop-in cmake replacement; C + Lua)\n"
+             "generated Makefiles never call back into cmake-repl\n");
+      return 0;
+    } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+      printf("usage: cmake-repl [options] [source-dir]\n"
+             "  -D<name>[=value]     cmake cache definition (all -DCMAKE_* accepted)\n"
+             "  -S <src>  -B <build> source and build dirs\n"
+             "  --prefix=<dir>       alias for -DCMAKE_INSTALL_PREFIX (default /usr/local)\n"
+             "  -Wno-dev             accepted, ignored\n"
+             "env: CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS\n"
+             "     CROSS_COMPILE AR RANLIB STRIP PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR\n"
+             "writes: <build>/config.mak and <build>/Makefile (standalone, no cmake-repl callback)\n");
+      return 0;
+    } else if (a[0] == '-') {
+      /* Unknown flag: accept for compat, warn once. Covers -G, --trace, etc. */
+      fprintf(stderr, "cmake-repl: warning: ignoring unknown option '%s'\n", a);
+      if ((strcmp(a, "-G") == 0 || strcmp(a, "--generator") == 0) && i + 1 < argc) i++;
+    } else if (!srcdir_arg) {
+      srcdir_arg = a;
+    } else if (!builddir_arg) {
+      builddir_arg = a;
+    } else {
+      fprintf(stderr, "cmake-repl: warning: ignoring extra argument '%s'\n", a);
+    }
+  }
+  const char *srcdir = abspath(srcdir_arg ? srcdir_arg : ".", buf_a, sizeof buf_a);
+  char bbuf[4096];
+  const char *builddir = abspath(builddir_arg ? builddir_arg : ".", bbuf, sizeof bbuf);
+  (void)dir_exists;
+  char check[4400]; snprintf(check, sizeof check, "%s/CMakeLists.txt", srcdir);
+  if (access(check, 0) != 0) {
+    fprintf(stderr, "cmake-repl: error: no CMakeLists.txt in source dir '%s'\n", srcdir);
+    return 1;
+  }
+  /* prefix from --prefix beats -D default; pass as override define */
+  Toolchain *tc = toolchain_from_env(builddir);
+  int rc = run_cmake(tc, srcdir, builddir, defines, ndef, prefix_arg, argv[0]);
+  toolchain_free(tc);
+  return rc;
+}

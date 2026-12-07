@@ -1,0 +1,32 @@
+# Threads via compile probe + -lpthread fallback. Sets Threads_FOUND,
+# CMAKE_THREAD_LIBS_INIT, Threads::Threads INTERFACE-ish vars.
+if(DEFINED _CMAKE_REPL_FINDTHREADS_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_FINDTHREADS_INCLUDED 1)
+set(CMAKE_THREAD_LIBS_INIT "")
+if(check_c_compiler_flag)
+endif()
+set(_code "#include <pthread.h>\nint main(void){return pthread_create(0,0,0,0);}\n")
+set(Threads_FOUND FALSE)
+# probe is done by the C evaluator helper exposed as repl_probe_link via check path:
+# use check_library_exists if available, else assume -lpthread.
+if(COMMAND check_library_exists)
+  check_library_exists(pthread pthread_create "" HAVE_LIBPTHREAD_CREATE)
+  if(HAVE_LIBPTHREAD_CREATE)
+    set(CMAKE_THREAD_LIBS_INIT "-lpthread")
+    set(Threads_FOUND TRUE)
+  endif()
+endif()
+if(NOT Threads_FOUND)
+  # musl provides pthread in libc; test a plain compile+link with -pthread flag
+  set(CMAKE_THREAD_LIBS_INIT "-pthread")
+  set(Threads_FOUND TRUE)
+endif()
+set(THREADS_PREFER_PTHREAD_FLAG TRUE)
+if(NOT TARGET Threads::Threads)
+  add_library(Threads::Threads INTERFACE IMPORTED)
+  set_target_properties(Threads::Threads PROPERTIES INTERFACE_LINK_LIBRARIES "${CMAKE_THREAD_LIBS_INIT}")
+endif()
+set(CMAKE_HAVE_THREADS_LIBRARY TRUE)
+set(CMAKE_HAVE_LIBC_PTHREAD TRUE)

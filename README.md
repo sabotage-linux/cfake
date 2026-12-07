@@ -1,0 +1,55 @@
+cmake-repl
+==========
+
+Drop-in cmake replacement. C + Lua (vendored Lua 5.2.4 for development;
+the release build links system Lua, see Makefile USE_SYSTEM_LUA=1).
+It evaluates CMakeLists.txt scripts and generates config.mak plus a
+standalone GNU Makefile. The generated Makefile never calls cmake-repl.
+
+Build (plain GNU make, no network, no generated files):
+  make -C cmake-repl
+  make -C cmake-repl install PREFIX=/usr/local DESTDIR=/tmp/stage
+System-Lua build:
+  make -C cmake-repl USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
+
+Use (recipe compatible; every -DCMAKE_WHATEVER is parsed):
+  cmake-repl [options] [source-dir]
+  cmake-repl -S <src> -B <build> -DNAME=value ...
+  cmake-repl --prefix=<dir> ...   (alias for -DCMAKE_INSTALL_PREFIX)
+Options -Wno-dev, -G <gen>, --trace etc. are accepted and ignored.
+Default prefix is /usr/local (autoconf rule). Empty -DCMAKE_INSTALL_PREFIX=
+stays empty (sabotage empty-prefix rule). "/." and "/" normalize to empty.
+
+Toolchain comes only from the environment (blog5):
+  CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS
+  CROSS_COMPILE AR RANLIB STRIP LD NM OBJCOPY
+  PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+CC/CXX may be multi-word ("triplet-gcc -L/root/lib -isystem /root/include").
+CMAKE_BUILD_TYPE is kept as a variable but adds no flags; optimization is
+whatever CFLAGS/CXXFLAGS say. No toolchain file exists. Probes compile or
+link test code with CC/CPPFLAGS/CFLAGS/LDFLAGS; they never run a target
+binary and never scan the host filesystem for headers or libraries.
+find_package uses our Find modules, then pkg-config, then -l<name> probes.
+
+HOST_TOOLS (Q4): set_target_properties(gen PROPERTIES HOST_TOOLS ON)
+compiles and links that target with HOSTCC/HOSTCXX and plain ar/ranlib.
+Native builds: no-op. Cross builds: other targets keep CC/CROSS_COMPILE.
+No second configure run is needed.
+
+install(EXPORT) (Q6): minimal Targets files. install(EXPORT <set>
+DESTINATION <dir>) writes <set>Targets.cmake with IMPORTED targets
+(IMPORTED_LOCATION, INTERFACE_INCLUDE_DIRECTORIES, INTERFACE_LINK_LIBRARIES).
+Full upstream export fidelity is not emitted.
+
+Divergences from upstream cmake:
+- No network: FetchContent, ExternalProject_Add, file(DOWNLOAD) fail loudly.
+- check_*_source_runs and try_run use compile-only probes (cross-safe).
+- file(GLOB) results freeze at configure time; re-run cmake-repl after
+  adding sources. No build-time reconfigure callback exists.
+- Per-config flags (CMAKE_C_FLAGS_DEBUG etc.) are empty by design.
+- GNUInstallDirs here always uses lib, never lib64, and probes nothing.
+
+Chroot test example (sabotage-native):
+  CONFIG=/root/sabotage-root/config ./enter-chroot /bin/sh -c \
+    'cd /tmp && mkdir -p b && cd b && /src/cmake-repl/cmake-repl ...'
+Generated build: make -C <build> [-jN] [V=1]; make install DESTDIR=<stage>.
