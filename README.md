@@ -52,6 +52,48 @@ to plain -l<name> plus the consumer's own CPPFLAGS/LDFLAGS. The format
 can grow a field whenever a real consumer needs one (see
 tests/demo-export/run.sh).
 
+cmake-repl specific extensions
+------------------------------
+These are the repl-only knobs. Upstream cmake has no equivalent; recipes
+that use them need cmake-repl (or a one-line patch where noted).
+
+HOST_TOOLS / HOST_COMPILER (target property, Q4):
+  set_target_properties(gen PROPERTIES HOST_TOOLS ON)
+  Builds only that target with HOSTCC/HOSTCXX and plain ar/ranlib.
+  HOST_COMPILER ON is accepted as a spelling alias. No second configure.
+
+INTERFACE_PKGCONFIG_MODULE (imported-target property):
+  set_target_properties(x PROPERTIES INTERFACE_PKGCONFIG_MODULE demofoo)
+  Tells the link closure to add $PKG_CONFIG --libs demofoo tokens.
+  Our EXPORT files set this from the pkgconfig= field of the description.
+
+CMAKE_REPL_PKGCONFIG_MODULE (target property, internal):
+  Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
+  find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
+
+CMAKE_REPL_VERBOSE=1 (environment):
+  Echoes every probe compile/link and pkg-config invocation on stderr.
+  The generated Makefile printf debugging equivalent is "make V=1".
+
+CMAKE_REPL_SHARE=<dir> (environment):
+  Directory holding eval.lua and modules/*.cmake. Defaults to
+  <exe-dir>/../share/cmake-repl, or <exe-dir> itself in a dev tree
+  (when <exe-dir>/modules/GNUInstallDirs.cmake exists).
+
+CMAKE_REPL_DEBUG_PARSE / CMAKE_REPL_DEBUG_INSTALL (environment, debug):
+  Dump parsed command nodes / install records on stderr. For developing
+  cmake-repl itself; not part of the stable interface.
+
+The EXPORT description format (Q6), one line per installed target:
+  # cmake-repl-target: name=X type=SHARED pkgconfig=<module> libs=<...>
+  # cmake-repl-target: name=X type=STATIC fallback=-l<name> libs=<...>
+Fields: name, type, pkgconfig (module for $PKG_CONFIG), libs (plain
+link tokens, ;-joined), inc (interface include dirs, ;-joined; build and
+source tree paths are never written), fallback (-l<name> when there is
+no pkg-config module). Consumers: find_package(<name>) in cmake-repl
+searches <prefix>/lib/cmake/<name>/ (and CMAKE_PREFIX_PATH equivalents)
+for *Targets.cmake and understands these lines.
+
 Divergences from upstream cmake:
 - No network: FetchContent, ExternalProject_Add, file(DOWNLOAD) fail loudly.
 - check_*_source_runs and try_run use compile-only probes (cross-safe).

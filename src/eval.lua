@@ -325,6 +325,23 @@ reg("message", function(args)
 end)
 
 -- conditions: if() expression evaluator over expanded args
+
+local function ere_to_lua(pat)
+  local lp = tostring(pat)
+  lp = lp:gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%%s")
+  lp = lp:gsub("%[%s%+%]", "%%s+"):gsub("%[%s%]", "%%s")
+  lp = lp:gsub("\\%(", "%%("):gsub("\\%)", "%%)"):gsub("\\%.", "%%.")
+  return lp
+end
+local function ere_find(s, pat)
+  local lp = ere_to_lua(pat)
+  local caps = { s:match(lp) }
+  local a, b = s:find(lp)
+  set_var("CMAKE_MATCH_0", (a and s:sub(a, b)) or "")
+  for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
+  return a ~= nil
+end
+S.ere_find = ere_find
 local function eval_condition(args)
   -- args already expanded strings (but genex not expanded except contexts)
   if #args == 0 then return false end
@@ -348,7 +365,7 @@ local function eval_condition(args)
     local op = peek()
     if op then
       local uop = tostring(op):upper()
-      local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
+      local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
       if binops[uop] then
         nextarg()
         local rhs = nextarg()
@@ -356,11 +373,15 @@ local function eval_condition(args)
         elseif uop == "LESS" then return (tonumber(tok) or 0) < (tonumber(rhs) or 0)
         elseif uop == "GREATER" then return (tonumber(tok) or 0) > (tonumber(rhs) or 0)
         elseif uop == "STREQUAL" then return tostring(tok) == tostring(rhs)
-        elseif uop == "MATCHES" then return tostring(tok):find(tostring(rhs)) ~= nil
+        elseif uop == "MATCHES" then
+          local _lhs = tostring(get_var(tostring(tok)) or tok)
+          return ere_find(_lhs, tostring(rhs))
         elseif uop == "IN" then -- tok IN list : args are list elements after? cmake: <value> IN <list> ; list is single var-expanded string
           return false
         elseif uop == "VERSION_LESS" then return version_cmp(tostring(tok), tostring(rhs)) < 0
         elseif uop == "VERSION_GREATER" then return version_cmp(tostring(tok), tostring(rhs)) > 0
+        elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) >= 0
+        elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) <= 0
         elseif uop == "VERSION_EQUAL" then return version_cmp(tostring(tok), tostring(rhs)) == 0
         elseif uop == "LESS_EQUAL" then return (tonumber(tok) or 0) <= (tonumber(rhs) or 0)
         elseif uop == "GREATER_EQUAL" then return (tonumber(tok) or 0) >= (tonumber(rhs) or 0)
@@ -508,8 +529,12 @@ reg("string", function(args)
       local outvar, pat = args[3], args[4]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
-      local lp = tostring(pat):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s")
-      local m = s:match(lp)
+      local lp = tostring(pat):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s"):gsub("%[%s%]", "%%s"):gsub("%[%s%+%]", "%%s+")
+      local caps = { s:match(lp) }
+      -- s:match with captures returns only captures; need overall match too:
+      set_var("CMAKE_MATCH_0", (s:match(lp) and (function() local a,b = s:find(lp); return a and s:sub(a,b) or "" end)()) or "")
+      for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, caps[_ci] or "") end
+      local m = caps[1]
       set_var(outvar, m or "")
     elseif op == "MATCHALL" then
       local outvar, pat = args[3], args[4]
@@ -554,6 +579,17 @@ reg("string", function(args)
     set_var(args[2], table.concat(parts, ""):gsub("^%s+", ""):gsub("%s+$", ""))
   elseif sub == "SHA256" or sub == "MD5" then
     set_var(args[2], "")
+  elseif sub == "COMPARE" then
+    local op = tostring(args[2] or ""):upper()
+    local a, b, outvar = tostring(args[3] or ""), tostring(args[4] or ""), args[5]
+    local r = false
+    if op == "EQUAL" then r = (a == b)
+    elseif op == "NOTEQUAL" then r = (a ~= b)
+    elseif op == "LESS" then r = (a < b)
+    elseif op == "GREATER" then r = (a > b)
+    elseif op == "LESS_EQUAL" then r = (a <= b)
+    elseif op == "GREATER_EQUAL" then r = (a >= b) end
+    if outvar then set_var(outvar, r and "TRUE" or "FALSE") end
   elseif sub == "TIMESTAMP" then set_var(args[2], "")
   elseif sub == "UUID" then set_var(args[2], "")
   elseif sub == "JSON" then set_var(args[#args], "")
@@ -959,7 +995,7 @@ local function add_target(name, ttype, srcs, ctx)
   local t = {name = name, type = ttype, sources = {}, link_libs = {}, includes_priv = {}, includes_pub = {},
     defs_priv = {}, defs_pub = {}, opts_priv = {}, opts_pub = {}, linkopts = {}, linkdirs = {},
     props = {}, dir_src = cur_dir().src, dir_bin = cur_dir().bin, lang = "C", _dir_rec = cur_dir()}
-  for _, s in ipairs(srcs or {}) do t.sources[#t.sources+1] = tostring(s) end
+  for _, s in ipairs(srcs or {}) do for _, part in ipairs(list_of(tostring(s):gsub("\001", ";"))) do t.sources[#t.sources+1] = part end end
   targets[name] = t; target_order[#target_order+1] = name
   return t
 end
@@ -1182,7 +1218,7 @@ reg("target_sources", function(args)
   local t = targets[resolve_target(args[1])]
   if not t then return end
   local items = scope_items(args, 2)
-  for _, col in pairs(items) do for _, x in ipairs(col) do t.sources[#t.sources+1] = tostring(x) end end
+  for _, col in pairs(items) do for _, x in ipairs(col) do for _, part in ipairs(list_of(tostring(x))) do t.sources[#t.sources+1] = part end end end
   -- FILE_SET ... ignore already consumed as source-ish; acceptable
 end)
 reg("target_link_directories", function(args)
@@ -2572,6 +2608,7 @@ local function init_state(tc, defines)
   root["CMAKE_CROSSCOMPILING"] = (tc.CROSSCOMPILING and "TRUE" or "FALSE")
   root["CMAKE_HOST_SYSTEM_NAME"] = "Linux"
   root["UNIX"] = "TRUE"; root["APPLE"] = "FALSE"; root["WIN32"] = "FALSE"; root["CYGWIN"] = "FALSE"; root["MSVC"] = "FALSE"
+  root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
   root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
   root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
   -- per-config flags empty (Q1)
@@ -3146,6 +3183,33 @@ function repl_emit_files(srcdir, builddir)
   for _, rec in ipairs(R.installs or {}) do
     if rec.kind == "TARGETS" then
       local dest = rec.destination or gv("CMAKE_INSTALL_LIBDIR") or "lib"
+      -- INTERFACE targets have no artifact: install() copies only the
+      -- INCLUDES DESTINATION headers (upstream behaviour).
+      local _iface_only = true
+      for _, tn0 in ipairs(rec.targets or {}) do local t0 = targets[resolve_target(tn0)]; if not t0 or t0.type ~= "INTERFACE" then _iface_only = false end end
+      if _iface_only then
+        if rec.INCLUDES_DEST then
+          for _, tn0 in ipairs(rec.targets or {}) do
+            local t0 = targets[resolve_target(tn0)]
+            if t0 then
+              for _, h in ipairs(t0.sources or {}) do
+                if classify_source(h) == "HEADER" then
+                  local hp = h:sub(1,1) == "/" and h or (t0.dir_src .. "/" .. h)
+                  if file_exists(hp) then mk:write("\t$(Q)install -D -m 644 " .. hp .. " " .. dest_for(rec.INCLUDES_DEST) .. "/" .. basename(hp) .. "\n") end
+                end
+              end
+              for _, d0 in ipairs(t0.includes_pub or {}) do
+                local dd0 = tostring(d0)
+                if dd0:sub(1,1) == "/" and is_dir(dd0) then
+                  mk:write("\t$(Q)mkdir -p " .. dest_for(rec.INCLUDES_DEST) .. "\n")
+                  mk:write("\t$(Q)cp -a " .. dd0 .. "/. " .. dest_for(rec.INCLUDES_DEST) .. "/\n")
+                end
+              end
+            end
+          end
+        end
+        goto continue_targets
+      end
       local adest, ldest, rdest = rec.ARCHIVE or dest, rec.LIBRARY or dest, rec.RUNTIME or dest
       for _, tn in ipairs(rec.targets or {}) do
         local t = targets[resolve_target(tn)]
@@ -3176,6 +3240,7 @@ function repl_emit_files(srcdir, builddir)
           end
         end
       end
+      ::continue_targets::
     elseif rec.kind == "FILES" then
       local dest = rec.destination or ""
       local mode = rec.programs and "755" or "644"
