@@ -98,7 +98,7 @@ local function stem_of(p) return basename(p):gsub("%.[^./]*$", "") end
 -- ============ ${} and $<...> expansion ============
 local function expand_genex_in_string(s, ctx_target)
   -- ctx_target: target name or nil. Handles subset; unknown genex -> keep flag text dropped with warning once.
-  if not s:find("%$<", 1, true) then return s end
+  if not s:find("$<", 1, true) then return s end
   local warned = {}
   local function eval_expr(expr)
     -- expr without outer $< >
@@ -175,25 +175,46 @@ local function expand_genex_in_string(s, ctx_target)
       local a, b = inner:match("^EQUAL:([^,]*),(.*)$")
       if a and b then return (tonumber(expand_vars(a)) == tonumber(expand_vars(b))) and "1" or "" end
     end
-    -- $<cond:result> generic: cond is a genex or literal
+    -- $<cond:result> generic: cond is a genex or a literal value
     local cond, res = inner:match("^([^:]+):(.*)$")
     if cond and res then
       local cv = eval_expr(cond)
-      if cv ~= "" and cv ~= "0" then return expand_genex_simple(res) end
+      if truthy(cv) then return expand_genex_simple(res) end
       return ""
     end
-    if not warned[inner] then warned[inner] = true; io.stderr:write("cmake-repl: warning: unsupported generator expression $<" .. inner .. "> dropped\n") end
-    return ""
+    -- bare literal / identifier: evaluates to itself (e.g. cond "1", "GNU")
+    if inner:sub(1, 1) == ":" then return "" end
+    if not warned[inner] and inner:find("$<", 1, true) then
+      warned[inner] = true
+      io.stderr:write("cmake-repl: warning: unsupported generator expression $<" .. inner .. "> dropped\n")
+      return ""
+    end
+    return inner
   end
   function expand_genex_simple(s2)
     return (s2:gsub("%$<([^<>]*)>", function(e) return eval_expr(e) end))
   end
-  -- nested: repeatedly expand innermost $<...> (no nested <> inside innermost)
+  -- nested: repeatedly expand the innermost $<...> (one whose content has no $<)
   local s2 = s
-  for _ = 1, 20 do
-    local changed = false
-    s2 = s2:gsub("%$(<)([^<>]*)(>)", function(_, e) changed = true; return eval_expr(e) end)
-    if not changed then break end
+  for _ = 1, 200 do
+    -- find innermost $<...>: the last "$<" whose next ">" has no "<" between
+    local best_a, best_b = nil, nil
+    local pos2 = 1
+    while true do
+      local a2 = s2:find("$<", pos2, true)
+      if not a2 then break end
+      local b2 = s2:find(">", a2 + 2, true)
+      if b2 then
+        local between = s2:sub(a2 + 2, b2 - 1)
+        if not between:find("<", 1, true) then best_a, best_b = a2, b2 end
+      end
+      pos2 = a2 + 2
+    end
+    if not best_a then break end
+    local expr = s2:sub(best_a + 2, best_b - 1)
+    local val = eval_expr(expr)
+    if val == s2:sub(best_a, best_b) then val = "" end
+    s2 = s2:sub(1, best_a - 1) .. val .. s2:sub(best_b + 1)
   end
   return s2
 end
@@ -328,8 +349,12 @@ end)
 
 local function ere_to_lua(pat)
   local lp = tostring(pat)
+  -- whitespace classes first ([ ]+ , [ ], \s)
+  lp = lp:gsub("%[%s%+%]", "%%s+")
+  lp = lp:gsub("%[%s%]", "%%s")
+  -- [.] character class -> literal dot. Lua pattern "%[%.%]" matches text "[.]".
+  lp = lp:gsub("%[%.%]", "%%.")
   lp = lp:gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%%s")
-  lp = lp:gsub("%[%s%+%]", "%%s+"):gsub("%[%s%]", "%%s")
   lp = lp:gsub("\\%(", "%%("):gsub("\\%)", "%%)"):gsub("\\%.", "%%.")
   return lp
 end
@@ -372,7 +397,7 @@ local function eval_condition(args)
         if uop == "EQUAL" then return tonumber(tok) == tonumber(rhs)
         elseif uop == "LESS" then return (tonumber(tok) or 0) < (tonumber(rhs) or 0)
         elseif uop == "GREATER" then return (tonumber(tok) or 0) > (tonumber(rhs) or 0)
-        elseif uop == "STREQUAL" then return tostring(tok) == tostring(rhs)
+        elseif uop == "STREQUAL" then return tostring(get_var(tostring(tok)) or tok) == tostring(get_var(tostring(rhs)) or rhs)
         elseif uop == "MATCHES" then
           local _lhs = tostring(get_var(tostring(tok)) or tok)
           return ere_find(_lhs, tostring(rhs))
@@ -398,7 +423,7 @@ local function eval_condition(args)
     -- cmake: if(FOO) dereferences FOO. Our args were already ${}-expanded at command level,
     -- but bare names remain. Dereference one level if get_var(tok) exists and tok is not a constant.
     local v = get_var(tostring(tok))
-    if v ~= nil and not truthy(tok) == false then
+    if v ~= nil then
       -- if tok itself is a true/false constant word, prefer literal
       local u = tostring(tok):upper()
       if u == "TRUE" or u == "ON" or u == "YES" or u == "1" or u == "FALSE" or u == "OFF" or u == "0" then return truthy(tok) end
@@ -529,13 +554,8 @@ reg("string", function(args)
       local outvar, pat = args[3], args[4]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
-      local lp = tostring(pat):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s"):gsub("%[%s%]", "%%s"):gsub("%[%s%+%]", "%%s+")
-      local caps = { s:match(lp) }
-      -- s:match with captures returns only captures; need overall match too:
-      set_var("CMAKE_MATCH_0", (s:match(lp) and (function() local a,b = s:find(lp); return a and s:sub(a,b) or "" end)()) or "")
-      for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, caps[_ci] or "") end
-      local m = caps[1]
-      set_var(outvar, m or "")
+      ere_find(s, tostring(pat))
+      set_var(outvar, get_var("CMAKE_MATCH_0") or "")
     elseif op == "MATCHALL" then
       local outvar, pat = args[3], args[4]
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
@@ -754,9 +774,26 @@ reg("file", function(args)
     end
   elseif sub == "STRINGS" then
     local path, outvar = args[2], args[3]
+    local regex = nil; local limit = nil; local minlen = 0
+    for i = 4, #args do
+      if args[i] == "REGEX" then regex = args[i+1]
+      elseif args[i] == "LIMIT" then limit = tonumber(args[i+1])
+      elseif args[i] == "MINIMUM_LENGTH" then minlen = tonumber(args[i+1]) or 0 end
+    end
+    if path:sub(1,1) ~= "/" and not file_exists(path) then
+      local cand = cur_dir().src .. "/" .. path
+      if file_exists(cand) then path = cand end
+    end
     local data = read_all(path) or ""
     local out = {}
-    for line in data:gmatch("[^\r\n]+") do out[#out+1] = line end
+    for line in data:gmatch("[^\r\n]+") do
+      if #line >= minlen then
+        if regex then
+          if ere_find(line, regex) then out[#out+1] = line end
+        else out[#out+1] = line end
+      end
+      if limit and #out >= limit then break end
+    end
     set_var(outvar, join_list(out))
   elseif sub == "RELATIVE_PATH" then
     -- file(RELATIVE_PATH outvar dir file) minimal: strip dir prefix
@@ -1185,7 +1222,10 @@ reg("target_include_directories", function(args)
 end)
 reg("target_compile_definitions", function(args)
   local t = targets[resolve_target(args[1])]; if not t then return end
-  apply_scope(t, "defs_priv", "defs_pub", args, 2)
+  local items = scope_items(args, 2)
+  for _, x in ipairs(items.PRIVATE) do t.defs_priv[#t.defs_priv+1] = tostring(x) end
+  for _, x in ipairs(items.PUBLIC) do t.defs_priv[#t.defs_priv+1] = tostring(x); t.defs_pub[#t.defs_pub+1] = tostring(x) end
+  for _, x in ipairs(items.INTERFACE) do t.defs_pub[#t.defs_pub+1] = tostring(x) end
 end)
 reg("target_compile_options", function(args)
   local t = targets[resolve_target(args[1])]; if not t then return end
@@ -1211,7 +1251,7 @@ reg("target_link_libraries", function(args)
     elseif a:match("^%$<LINK_ONLY:") then
       local inner = a:match("^%$<LINK_ONLY:(.*)>$") or a
       t.link_libs[#t.link_libs+1] = inner
-    else t.link_libs[#t.link_libs+1] = a end
+    else for _, part in ipairs(list_of(a)) do t.link_libs[#t.link_libs+1] = part end end
   end
 end)
 reg("target_sources", function(args)
@@ -2603,11 +2643,35 @@ local function init_state(tc, defines)
   root["BUILD_SHARED_LIBS"] = cache_vars["BUILD_SHARED_LIBS"] or "OFF"
   root["CMAKE_VERBOSE_MAKEFILE"] = cache_vars["CMAKE_VERBOSE_MAKEFILE"] or "OFF"
   root["CMAKE_FIND_ROOT_PATH"] = cache_vars["CMAKE_FIND_ROOT_PATH"] or ""
-  root["CMAKE_SYSTEM_NAME"] = "Linux"
-  root["CMAKE_SYSTEM_PROCESSOR"] = tc.PROCESSOR or "x86_64"
-  root["CMAKE_CROSSCOMPILING"] = (tc.CROSSCOMPILING and "TRUE" or "FALSE")
-  root["CMAKE_HOST_SYSTEM_NAME"] = "Linux"
-  root["UNIX"] = "TRUE"; root["APPLE"] = "FALSE"; root["WIN32"] = "FALSE"; root["CYGWIN"] = "FALSE"; root["MSVC"] = "FALSE"
+  -- Platform identity (target vs host) comes from C probes of the compilers'
+  -- own predefined macros (CC for target, HOSTCC for host). Never uname:
+  -- uname describes the machine running cmake-repl, which is the host even
+  -- while cross-compiling, so it would give the wrong target answer.
+  -- -DCMAKE_SYSTEM_NAME=.../-DCMAKE_SYSTEM_PROCESSOR=... on the command line
+  -- win over the probe, exactly as a toolchain file wins in upstream cmake.
+  local _sysname = cache_vars["CMAKE_SYSTEM_NAME"] or tc.TARGET_NAME or "Generic"
+  local _sysproc = cache_vars["CMAKE_SYSTEM_PROCESSOR"] or tc.TARGET_PROCESSOR or "unknown"
+  local _sysver = cache_vars["CMAKE_SYSTEM_VERSION"] or ""
+  local _explicit_system = cache_vars["CMAKE_SYSTEM_NAME"] ~= nil
+  root["CMAKE_SYSTEM_NAME"] = _sysname
+  root["CMAKE_SYSTEM_PROCESSOR"] = _sysproc
+  root["CMAKE_SYSTEM_VERSION"] = _sysver
+  root["CMAKE_SYSTEM"] = (_sysver ~= "" and (_sysname .. "-" .. _sysver)) or _sysname
+  root["CMAKE_HOST_SYSTEM_NAME"] = tc.HOST_NAME or _sysname
+  root["CMAKE_HOST_SYSTEM_PROCESSOR"] = tc.HOST_PROCESSOR or _sysproc
+  root["CMAKE_HOST_SYSTEM_VERSION"] = ""
+  root["CMAKE_HOST_SYSTEM"] = root["CMAKE_HOST_SYSTEM_NAME"]
+  root["CMAKE_CROSSCOMPILING"] = (_explicit_system or tc.CROSSCOMPILING) and "TRUE" or "FALSE"
+  local _is_apple = (_sysname == "Darwin")
+  local _is_win = (_sysname == "Windows" or _sysname == "CYGWIN" or _sysname == "MSYS")
+  local _is_unix = not (_sysname == "Windows" or _sysname == "DOS" or _sysname == "OS2")
+  root["UNIX"] = _is_unix and "TRUE" or "FALSE"
+  root["APPLE"] = _is_apple and "TRUE" or "FALSE"
+  root["WIN32"] = _is_win and "TRUE" or "FALSE"
+  root["CYGWIN"] = (_sysname == "CYGWIN") and "TRUE" or "FALSE"
+  root["MSYS"] = (_sysname == "MSYS") and "TRUE" or "FALSE"
+  root["MINGW"] = (_sysname == "Windows" and tc.TARGET_MACROS and tc.TARGET_MACROS:find("__MINGW", 1, true) ~= nil) and "TRUE" or "FALSE"
+  root["MSVC"] = "FALSE"
   root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
   root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
   root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
@@ -2635,14 +2699,7 @@ function repl_main(srcdir, builddir, tc)
   end
   S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
   S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
-  -- processor from $CC -dumpmachine first field (compiler-reported triplet, not uname)
-  local proc = ""
-  if tc.CC then
-    local out, rc = repl.execute({split_first_word(tc.CC) or "cc", "-dumpmachine"})
-    if out then proc = out:match("^%s*([^-]+)") or "" end
-    proc = proc:gsub("%s+", "")
-  end
-  S.tc.PROCESSOR = (proc ~= "" and proc) or "x86_64"
+
   init_state(S.tc, REPL_DEFINES)
   -- GNUInstallDirs values are filled by our module; preset FULL_ defaults so scripts that skip include() still work
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or ""
@@ -2754,14 +2811,16 @@ end
 -- expand $<...> in a flags context for a given target: returns list of tokens
 local function expand_tokens_for_target(tokens, tname)
   local out = {}
-  for _, tok in ipairs(tokens) do
+  local flat = {}
+  for _, tok in ipairs(tokens or {}) do for _, part in ipairs(list_of(tostring(tok))) do flat[#flat+1] = part end end
+  for _, tok in ipairs(flat) do
     local s = tostring(tok)
     -- BUILD_INTERFACE:content -> content ; INSTALL_INTERFACE:content -> drop
     local bi = s:match("^%$<BUILD_INTERFACE:(.*)>$")
     local ii = s:match("^%$<INSTALL_INTERFACE:(.*)>$")
     if bi ~= nil then out[#out+1] = bi
     elseif ii ~= nil then -- drop
-    elseif s:find("%$<", 1, true) then
+    elseif s:find("$<", 1, true) then
       local e = expand_all(s, tname)
       if e ~= "" then
         if e:find(";", 1, true) then for item in e:gmatch("[^;]+") do out[#out+1] = item end
@@ -2841,7 +2900,10 @@ function repl_emit_files(srcdir, builddir)
     "CMAKE_INSTALL_INCLUDEDIR","CMAKE_INSTALL_LIBDIR","CMAKE_INSTALL_MANDIR","CMAKE_INSTALL_DOCDIR","CMAKE_INSTALL_SYSCONFDIR",
     "CMAKE_INSTALL_FULL_BINDIR","CMAKE_INSTALL_FULL_SBINDIR","CMAKE_INSTALL_FULL_LIBEXECDIR","CMAKE_INSTALL_FULL_INCLUDEDIR",
     "CMAKE_INSTALL_FULL_LIBDIR","CMAKE_INSTALL_FULL_MANDIR","CMAKE_INSTALL_FULL_DOCDIR","CMAKE_INSTALL_FULL_SYSCONFDIR",
-    "CMAKE_INSTALL_FULL_LOCALSTATEDIR","CMAKE_BUILD_TYPE"}) do
+    "CMAKE_INSTALL_FULL_LOCALSTATEDIR","CMAKE_BUILD_TYPE",
+    "CMAKE_SYSTEM_NAME","CMAKE_SYSTEM_PROCESSOR","CMAKE_SYSTEM_VERSION","CMAKE_SYSTEM",
+    "CMAKE_HOST_SYSTEM_NAME","CMAKE_HOST_SYSTEM_PROCESSOR","CMAKE_HOST_SYSTEM_VERSION","CMAKE_HOST_SYSTEM",
+    "CMAKE_CROSSCOMPILING","UNIX","APPLE","WIN32","CYGWIN","MSYS","MINGW"}) do
     local v = gv(k)
     if v ~= nil then cm:write(k .. "=" .. tostring(v) .. "\n") end
   end
@@ -2849,6 +2911,16 @@ function repl_emit_files(srcdir, builddir)
   cm:write("CC=" .. (tc.CC or "cc") .. "\nCXX=" .. (tc.CXX or "c++") .. "\nHOSTCC=" .. (tc.HOSTCC or tc.CC or "cc") .. "\nHOSTCXX=" .. (tc.HOSTCXX or tc.CXX or "c++") .. "\n")
   cm:write("CPPFLAGS=" .. (tc.CPPFLAGS or "") .. "\nCFLAGS=" .. (tc.CFLAGS or "") .. "\nCXXFLAGS=" .. (tc.CXXFLAGS or "") .. "\nLDFLAGS=" .. (tc.LDFLAGS or "") .. "\n")
   cm:write("AR=" .. (tc.AR or "ar") .. "\nRANLIB=" .. (tc.RANLIB or "ranlib") .. "\nSTRIP=" .. (tc.STRIP or "strip") .. "\nCROSS_COMPILE=" .. (tc.CROSS_COMPILE or "") .. "\n")
+  cm:write("CMAKE_SYSTEM_TRIPLET=" .. (tc.TARGET_TRIPLET or "") .. "\n")
+  cm:write("CMAKE_HOST_SYSTEM_TRIPLET=" .. (tc.HOST_TRIPLET or "") .. "\n")
+  if tc.TARGET_MACROS and tc.TARGET_MACROS ~= "" then
+    cm:write("# target compiler predefined macros (CC):\n")
+    for _ln in tc.TARGET_MACROS:gmatch("[^\n]+") do cm:write("# " .. _ln .. "\n") end
+  end
+  if tc.HOST_MACROS and tc.HOST_MACROS ~= "" then
+    cm:write("# host compiler predefined macros (HOSTCC):\n")
+    for _ln in tc.HOST_MACROS:gmatch("[^\n]+") do cm:write("# " .. _ln .. "\n") end
+  end
   cm:write("PKG_CONFIG=" .. (tc.PKG_CONFIG or "pkg-config") .. "\n")
   local pcd = os.getenv("PKG_CONFIG_LIBDIR"); if pcd then cm:write("PKG_CONFIG_LIBDIR=" .. pcd .. "\n") end
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
@@ -3011,7 +3083,10 @@ function repl_emit_files(srcdir, builddir)
     -- Compose: $(CPPFLAGS) already in config.mak; put target flags first, then defaults.
     local incs = {}
     for _, x in ipairs(expand_tokens_for_target(t.includes_priv or {}, t.name)) do incs[#incs+1] = x end
-    for _, x in ipairs(expand_tokens_for_target(t.includes_pub or {}, t.name)) do incs[#incs+1] = x end
+    -- includes_pub holds PUBLIC+INTERFACE (see apply_scope); both reach consumers.
+    -- For this target's own compile, PUBLIC applies but INTERFACE does not.
+    -- apply_scope put PUBLIC dirs in both priv and pub, INTERFACE only in pub,
+    -- so priv already carries exactly this target's dirs. Nothing more to add.
     -- directory includes via target _dir_rec if set
     local dir_incs, dir_defs, dir_opts = {}, {}, {}
     if t._dir_rec then
@@ -3021,12 +3096,10 @@ function repl_emit_files(srcdir, builddir)
     end
     local defs = {}
     for _, x in ipairs(expand_tokens_for_target(t.defs_priv or {}, t.name)) do defs[#defs+1] = x end
-    for _, x in ipairs(expand_tokens_for_target(t.defs_pub or {}, t.name)) do defs[#defs+1] = x end
-    for _, x in ipairs(dir_defs) do defs[#defs+1] = x end
+    for _, x in ipairs(dir_defs) do for _, part in ipairs(list_of(tostring(x))) do defs[#defs+1] = part end end
     local opts = {}
     for _, x in ipairs(expand_tokens_for_target(t.opts_priv or {}, t.name)) do opts[#opts+1] = x end
-    for _, x in ipairs(expand_tokens_for_target(t.opts_pub or {}, t.name)) do opts[#opts+1] = x end
-    for _, x in ipairs(dir_opts) do opts[#opts+1] = x end
+    for _, x in ipairs(dir_opts) do for _, part in ipairs(list_of(tostring(x))) do opts[#opts+1] = part end end
     local gnu_std = ""
     if t.props.C_STANDARD then gnu_std = " -std=" .. (t.props.C_EXTENSIONS and "gnu" or "c") .. t.props.C_STANDARD end
     if t.props.CXX_STANDARD then gnu_std = gnu_std .. " -std=" .. (t.props.CXX_EXTENSIONS and "gnu++" or "c++") .. t.props.CXX_STANDARD end

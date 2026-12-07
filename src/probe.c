@@ -35,6 +35,229 @@ static int tool_exists(const char *name) {
 static char *with_cross(const char *cross, const char *tool) {
   char *r = malloc(strlen(cross) + strlen(tool) + 1); strcpy(r, cross); strcat(r, tool); return r;
 }
+
+static int macro_defined(const char *dump, const char *name) {
+  if (!dump || !name) return 0;
+  const char *p = dump;
+  size_t nlen = strlen(name);
+  while ((p = strstr(p, "#define ")) != NULL) {
+    p += 8;
+    if (strncmp(p, name, nlen) == 0) {
+      char c = p[nlen];
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\0' || c == '(') return 1;
+      /* function-like spelling without paren in dump is still a definition */
+      if (c == '\r' || c == '\n') return 1;
+    }
+    p += nlen;
+  }
+  return 0;
+}
+static int any_macro_defined(const char *dump, const char *const *names) {
+  for (int i = 0; names && names[i]; i++) if (macro_defined(dump, names[i])) return 1;
+  return 0;
+}
+static void set_if_null(char **dst, const char *value) {
+  if (!*dst) *dst = xstrdup(value ? value : "");
+}
+/* Keep only the predefined-macro lines named by the platform rules, for
+   config.mak debugging. The full -dM dump stays out of config.mak. */
+static char *filter_macro_dump(const char *dump) {
+  static const char *const keys[] = {
+    "__linux__","__ANDROID__","__APPLE__","__MACH__","__CYGWIN__","__MINGW32__","__MINGW64__",
+    "__MSYS__","__DragonFly__","__FreeBSD__","__NetBSD__","__OpenBSD__","__sun","__sun__",
+    "__hpux","__hpux__","__osf__","__GNU__","__unix__","__unix","_WIN32","__HAIKU__","__QNX__",
+    "__eCos","__os2__","__DOS__",
+    "__x86_64__","__x86_64","__i386__","__i386","__aarch64__","__aarch64","__arm__","__arm",
+    "__riscv","__powerpc__","__powerpc64__","__PPC__","__PPC64__","__mips__","__mips",
+    "__s390__","__s390x__","__sparc__","__sparc","__alpha__","__ia64__","__hppa__",
+    "__loongarch__","__loongarch_lp64","__ILP32__","__LP64__","_LP64",
+    NULL
+  };
+  if (!dump) return xstrdup("");
+  char *out = malloc(strlen(dump) + 1); out[0] = 0;
+  const char *p = dump;
+  while (*p) {
+    const char *eol = strchr(p, '\n');
+    size_t len = eol ? (size_t)(eol - p + 1) : strlen(p);
+    int keep = 0;
+    for (int i = 0; keys[i]; i++) {
+      char pat[160]; snprintf(pat, sizeof pat, "#define %s", keys[i]);
+      if (strncmp(p, pat, strlen(pat)) == 0) { keep = 1; break; }
+    }
+    if (keep) { strncat(out, p, len); }
+    if (!eol) break;
+    p = eol + 1;
+  }
+  return out;
+}
+char *compiler_dumpmachine(const char *compiler) {
+  if (!compiler || !*compiler) return NULL;
+  char *prog = split_first_word(compiler);
+  char cmd[1024];
+  /* -dumpmachine is the compiler reporting its own target triplet. It is
+     deliberately not uname: uname describes the machine running this
+     process, which is exactly the wrong answer while cross-compiling. */
+  snprintf(cmd, sizeof cmd, "%s -dumpmachine 2>/dev/null", prog);
+  char *line = NULL;
+  FILE *f = popen(cmd, "r");
+  if (f) {
+    char buf[512] = "";
+    if (fgets(buf, sizeof buf, f)) {
+      buf[strcspn(buf, "\r\n")] = 0;
+      if (buf[0]) line = xstrdup(buf);
+    }
+    pclose(f);
+  }
+  free(prog);
+  return line;
+}
+char *compiler_predefined_macros(const char *compiler, const char *cppflags, const char *cflags) {
+  if (!compiler || !*compiler) return NULL;
+  /* $CC $CPPFLAGS $CFLAGS -dM -E - </dev/null : the compiler prints the
+     macros it predefines FOR ITS TARGET. User flags are included for the
+     target compiler because -m32/-march/--target style flags change the
+     answer; host compiler is probed with empty flags by the caller. */
+  char cmd[8192];
+  snprintf(cmd, sizeof cmd, "%s %s %s -dM -E - </dev/null 2>/dev/null",
+           compiler, cppflags ? cppflags : "", cflags ? cflags : "");
+  FILE *f = popen(cmd, "r");
+  if (!f) return NULL;
+  size_t cap = 1 << 16, len = 0;
+  char *buf = malloc(cap);
+  size_t n;
+  while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {
+    len += n;
+    if (len + 4096 >= cap) { cap *= 2; buf = realloc(buf, cap); }
+  }
+  pclose(f);
+  buf[len] = 0;
+  return buf;
+}
+void derive_platform_from_macros(const char *dump, char **system_name, char **processor) {
+  static const char *const linux_mk[] = {"__linux__", NULL};
+  static const char *const android[] = {"__ANDROID__", NULL};
+  static const char *const apple[] = {"__APPLE__", NULL};
+  static const char *const cygwin[] = {"__CYGWIN__", NULL};
+  static const char *const mingw[] = {"__MINGW32__", "__MINGW64__", NULL};
+  static const char *const msys[] = {"__MSYS__", NULL};
+  static const char *const dragonfly[] = {"__DragonFly__", NULL};
+  static const char *const freebsd[] = {"__FreeBSD__", NULL};
+  static const char *const netbsd[] = {"__NetBSD__", NULL};
+  static const char *const openbsd[] = {"__OpenBSD__", NULL};
+  static const char *const sun[] = {"__sun__", "__sun", NULL};
+  static const char *const hpux[] = {"__hpux__", "__hpux", NULL};
+  static const char *const osf[] = {"__osf__", NULL};
+  static const char *const gnu[] = {"__GNU__", NULL};
+  static const char *const haiku[] = {"__HAIKU__", NULL};
+  static const char *const qnx[] = {"__QNX__", "__QNXNTO__", NULL};
+  static const char *const ecos[] = {"__ECOS", NULL};
+  static const char *const os2[] = {"__OS2__", NULL};
+  static const char *const dos[] = {"__MSDOS__", "__DOS__", NULL};
+  static const char *const unix_mk[] = {"__unix__", "__unix", NULL};
+  static const char *const win32[] = {"_WIN32", NULL};
+
+  if (!system_name || !processor) return;
+  if (!*system_name) {
+    /* Order matters: more specific environments first. Android also defines
+       __linux__; MinGW/Cygwin also define _WIN32/__unix__ on some compilers. */
+    if (any_macro_defined(dump, android)) *system_name = xstrdup("Android");
+    else if (any_macro_defined(dump, cygwin)) *system_name = xstrdup("CYGWIN");
+    else if (any_macro_defined(dump, msys)) *system_name = xstrdup("MSYS");
+    else if (any_macro_defined(dump, mingw)) *system_name = xstrdup("Windows");
+    else if (any_macro_defined(dump, win32)) *system_name = xstrdup("Windows");
+    else if (any_macro_defined(dump, apple)) *system_name = xstrdup("Darwin");
+    else if (any_macro_defined(dump, dragonfly)) *system_name = xstrdup("DragonFly");
+    else if (any_macro_defined(dump, freebsd)) *system_name = xstrdup("FreeBSD");
+    else if (any_macro_defined(dump, netbsd)) *system_name = xstrdup("NetBSD");
+    else if (any_macro_defined(dump, openbsd)) *system_name = xstrdup("OpenBSD");
+    else if (any_macro_defined(dump, gnu)) *system_name = xstrdup("GNU");
+    else if (any_macro_defined(dump, linux_mk)) *system_name = xstrdup("Linux");
+    else if (any_macro_defined(dump, sun)) *system_name = xstrdup("SunOS");
+    else if (any_macro_defined(dump, hpux)) *system_name = xstrdup("HP-UX");
+    else if (any_macro_defined(dump, osf)) *system_name = xstrdup("OSF1");
+    else if (any_macro_defined(dump, haiku)) *system_name = xstrdup("Haiku");
+    else if (any_macro_defined(dump, qnx)) *system_name = xstrdup("QNX");
+    else if (any_macro_defined(dump, ecos)) *system_name = xstrdup("eCos");
+    else if (any_macro_defined(dump, os2)) *system_name = xstrdup("OS2");
+    else if (any_macro_defined(dump, dos)) *system_name = xstrdup("DOS");
+    else if (any_macro_defined(dump, unix_mk)) *system_name = xstrdup("Generic");
+    else *system_name = xstrdup("Generic");
+  }
+  if (!*processor) {
+    static const char *const x86_64[] = {"__x86_64__", "__x86_64", "__amd64__", "__amd64", NULL};
+    static const char *const i386[] = {"__i386__", "__i386", "__i486__", "__i586__", "__i686__", NULL};
+    static const char *const aarch64[] = {"__aarch64__", "__aarch64", NULL};
+    static const char *const arm[] = {"__arm__", "__arm", NULL};
+    static const char *const riscv64[] = {"__riscv", "__LP64__", NULL};
+    static const char *const ppc64[] = {"__powerpc64__", "__PPC64__", NULL};
+    static const char *const ppc[] = {"__powerpc__", "__PPC__", NULL};
+    static const char *const mips64[] = {"__mips64__", "__mips64", NULL};
+    static const char *const mips[] = {"__mips__", "__mips", NULL};
+    static const char *const s390x[] = {"__s390x__", NULL};
+    static const char *const s390[] = {"__s390__", NULL};
+    static const char *const sparc64[] = {"__sparc64__", "__sparcv9", NULL};
+    static const char *const sparc[] = {"__sparc__", "__sparc", NULL};
+    static const char *const alpha[] = {"__alpha__", NULL};
+    static const char *const ia64[] = {"__ia64__", NULL};
+    static const char *const hppa[] = {"__hppa__", NULL};
+    static const char *const loong[] = {"__loongarch__", NULL};
+
+    /* riscv needs the width test before generic rv detection */
+    int is_riscv = macro_defined(dump, "__riscv");
+    if (any_macro_defined(dump, x86_64)) *processor = xstrdup("x86_64");
+    else if (any_macro_defined(dump, aarch64)) *processor = xstrdup("aarch64");
+    else if (is_riscv && macro_defined(dump, "__riscv_xlen")) {
+      /* __riscv_xlen value is emitted as a macro; presence alone is not width.
+         Fall through to dumpmachine refinement in toolchain_from_env. */
+      *processor = xstrdup("riscv64");
+    } else if (is_riscv) *processor = xstrdup("riscv64");
+    else if (any_macro_defined(dump, ppc64)) *processor = xstrdup("ppc64");
+    else if (any_macro_defined(dump, ppc)) *processor = xstrdup("powerpc");
+    else if (any_macro_defined(dump, loong)) *processor = xstrdup("loongarch64");
+    else if (any_macro_defined(dump, s390x)) *processor = xstrdup("s390x");
+    else if (any_macro_defined(dump, s390)) *processor = xstrdup("s390");
+    else if (any_macro_defined(dump, mips64)) *processor = xstrdup("mips64");
+    else if (any_macro_defined(dump, mips)) *processor = xstrdup("mips");
+    else if (any_macro_defined(dump, sparc64)) *processor = xstrdup("sparc64");
+    else if (any_macro_defined(dump, sparc)) *processor = xstrdup("sparc");
+    else if (any_macro_defined(dump, alpha)) *processor = xstrdup("alpha");
+    else if (any_macro_defined(dump, ia64)) *processor = xstrdup("ia64");
+    else if (any_macro_defined(dump, hppa)) *processor = xstrdup("hppa");
+    else if (any_macro_defined(dump, arm)) *processor = xstrdup("arm");
+    else if (any_macro_defined(dump, i386)) *processor = xstrdup("i386");
+    else *processor = xstrdup("unknown");
+  }
+}
+static void refine_processor_from_triplet(char **processor, const char *triplet) {
+  if (!processor || !*processor || !triplet || !*triplet) return;
+  /* Macros answer most shapes; the compiler's own triplet is the tie-breaker
+     for families macros cannot separate afterwards (riscv32/64, arm variants,
+     the exact ppc spelling). This is still compiler-reported target text. */
+  char first[128] = "";
+  const char *dash = strchr(triplet, '-');
+  size_t n = dash ? (size_t)(dash - triplet) : strlen(triplet);
+  if (n >= sizeof first) n = sizeof first - 1;
+  memcpy(first, triplet, n); first[n] = 0;
+  if (strcmp(*processor, "unknown") == 0 && first[0]) {
+    free(*processor); *processor = xstrdup(first);
+  } else if (strcmp(*processor, "riscv64") == 0 && strstr(triplet, "riscv32")) {
+    free(*processor); *processor = xstrdup("riscv32");
+  }
+}
+static void derive_one_platform(char *compiler, const char *cppflags, const char *cflags,
+                                char **name_out, char **proc_out, char **trip_out, char **macros_out) {
+  char *dump = compiler_predefined_macros(compiler, cppflags, cflags);
+  char *trip = compiler_dumpmachine(compiler);
+  char *name = NULL, *proc = NULL;
+  derive_platform_from_macros(dump, &name, &proc);
+  refine_processor_from_triplet(&proc, trip);
+  if (macros_out) *macros_out = filter_macro_dump(dump);
+  free(dump);
+  *name_out = name;
+  *proc_out = proc;
+  *trip_out = trip;
+}
+
 Toolchain *toolchain_from_env(const char *build_dir) {
   Toolchain *tc = calloc(1, sizeof *tc);
   tc->cc = xstrdup(env_or("CC", "cc"));
@@ -56,17 +279,24 @@ Toolchain *toolchain_from_env(const char *build_dir) {
   tc->ld_tool = xstrdup(env_or("LD", x[0] ? with_cross(x, "ld") : "ld"));
   tc->nm_tool = xstrdup(env_or("NM", x[0] ? with_cross(x, "nm") : "nm"));
   tc->objcopy = xstrdup(env_or("OBJCOPY", x[0] ? with_cross(x, "objcopy") : "objcopy"));
+  /* Target platform from CC's predefined macros (+ its -dumpmachine);
+     host platform the same way from HOSTCC with no target flags. */
+  derive_one_platform(tc->cc, tc->cppflags, tc->cflags,
+                      &tc->target_name, &tc->target_processor, &tc->target_triplet, &tc->target_macros);
+  derive_one_platform(tc->hostcc, "", "",
+                      &tc->host_name, &tc->host_processor, &tc->host_triplet, &tc->host_macros);
+  set_if_null(&tc->target_name, "Generic");
+  set_if_null(&tc->target_processor, "unknown");
+  set_if_null(&tc->host_name, "Generic");
+  set_if_null(&tc->host_processor, "unknown");
   const char *pc = getenv("PKG_CONFIG");
   if (!pc || !*pc) {
     const char *cand = NULL; static char buf[512];
     if (x[0]) { char t[256]; snprintf(t, sizeof t, "%spkg-config", x); if (tool_exists(t)) cand = xstrdup(t); }
     if (!cand) {
-      char *prog = split_first_word(tc->cc);
-      char dm[512] = "";
-      char cmd[600]; snprintf(cmd, sizeof cmd, "%s -dumpmachine 2>/dev/null", prog);
-      FILE *f = popen(cmd, "r"); if (f) { if (fgets(dm, sizeof dm, f)) { char *nl = strchr(dm, '\n'); if (nl) *nl = 0; } pclose(f); }
-      if (dm[0]) { snprintf(buf, sizeof buf, "%s-pkg-config", dm); if (tool_exists(buf)) cand = xstrdup(buf); }
-      free(prog);
+      char *dm = compiler_dumpmachine(tc->cc);
+      if (dm && dm[0]) { snprintf(buf, sizeof buf, "%s-pkg-config", dm); if (tool_exists(buf)) cand = xstrdup(buf); }
+      free(dm);
     }
     pc = cand ? cand : "pkg-config";
   }
@@ -79,9 +309,19 @@ void toolchain_free(Toolchain *tc) {
   free(tc->cc); free(tc->cxx); free(tc->hostcc); free(tc->hostcxx); free(tc->cppflags);
   free(tc->cflags); free(tc->cxxflags); free(tc->ldflags); free(tc->cross_compile);
   free(tc->ar); free(tc->ranlib); free(tc->strip); free(tc->ld_tool); free(tc->nm_tool);
-  free(tc->objcopy); free(tc->pkg_config); free(tc->build_dir); free(tc->probe_dir); free(tc);
+  free(tc->objcopy); free(tc->pkg_config); free(tc->target_name); free(tc->target_processor); free(tc->target_triplet); free(tc->target_macros); free(tc->host_name); free(tc->host_processor); free(tc->host_triplet); free(tc->host_macros); free(tc->build_dir); free(tc->probe_dir); free(tc);
 }
-int is_cross(Toolchain *tc) { return tc->cross_compile[0] != 0; }
+int is_cross(Toolchain *tc) {
+  if (tc->cross_compile && tc->cross_compile[0]) return 1;
+  if (tc->target_triplet && tc->target_triplet[0] &&
+      tc->host_triplet && tc->host_triplet[0] &&
+      strcmp(tc->target_triplet, tc->host_triplet) != 0) return 1;
+  if (tc->target_name && tc->host_name &&
+      (strcmp(tc->target_name, tc->host_name) != 0 ||
+       (tc->target_processor && tc->host_processor &&
+        strcmp(tc->target_processor, tc->host_processor) != 0))) return 1;
+  return 0;
+}
 /* run shell-less via /bin/sh -c with a built command line. CC may hold spaces. */
 static int run_shell(const char *cmd, char **out, size_t outsz) {
   if (out) {

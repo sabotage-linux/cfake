@@ -31,6 +31,28 @@ link test code with CC/CPPFLAGS/CFLAGS/LDFLAGS; they never run a target
 binary and never scan the host filesystem for headers or libraries.
 find_package uses our Find modules, then pkg-config, then -l<name> probes.
 
+Platform identity (target vs host), never uname:
+  CMAKE_SYSTEM_NAME / CMAKE_SYSTEM_PROCESSOR / CMAKE_SYSTEM_VERSION /
+  CMAKE_SYSTEM describe the TARGET and are derived at configure time from
+  the target compiler's own predefined macros ($CC $CPPFLAGS $CFLAGS -dM -E),
+  refined by $CC -dumpmachine. CMAKE_HOST_SYSTEM_* describe the HOST and
+  are derived the same way from HOSTCC (with no target flags). Upstream
+  cmake keeps the same split: CMAKE_SYSTEM_* is "the OS we build for"
+  (defaults to the host values only when nothing sets it), while
+  CMAKE_HOST_SYSTEM_* is "the OS cmake itself runs on" -- and upstream
+  only sets the target from the host via uname when no toolchain or
+  -DCMAKE_SYSTEM_NAME override exists. Here the target always comes from
+  the compiler, so cross builds and "gcc -m32" style flag tricks answer
+  correctly. -DCMAKE_SYSTEM_NAME=... and -DCMAKE_SYSTEM_PROCESSOR=...
+  on the command line override the probe and mark CMAKE_CROSSCOMPILING
+  TRUE, as a toolchain file would upstream. CMAKE_SYSTEM_VERSION is
+  empty unless passed explicitly (the kernel release of the build host
+  is a host fact, exposed only as CMAKE_HOST_SYSTEM_VERSION would be by
+  upstream, which we leave empty rather than calling uname -r).
+  UNIX/APPLE/WIN32/CYGWIN/MSYS/MINGW/MSVC follow the derived target name.
+  The raw relevant macro lines and both triplets land in config.mak as
+  comments / CMAKE_SYSTEM_TRIPLET / CMAKE_HOST_SYSTEM_TRIPLET.
+
 HOST_TOOLS (Q4): set_target_properties(gen PROPERTIES HOST_TOOLS ON)
 compiles and links that target with HOSTCC/HOSTCXX and plain ar/ranlib.
 Native builds: no-op. Cross builds: other targets keep CC/CROSS_COMPILE.

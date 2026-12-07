@@ -84,6 +84,14 @@ static int l_toolchain(lua_State *L) {
   lua_pushstring(L, tc->strip); lua_setfield(L, -2, "STRIP");
   lua_pushstring(L, tc->pkg_config); lua_setfield(L, -2, "PKG_CONFIG");
   lua_pushboolean(L, is_cross(tc)); lua_setfield(L, -2, "CROSSCOMPILING");
+  lua_pushstring(L, tc->target_name); lua_setfield(L, -2, "TARGET_NAME");
+  lua_pushstring(L, tc->target_processor); lua_setfield(L, -2, "TARGET_PROCESSOR");
+  lua_pushstring(L, tc->target_triplet); lua_setfield(L, -2, "TARGET_TRIPLET");
+  lua_pushstring(L, tc->host_name); lua_setfield(L, -2, "HOST_NAME");
+  lua_pushstring(L, tc->host_processor); lua_setfield(L, -2, "HOST_PROCESSOR");
+  lua_pushstring(L, tc->host_triplet); lua_setfield(L, -2, "HOST_TRIPLET");
+  lua_pushstring(L, tc->target_macros); lua_setfield(L, -2, "TARGET_MACROS");
+  lua_pushstring(L, tc->host_macros); lua_setfield(L, -2, "HOST_MACROS");
   return 1;
 }
 static int l_execute(lua_State *L) {
