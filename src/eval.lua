@@ -36,6 +36,7 @@ local scopes = {}
 local cache_vars = {}
 -- knobs registry for --list-vars: name -> {type, doc, kind, cond}
 -- kind: "option" | "cache" | "dependent" | "define" (-D only) | "builtin"
+local file_exists, read_all
 local cache_meta = {}
 local cache_order = {}
 local function cache_note(name, ctype, doc, kind, cond)
@@ -525,6 +526,48 @@ reg("check_required_components", function(args)
     if cf == nil then cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = get_var(up .. "_FOUND") or "FALSE" end
   end
 end)
+-- FLEX_TARGET(name input output [COMPILE_FLAGS flags] [OPTIONS ...] [DEFINES ...])
+-- BISON_TARGET(name input output [COMPILE_FLAGS flags] [DEFINES ...] [OPTIONS ...])
+-- ADD_FLEX_BISON_DEPENDENCY(scanner parser): parser header dep (recorded, no-op ordering:
+-- scanner compile already depends on parser outputs via generated-source rules).
+reg("flex_target", function(args)
+  local name, input, output = args[1], args[2], args[3]
+  local flex = get_var("FLEX_EXECUTABLE") or "flex"
+  local flags = ""
+  for i = 4, #args do if args[i] == "COMPILE_FLAGS" then flags = tostring(args[i+1] or ""); end end
+  local outp = output
+  if outp:sub(1,1) ~= "/" then outp = cur_dir().bin .. "/" .. outp end
+  local inp = input
+  if inp:sub(1,1) ~= "/" then inp = cur_dir().src .. "/" .. inp end
+  if not file_exists(inp) and file_exists(cur_dir().src .. "/" .. tostring(input)) then inp = cur_dir().src .. "/" .. tostring(input) end
+  local _fc = {flex}
+  if flags ~= "" then _fc[#_fc+1] = flags end
+  _fc[#_fc+1] = "-o"; _fc[#_fc+1] = outp; _fc[#_fc+1] = inp
+  customs[#customs+1] = {kind = "output", outputs = {outp}, byproducts = {}, depends = {inp}, command = _fc, dir = cur_dir()}
+  set_var("FLEX_" .. tostring(name) .. "_OUTPUTS", outp)
+  set_var("FLEX_" .. tostring(name) .. "_INPUT", inp)
+  set_var("FLEX_" .. tostring(name) .. "_COMPILE_DEFINITIONS", "")
+end)
+reg("bison_target", function(args)
+  local name, input, output = args[1], args[2], args[3]
+  local bison = get_var("BISON_EXECUTABLE") or "bison"
+  local flags = ""
+  for i = 4, #args do if args[i] == "COMPILE_FLAGS" then flags = tostring(args[i+1] or ""); end end
+  local outp = output
+  if outp:sub(1,1) ~= "/" then outp = cur_dir().bin .. "/" .. outp end
+  local inp = input
+  if inp:sub(1,1) ~= "/" then inp = cur_dir().src .. "/" .. inp end
+  if not file_exists(inp) and file_exists(cur_dir().src .. "/" .. tostring(input)) then inp = cur_dir().src .. "/" .. tostring(input) end
+  local hdr = outp:gsub("%.cpp$", ".hpp")
+  local cc = {bison, "-d", "-o", outp}
+  if flags ~= "" then cc[#cc+1] = flags end
+  cc[#cc+1] = inp
+  customs[#customs+1] = {kind = "output", outputs = {outp, hdr}, byproducts = {}, depends = {inp}, command = cc, dir = cur_dir()}
+  set_var("BISON_" .. tostring(name) .. "_OUTPUTS", outp .. ";" .. hdr)
+  set_var("BISON_" .. tostring(name) .. "_INPUT", inp)
+  set_var("BISON_" .. tostring(name) .. "_COMPILE_DEFINITIONS", "")
+end)
+reg("add_flex_bison_dependency", function(args) end)
 reg("cmake_minimum_required", function(args) end)
 reg("cmake_policy", function(args) end)
 reg("include_guard", function(args) end)
@@ -894,7 +937,7 @@ local function ls_glob(pattern)
   if h then for line in h:lines() do out[#out+1] = line end; h:close() end
   return out
 end
-local function file_exists(p) local f = io.open(p, "r"); if f then f:close(); return true end; return false end
+file_exists = function(p) local f = io.open(p, "r"); if f then f:close(); return true end; return false end
 local function is_dir(p)
   local h = io.popen("test -d '" .. tostring(p):gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
 end
@@ -902,7 +945,7 @@ local function mkdir_p2(p)
   local q = tostring(p):gsub("'", "'\\''")
   local h = io.popen("mkdir -p -- '" .. q .. "'"); if h then h:close() end
 end
-local function read_all(p)
+read_all = function(p)
   local f = io.open(p, "r"); if not f then return nil end; local s = f:read("*a"); f:close(); return s
 end
 local function write_all(p, s)
@@ -3162,6 +3205,8 @@ local function init_state(tc, defines)
   root["ANDROID"] = (_sysname == "Android") and "TRUE" or "FALSE"
   root["QNX"] = (_sysname == "QNX") and "TRUE" or "FALSE"
   root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
+  root["PROJECT_SOURCE_DIR"] = root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR
+  root["PROJECT_BINARY_DIR"] = root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR
   root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
   root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
   -- per-config flags empty (Q1)
@@ -3800,7 +3845,11 @@ function repl_emit_files(srcdir, builddir)
       end
     end
     if c.kind == "output" then
-      for _, o in ipairs(c.outputs or {}) do generated[rel_or_abs(builddir, o)] = true end
+      for _, o in ipairs(c.outputs or {}) do
+        local _oo = tostring(o)
+        if _oo:sub(1,1) ~= "/" then _oo = (c.dir and c.dir.bin or builddir) .. "/" .. _oo end
+        generated[rel_or_abs(builddir, _oo)] = true
+      end
       for _, o in ipairs(c.byproducts or {}) do generated[rel_or_abs(builddir, o)] = true end
     elseif c.kind == "target" then
       for _, o in ipairs(c.byproducts or {}) do
@@ -3822,7 +3871,11 @@ function repl_emit_files(srcdir, builddir)
   for _, c in ipairs(R.customs or {}) do
     if c.kind == "output" then
       local outs = {}
-      for _, o in ipairs(c.outputs or {}) do outs[#outs+1] = rel_or_abs(builddir, o) end
+      for _, o in ipairs(c.outputs or {}) do
+        local _oo = tostring(o)
+        if _oo:sub(1,1) ~= "/" then _oo = (c.dir and c.dir.bin or builddir) .. "/" .. _oo end
+        outs[#outs+1] = rel_or_abs(builddir, _oo)
+      end
       local deps = {}
       for _, d in ipairs(c.depends or {}) do
         local dd = tostring(d)
@@ -3834,11 +3887,18 @@ function repl_emit_files(srcdir, builddir)
       end
       mk:write(table.concat(outs, " ") .. ": | " .. table.concat(deps, " ") .. "\n")
       local wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
+      if not c.workdir and outs[1] then
+        local _od = dirname(outs[1])
+        if _od ~= "." and _od ~= "" then wd = "mkdir -p " .. _od .. " && cd " .. shell_quote(_od) .. " && " end
+      end
       local cmdline = {}
       for _, a in ipairs(c.command or {}) do
-        -- expand TARGET_FILE genex in custom commands
         local e = expand_all(tostring(a), nil)
-        cmdline[#cmdline+1] = shell_quote(e)
+        if e == ">" or e == ">>" or e == "<" or e == "&&" or e == "|" or e == ";" or e:sub(1,1) == ">" then
+          cmdline[#cmdline+1] = e
+        else
+          cmdline[#cmdline+1] = shell_quote(e)
+        end
       end
       if #cmdline > 0 then
         local _sc = script_mode_command(c.command)
@@ -3848,6 +3908,9 @@ function repl_emit_files(srcdir, builddir)
       mk:write("\n")
     elseif c.kind == "target" then
       local deps = {}
+      local _flatdeps = {}
+      for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flatdeps[#_flatdeps+1] = part end end
+      c.depends = _flatdeps
       for _, d in ipairs(c.depends or {}) do
         local dd = tostring(d)
         local rt = targets[resolve_target(dd)]
@@ -4024,6 +4087,7 @@ function repl_emit_files(srcdir, builddir)
         for _, d in ipairs(defs) do
           local _dt = tostring(d):gsub('"', '\\"'):gsub("`", "\\`")
           if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. _dt
+          elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. _dt
           else defflags = defflags .. " -D" .. _dt end
         end
         local optflags = ""

@@ -1,0 +1,13 @@
+# FLEX: find_program(flex). Sets FLEX_EXECUTABLE, FLEX_FOUND, version via --version.
+if(DEFINED _CMAKE_REPL_FINDFLEX_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_FINDFLEX_INCLUDED 1)
+find_program(FLEX_EXECUTABLE NAMES flex lex)
+if(FLEX_EXECUTABLE AND NOT FLEX_EXECUTABLE MATCHES "NOTFOUND")
+  set(FLEX_FOUND TRUE)
+  execute_process(COMMAND "${FLEX_EXECUTABLE}" --version OUTPUT_VARIABLE _flexver)
+  string(STRIP "${_flexver}" _flexver)
+  string(REGEX MATCH "[0-9]+\\.[0-9]+(\\.[0-9]+)?" FLEX_VERSION "${_flexver}")
+endif()
+find_package_handle_standard_args(FLEX REQUIRED_VARS FLEX_EXECUTABLE VERSION_VAR FLEX_VERSION)

@@ -1,0 +1,13 @@
+# BISON: find_program(bison). Sets BISON_EXECUTABLE, BISON_FOUND, version via --version.
+if(DEFINED _CMAKE_REPL_FINDBISON_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_FINDBISON_INCLUDED 1)
+find_program(BISON_EXECUTABLE NAMES bison)
+if(BISON_EXECUTABLE AND NOT BISON_EXECUTABLE MATCHES "NOTFOUND")
+  set(BISON_FOUND TRUE)
+  execute_process(COMMAND "${BISON_EXECUTABLE}" --version OUTPUT_VARIABLE _bisonver)
+  string(STRIP "${_bisonver}" _bisonver)
+  string(REGEX MATCH "[0-9]+\\.[0-9]+(\\.[0-9]+)?" BISON_VERSION "${_bisonver}")
+endif()
+find_package_handle_standard_args(BISON REQUIRED_VARS BISON_EXECUTABLE VERSION_VAR BISON_VERSION)
