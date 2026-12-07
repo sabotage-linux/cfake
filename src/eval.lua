@@ -169,6 +169,36 @@ local function expand_genex_in_string(s, ctx_target)
     if inner:match("^BUILD_INTERFACE:") then return "" end -- handled by caller for includes; here drop
     if inner:match("^INSTALL_INTERFACE:") then return "" end
     if inner:match("^LINK_ONLY:") then return expand_genex_simple(inner:match("^LINK_ONLY:(.*)$") or "") end
+    if inner:match("^TARGET_PROPERTY:") then
+      local tn2, prop2 = inner:match("^TARGET_PROPERTY:([^,]+),(.+)$")
+      local tt2 = tn2 and targets[resolve_target(tn2)]
+      if tt2 and prop2 then
+        if prop2 == "INTERFACE_INCLUDE_DIRECTORIES" then
+          local parts = {}
+          for _, x in ipairs(tt2.includes_pub or {}) do parts[#parts+1] = tostring(x) end
+          -- also the target's own src/bin when INCLUDE_CURRENT_DIR_IN_INTERFACE
+          if truthy(get_var("CMAKE_INCLUDE_CURRENT_DIR_IN_INTERFACE")) then
+            parts[#parts+1] = tt2.dir_src; parts[#parts+1] = tt2.dir_bin
+          end
+          return table.concat(parts, ";")
+        end
+        return tt2.props[prop2] or ""
+      end
+      return ""
+    end
+    if inner:match("^TARGET_OBJECTS:") then
+      local tn2 = inner:match("^TARGET_OBJECTS:(.+)$")
+      local tt2 = tn2 and targets[resolve_target(tn2)]
+      if tt2 then
+        local objs = {}
+        for _, s in ipairs(tt2.sources or {}) do
+          if classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM" then objs[#objs+1] = "$( " .. resolve_target(tn2) .. "_OBJS)" end
+        end
+        -- emitter handles objects via _OBJS vars; return var ref once per target (deduped by caller lists)
+        if #objs > 0 then return "$(" .. resolve_target(tn2) .. "_OBJS)" end
+      end
+      return ""
+    end
     if inner:match("^TARGET_FILE:") then
       local tn = inner:match("^TARGET_FILE:(.*)$")
       local t = targets[resolve_target(tn)]
@@ -245,9 +275,20 @@ function split_top(s, sep)
 end
 function expand_vars(s)
   if type(s) ~= "string" then return s end
-  -- $ENV{VAR}, ${VAR}, $<...> handled separately by callers where needed
+  -- $ENV{VAR} first (single pass is fine: names never nest), then ${VAR}
+  -- innermost-first so nested ${${x}} works (KDEInstallDirs relies on it).
   s = s:gsub("%$ENV%{([^}]+)%}", function(n) return os.getenv(n) or "" end)
-  s = s:gsub("%$%{([^}]+)%}", function(n) local v = get_var(n); if v == nil then return "" end; return tostring(v) end)
+  for _ = 1, 20 do
+    if not s:find("%$%{") then break end
+    local changed = false
+    s = s:gsub("%$%{([^{}]*)%}", function(n)
+      changed = true
+      local v = get_var(n)
+      if v == nil then return "" end
+      return tostring(v)
+    end)
+    if not changed then break end
+  end
   return s
 end
 local function expand_all(s, ctx)
@@ -418,22 +459,40 @@ reg("generate_export_header", function(args)
   if not file then file = cur_dir().bin .. "/" .. tostring(base):lower() .. "_export.h" end
   if file:sub(1,1) ~= "/" then file = cur_dir().bin .. "/" .. file end
   local guard = pfx .. base .. "_EXPORT_H"
+  local noexp = pfx .. base .. "_NO_EXPORT"
+  local dep = pfx .. base .. "_DEPRECATED"
+  local depexp = pfx .. base .. "_DEPRECATED_EXPORT"
+  local depnoexp = pfx .. base .. "_DEPRECATED_NO_EXPORT"
   local lines = {
     "#ifndef " .. guard, "#define " .. guard, "",
     "#ifdef " .. base .. "_STATIC_DEFINE",
     "#  define " .. macro_name,
+    "#  define " .. noexp,
     "#elif defined(" .. base .. "_EXPORTS)",
     "#  if defined(_MSC_VER)",
     "#    define " .. macro_name .. " __declspec(dllexport)",
+    "#    define " .. noexp,
     "#  else",
     "#    define " .. macro_name .. " __attribute__((visibility(\"default\")))",
+    "#    define " .. noexp .. " __attribute__((visibility(\"hidden\")))",
     "#  endif",
     "#else",
     "#  if defined(_MSC_VER)",
     "#    define " .. macro_name .. " __declspec(dllimport)",
+    "#    define " .. noexp,
     "#  else",
     "#    define " .. macro_name,
+    "#    define " .. noexp .. " __attribute__((visibility(\"hidden\")))",
     "#  endif",
+    "#endif", "",
+    "#ifndef " .. dep,
+    "#  define " .. dep .. " __attribute__((__deprecated__))",
+    "#endif", "",
+    "#ifndef " .. depexp,
+    "#  define " .. depexp .. " " .. dep .. " " .. macro_name,
+    "#endif", "",
+    "#ifndef " .. depnoexp,
+    "#  define " .. depnoexp .. " " .. dep .. " " .. noexp,
     "#endif", "",
     "#endif /* " .. guard .. " */", ""
   }
@@ -443,6 +502,7 @@ reg("generate_export_header", function(args)
     local _f = io.open(file, "w"); if _f then _f:write(table.concat(lines, "\n")); _f:close() end
   end
   t.sources[#t.sources+1] = file
+  t.includes_priv[#t.includes_priv+1] = dirname(file)
   gen_headers[#gen_headers+1] = file
 end)
 reg("externalproject_add", function(args)
@@ -1092,9 +1152,20 @@ reg("set_property", function(args)
   if scope == "TARGET" then
     local t = targets[resolve_target(args[2])]
     if t then
+      local append = false
       local i = 3
       while i <= #args do
-        if args[i] == "PROPERTY" then t.props[tostring(args[i+1])] = tostring(args[i+2] or ""); i = i + 3
+        if args[i] == "APPEND" or args[i] == "APPEND_STRING" then append = true; i = i + 1
+        elseif args[i] == "PROPERTY" then
+          local k = tostring(args[i+1])
+          local vals = {}
+          local j = i + 2
+          while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
+          local joined = table.concat(vals, ";")
+          if append and t.props[k] and t.props[k] ~= "" then t.props[k] = t.props[k] .. ";" .. joined
+          else t.props[k] = joined end
+          append = false
+          i = j
         else i = i + 1 end
       end
     end
@@ -1245,7 +1316,15 @@ local function add_target(name, ttype, srcs, ctx)
   local t = {name = name, type = ttype, sources = {}, link_libs = {}, includes_priv = {}, includes_pub = {},
     defs_priv = {}, defs_pub = {}, opts_priv = {}, opts_pub = {}, linkopts = {}, linkdirs = {},
     props = {}, dir_src = cur_dir().src, dir_bin = cur_dir().bin, lang = "C", _dir_rec = cur_dir()}
-  for _, s in ipairs(srcs or {}) do for _, part in ipairs(list_of(tostring(s):gsub("\001", ";"))) do t.sources[#t.sources+1] = part end end
+  for _, s in ipairs(srcs or {}) do for _, part in ipairs(list_of(tostring(s):gsub("\001", ";"))) do
+    local _to = tostring(part):match("^%$<TARGET_OBJECTS:(.+)>$")
+    if _to then
+      local _ot = targets[resolve_target(_to)]
+      if _ot then for _, _os in ipairs(_ot.sources or {}) do t.sources[#t.sources+1] = _os end end
+    else
+      t.sources[#t.sources+1] = part
+    end
+  end end
   targets[name] = t; target_order[#target_order+1] = name
   return t
 end
@@ -1388,7 +1467,7 @@ reg("add_custom_command", function(args)
   end
   -- multiple COMMAND segments: cmake allows COMMAND c1 ... COMMAND c2 ... ; our loops already collect all into one list with 'COMMAND' tokens consumed; join with && at emit time needs markers. Accept limitation: treat as one command (scripts rarely chain).
   if target_mode then
-    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, depends = depends, dir = cur_dir(), phase = "POST_BUILD"}
+    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir}
   else
     if main_dep then depends[#depends+1] = main_dep end
     customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, dir = cur_dir(), workdir = workdir, comment = comment}
@@ -1504,6 +1583,15 @@ reg("link_libraries", function(args)
   -- also record globally for targets created later? cmake applies to targets in dir; emit handles via dir info at target creation: store in scope var
   local cur = get_var("CMAKE_LINK_LIBRARIES") or ""
   set_var("CMAKE_LINK_LIBRARIES", cur == "" and table.concat(args, ";") or (cur .. ";" .. table.concat(args, ";")))
+end)
+reg("remove_definitions", function(args)
+  -- remove matching -D tokens from directory defines (best effort)
+  local d = cur_dir(); if not d.defines then return end
+  local rem = {}
+  for _, a in ipairs(args) do rem[tostring(a)] = true; rem["-D" .. tostring(a)] = true end
+  local out = {}
+  for _, x in ipairs(d.defines) do if not rem[tostring(x)] then out[#out+1] = x end end
+  d.defines = out
 end)
 reg("add_definitions", function(args)
   local d = cur_dir(); d.defines = d.defines or {}
@@ -1975,7 +2063,10 @@ local function parse_file(path)
     local parts = {}
     while i <= n do
       local c = peek()
-      if c == '"' then adv(); break
+      if c == "\\" then
+        raw_parts[#raw_parts+1] = adv()
+        if i <= n then raw_parts[#raw_parts+1] = adv() end
+      elseif c == '"' then adv(); break
       elseif c == "\\" then
         adv(); local e = peek()
         if e == "n" then parts[#parts+1] = "\n"; adv()
@@ -2209,7 +2300,7 @@ local function do_execute_nodes(nodes, lo, hi)
           -- Our parser lost quoted-ness; approximate: if node came from ${...} the string contains ; -> split.
           if v:find(";", 1, true) and not node.args[k]:find("\001", 1, true) then
             for item in v:gmatch("[^;]+") do items[#items+1] = item end
-          else items[#items+1] = v end
+          elseif v ~= "" then items[#items+1] = v end
         end
       end
       -- ZIP_LISTS ignored (rare in tier1)
@@ -2276,8 +2367,9 @@ local function do_execute_nodes(nodes, lo, hi)
       -- for if-like commands args are NOT expanded here; handled above. For others:
       local eargs = {}
       for _, a in ipairs(raw_args) do
-        local e = expand_vars(a)
-        eargs[#eargs+1] = e
+        if a ~= "(" and a ~= ")" then
+          eargs[#eargs+1] = expand_vars(a)
+        end
       end
       -- dispatch
       local fn = commands[cmd] or functions[cmd]
@@ -2325,10 +2417,16 @@ local function do_execute_nodes(nodes, lo, hi)
             local atonly = false
             for k = 3, #eargs do
               if eargs[k] == "PATH_VARS" then
-                for m = k + 1, #eargs do if eargs[m] == "INSTALL_DESTINATION" or eargs[m] == "@ONLY" or eargs[m] == "NO_SET_AND_CHECK_MACRO" or eargs[m] == "NO_CHECK_REQUIRED_COMPONENTS_MACRO" then break end
+                local _relmode = false
+                for _k2 = 3, #eargs do if eargs[_k2] == "PACKAGE_RELATIVE" then _relmode = true end end
+                for m = k + 1, #eargs do if eargs[m] == "INSTALL_DESTINATION" or eargs[m] == "@ONLY" or eargs[m] == "NO_SET_AND_CHECK_MACRO" or eargs[m] == "NO_CHECK_REQUIRED_COMPONENTS_MACRO" or eargs[m] == "PACKAGE_RELATIVE" then break end
                   local _pv = get_var(eargs[m]) or ""
-                  local _pfx = get_var("CMAKE_INSTALL_PREFIX") or ""
-                  if _pfx ~= "" and _pv:sub(1, #_pfx + 1) == _pfx .. "/" then _pv = _pv:sub(#_pfx + 2) end
+                  if _relmode then
+                    local _pfx = get_var("CMAKE_INSTALL_PREFIX") or ""
+                    if _pfx ~= "" and _pv:sub(1, #_pfx + 1) == _pfx .. "/" then _pv = _pv:sub(#_pfx + 2) end
+                  elseif _pv ~= "" and _pv:sub(1,1) ~= "/" and _pv:sub(1,2) ~= "$" then
+                    _pv = "${PACKAGE_PREFIX_DIR}/" .. _pv:gsub("^/+", "")
+                  end
                   set_var("PACKAGE_" .. eargs[m], _pv) end
               elseif eargs[k] == "@ONLY" then atonly = true end
             end
@@ -2417,6 +2515,11 @@ reg("include", function(args)
     return
   end
   local path = find_module_file(tostring(name))
+  if not path and tostring(name):find("/Modules/") then
+    local _base = basename(tostring(name))
+    local _cand = REPL_SHARE .. "/modules/" .. _base
+    if file_exists(_cand) then path = _cand end
+  end
   if path and tostring(name):match("^Find") then
     local _pkg = tostring(name):sub(5)
     do_include_file(path)
@@ -2609,6 +2712,7 @@ reg("find_package", function(args)
     for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do
       dirs2[#dirs2+1] = d .. "/lib/cmake/" .. pkg2
       dirs2[#dirs2+1] = d .. "/share/cmake/" .. pkg2
+      dirs2[#dirs2+1] = d .. "/share/ECM/cmake"
     end
     if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/share/cmake/" .. pkg2 end
     dirs2[#dirs2+1] = REPL_SRCDIR .. "/" .. pkg2
@@ -2667,6 +2771,8 @@ reg("find_package", function(args)
     search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/share/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/CMake"
+    search_dirs[#search_dirs+1] = d .. "/share/" .. pkg .. "/cmake"
+    search_dirs[#search_dirs+1] = d
   end
   search_dirs[#search_dirs+1] = REPL_SRCDIR .. "/" .. pkg
   local cfg = nil
@@ -2993,6 +3099,7 @@ local function init_state(tc, defines)
   root["CMAKE_PROJECT_NAME"] = ""
   root["CMAKE_VERSION"] = "3.31.8"
   root["CMAKE_COMMAND"] = "cmake-repl"
+  root["CMAKE_ROOT"] = cache_vars["CMAKE_ROOT"] or (REPL_SHARE or "")
   root["CMAKE_CTEST_COMMAND"] = "ctest"
   root["CMAKE_MAKE_PROGRAM"] = "make"
   root["CMAKE_INSTALL_PREFIX"] = cache_vars["CMAKE_INSTALL_PREFIX"] or "/usr/local"
@@ -3011,6 +3118,8 @@ local function init_state(tc, defines)
   root["CMAKE_CXX_COMPILER"] = tc.CXX or "c++"
   root["CMAKE_C_COMPILER_ID"] = tc.CMAKE_C_COMPILER_ID or "GNU"
   root["CMAKE_CXX_COMPILER_ID"] = tc.CMAKE_CXX_COMPILER_ID or "GNU"
+  root["CMAKE_C_COMPILER_VERSION"] = tc.CMAKE_C_COMPILER_VERSION or ""
+  root["CMAKE_CXX_COMPILER_VERSION"] = tc.CMAKE_CXX_COMPILER_VERSION or ""
   root["CMAKE_C_FLAGS"] = tc.CFLAGS or ""
   root["CMAKE_CXX_FLAGS"] = tc.CXXFLAGS or ""
   root["CMAKE_EXE_LINKER_FLAGS"] = tc.LDFLAGS or ""
@@ -3087,6 +3196,22 @@ function repl_main(srcdir, builddir, tc)
   end
   S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
   S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
+  local function compiler_version(progword)
+    if not progword then return "" end
+    local out, rc = repl.execute({split_first_word(progword) or "cc", "-dumpfullversion", "-dumpversion"})
+    if out then
+      local v = tostring(out):match("^%s*([0-9][0-9%.]*)")
+      if v then return v end
+    end
+    local out2 = repl.execute({split_first_word(progword) or "cc", "--version"})
+    if out2 then
+      local v = tostring(out2):match("([0-9]+%.[0-9]+%.?[0-9]*)")
+      if v then return v end
+    end
+    return ""
+  end
+  S.tc.CMAKE_C_COMPILER_VERSION = cache_vars["CMAKE_C_COMPILER_VERSION"] or compiler_version(tc.CC)
+  S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or compiler_version(tc.CXX)
 
   init_state(S.tc, REPL_DEFINES)
   -- GNUInstallDirs values are filled by our module; preset FULL_ defaults so scripts that skip include() still work
@@ -3216,18 +3341,37 @@ local function collect_link_interface(t)
     if not lt or seen[lt.name] then return end
     seen[lt.name] = true
     for _, x in ipairs(lt.includes_pub or {}) do incs[#incs+1] = tostring(x) end
+    if truthy(get_var("CMAKE_INCLUDE_CURRENT_DIR_IN_INTERFACE")) then
+      incs[#incs+1] = lt.dir_src
+      incs[#incs+1] = lt.dir_bin
+    end
     for _, x in ipairs(lt.defs_pub or {}) do defs[#defs+1] = tostring(x) end
     for _, x in ipairs(lt.opts_pub or {}) do opts[#opts+1] = tostring(x) end
+    if lt.imported then
+      local iid = lt.props.INTERFACE_INCLUDE_DIRECTORIES or ""
+      if iid ~= "" then for _, x in ipairs(list_of(iid)) do incs[#incs+1] = tostring(x) end end
+      local icd = lt.props.INTERFACE_COMPILE_DEFINITIONS or ""
+      if icd ~= "" then for _, x in ipairs(list_of(icd)) do defs[#defs+1] = tostring(x) end end
+      local ico = lt.props.INTERFACE_COMPILE_OPTIONS or ""
+      if ico ~= "" then for _, x in ipairs(list_of(ico)) do opts[#opts+1] = tostring(x) end end
+      local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
+      if ill ~= "" then
+        for _, x in ipairs(list_of(ill)) do
+          local rt = targets[resolve_target(tostring(x))]
+          if rt and rt ~= lt then visit(rt) end
+        end
+      end
+    end
     for _, lib in ipairs(lt.link_libs or {}) do
       local lo = tostring(lib):match("^%$<LINK_ONLY:(.*)>$") or tostring(lib)
       local rt = targets[resolve_target(lo)]
-      if rt and not rt.imported then visit(rt) end
+      if rt then visit(rt) end
     end
   end
   for _, lib in ipairs(t.link_libs or {}) do
     local lo = tostring(lib):match("^%$<LINK_ONLY:(.*)>$") or tostring(lib)
     local rt = targets[resolve_target(lo)]
-    if rt and not rt.imported then visit(rt) end
+    if rt then visit(rt) end
   end
   return incs, defs, opts
 end
@@ -3267,6 +3411,52 @@ local function expand_tokens_for_target(tokens, tname)
   return out
 end
 -- transitive link closure (plain tokens + $(X_OUT) refs), cycle-safe, order-preserving
+local function emit_imported_links(lt, lo, out, seen)
+  local lname = lt.name
+  if seen[lname] then return end
+  seen[lname] = true
+  local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CMAKE_REPL_PKGCONFIG_MODULE or ""
+  if pcm ~= "" then
+    local pc = pkg_try(pcm)
+    if pc then
+      for tok in pc:gmatch("%S+") do out[#out+1] = tok end
+      return
+    end
+  end
+  local _loc0 = lt.props.IMPORTED_LOCATION or ""
+  if _loc0 == "" then
+    for _k, _v in pairs(lt.props) do
+      if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _loc0 = _v; break end
+    end
+  end
+  if _loc0 ~= "" then out[#out+1] = _loc0 end
+  local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
+  if ill ~= "" then
+    for _, x in ipairs(list_of(ill)) do
+      local xs = tostring(x)
+      local rt = targets[resolve_target(xs)]
+      if rt and rt ~= lt then
+        if rt.imported then emit_imported_links(rt, xs, out, seen)
+        elseif rt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolve_target(xs) .. "_OUT)" end
+      elseif xs:sub(1,2) == "-l" or xs:sub(1,1) == "$" or xs:find("/", 1, true) then
+        out[#out+1] = xs
+      else
+        out[#out+1] = "-l" .. xs
+      end
+    end
+    return
+  end
+  local loc = lt.props.IMPORTED_LOCATION or ""
+  if loc == "" then
+    for _k, _v in pairs(lt.props) do
+      if _k:match("^IMPORTED_LOCATION") and _v ~= "" then loc = _v; break end
+    end
+  end
+  if loc ~= "" then out[#out+1] = loc; return end
+  -- last resort: plain -l<base> (strip namespace)
+  local base = tostring(lo or lname):gsub("^.*::", "")
+  if base ~= "" then out[#out+1] = "-l" .. base end
+end
 local function link_closure(t, seen_targets, out, outdirs)
   seen_targets = seen_targets or {}
   for _, lib in ipairs(t.link_libs or {}) do
@@ -3277,32 +3467,12 @@ local function link_closure(t, seen_targets, out, outdirs)
     if lt and not lt.imported then
       if not seen_targets[resolved] then
         seen_targets[resolved] = true
-        -- PUBLIC/INTERFACE libs of dependency propagate; PRIVATE of static deps also needed for static archive linking
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
         link_closure(lt, seen_targets, out, outdirs)
       end
     elseif lt and lt.imported then
-      local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CMAKE_REPL_PKGCONFIG_MODULE or ""
-      local _pc = nil
-      if pcm ~= "" then
-        _pc = pkg_try(pcm)
-        if _pc then for tok in _pc:gmatch("%S+") do out[#out+1] = tok end end
-      end
-      -- no pkg-config module (or pkg-config failed): fall back to plain -l<name>
-      -- using the token itself (e.g. target_link_libraries(x demofoo) -> -ldemofoo).
-      -- The -L path comes from LDFLAGS in the environment; nothing is baked in.
-      local ill_pre = lt.props.INTERFACE_LINK_LIBRARIES or ""
-      if (pcm == "" or not _pc) and ill_pre == "" then
-        local tok2 = lo
-        if tok2:sub(1,2) ~= "-l" and not tok2:find("/", 1, true) and tok2:sub(1,1) ~= "$" then out[#out+1] = "-l" .. tok2
-        elseif tok2:sub(1,2) == "-l" then out[#out+1] = tok2 end
-      end
-      local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
-      if ill ~= "" then for _, x in ipairs(list_of(ill)) do out[#out+1] = x end end
-      local loc = lt.props.IMPORTED_LOCATION or ""
-      if loc ~= "" and pcm == "" and ill == "" then out[#out+1] = loc end
+      emit_imported_links(lt, lo, out, {})
     else
-      -- plain token: expand genex subset
       local e = expand_all(lo, t.name)
       if e ~= "" then
         if e:find(";", 1, true) then for item in e:gmatch("[^;]+") do out[#out+1] = item end
@@ -3311,8 +3481,6 @@ local function link_closure(t, seen_targets, out, outdirs)
       end
     end
   end
-  -- directory link libs of this target's dir
-  if t.dir_obj then end
   return out
 end
 
@@ -3329,8 +3497,20 @@ local function script_mode_command(cmd)
     local rest = {}
     for _i = 4, #cmd do rest[#rest+1] = tostring(cmd[_i]) end
     local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    local function joined() local o = {}; for _, a in ipairs(rest) do o[#o+1] = shq(a) end; return table.concat(o, " ") end
-    if sub == "echo" then return "echo " .. joined()
+    local function joined() local o = {}; for _, a in ipairs(rest) do o[#o+1] = shq(expand_all(tostring(a), nil)) end; return table.concat(o, " ") end
+    if sub == "tar" and #rest >= 3 then
+      -- cmake -E tar <czf|cjf| show...> <archive> <files...>
+      -- busybox tar has no xz: route J through xz explicitly (works everywhere xz exists)
+      local mode = tostring(rest[1])
+      local arch = expand_all(tostring(rest[2]), nil)
+      local files = {}
+      for _i = 3, #rest do files[#files+1] = shq(expand_all(tostring(rest[_i]), nil)) end
+      local fl = table.concat(files, " ")
+      if mode == "cJf" then
+        return "tar cf - " .. fl .. " | { if [ -x /opt/xz/bin/xz ]; then /opt/xz/bin/xz -c; elif command -v xz >/dev/null 2>&1; then xz -c; else python3 -c \"import sys,lzma; sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read()))\"; fi; } > " .. shq(arch)
+      end
+      return "tar " .. mode .. " " .. shq(arch) .. " " .. fl
+    elseif sub == "echo" then return "echo " .. joined()
     elseif sub == "true" then return "true"
     elseif sub == "false" then return "false"
     elseif sub == "copy" and #rest >= 2 then return "cp -- " .. shq(rest[1]) .. " " .. shq(rest[2])
@@ -3546,6 +3726,55 @@ function repl_emit_files(srcdir, builddir)
   end
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mk:write(" " .. c.name) end end
   mk:write("\n\n")
+  -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
+  for _, t in ipairs(real_targets) do
+    if truthy(R.get_var("CMAKE_AUTOMOC")) then
+      local _seen_hdr2 = {}
+      local _added = {}
+      for _, s in ipairs(t.sources or {}) do
+        if classify_source(s) == "CXX" or classify_source(s) == "C" then
+          local sp = src_abs(t, s)
+          local data = read_all(sp)
+          if data then
+            for _inc in data:gmatch('#include%s*"([^"]+)"') do
+              if _inc:sub(-2) == ".h" and not _seen_hdr2[_inc] then
+                _seen_hdr2[_inc] = true
+                local _hpath = dirname(sp) .. "/" .. _inc
+                local _hdata = read_all(_hpath)
+                if _hdata and _hdata:find("Q_OBJECT", 1, true) then
+                  local _stem = stem_of(basename(_inc))
+                  _added[#_added+1] = {header = _hpath, stem = _stem}
+                  local _mocsrc = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/moc_" .. _stem .. ".cpp"
+                  t.sources[#t.sources+1] = _mocsrc
+                end
+              end
+            end
+          end
+        end
+      end
+      t._automoc_headers = _added
+    end
+  end
+  -- AUTOMOC .moc-include scan: #include "<base>.moc" / <base>.moc in sources
+  for _, t in ipairs(real_targets) do
+    if truthy(R.get_var("CMAKE_AUTOMOC")) then
+      local _mocincs = {}
+      for _, s in ipairs(t.sources or {}) do
+        if classify_source(s) == "CXX" or classify_source(s) == "C" then
+          local sp = src_abs(t, s)
+          local data = read_all(sp)
+          if data then
+            local base = stem_of(basename(sp))
+            if data:find(base .. ".moc", 1, true) then
+              local _mocout = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/" .. base .. ".moc"
+              _mocincs[#_mocincs+1] = {out = _mocout, src = sp}
+            end
+          end
+        end
+      end
+      t._automoc_includes = _mocincs
+    end
+  end
   -- target vars
   for _, t in ipairs(real_targets) do
     local objs = {}
@@ -3641,15 +3870,20 @@ function repl_emit_files(srcdir, builddir)
       end
       mk:write(".PHONY: " .. c.name .. "\n\n")
     elseif c.kind == "target_phase" then
-      -- POST_BUILD attached to target output: emit as extra recipe lines via a stamp rule dep on target out
+      -- POST_BUILD: attach each command as its own recipe line on a unique stamp target
       local t = targets[resolve_target(c.target)]
       if t then
-        mk:write("$(" .. t.name .. "_OUT): POST_" .. t.name .. "\n")
-        mk:write("POST_" .. t.name .. ":\n")
+        t._phase_n = (t._phase_n or 0) + 1
+        local stamp = "POST_" .. t.name .. "_" .. t._phase_n
+        mk:write("$(" .. t.name .. "_OUT): " .. stamp .. "\n")
+        mk:write(stamp .. ":\n")
         local cmdline = {}
         for _, a in ipairs(c.command or {}) do cmdline[#cmdline+1] = shell_quote(expand_all(tostring(a), nil)) end
-        if #cmdline > 0 then mk:write("\t$(Q)" .. table.concat(cmdline, " ") .. "\n") end
-        mk:write(".PHONY: POST_" .. t.name .. "\n\n")
+        local _wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
+        local _sc = script_mode_command(c.command)
+        if _sc then mk:write("\t$(Q)" .. _wd .. _sc .. "\n")
+        elseif #cmdline > 0 then mk:write("\t$(Q)" .. _wd .. table.concat(cmdline, " ") .. "\n") end
+        mk:write(".PHONY: " .. stamp .. "\n\n")
       end
     end
   end
@@ -3673,6 +3907,10 @@ function repl_emit_files(srcdir, builddir)
     -- so priv already carries exactly this target's dirs. Nothing more to add.
     -- directory includes via target _dir_rec if set
     local dir_incs, dir_defs, dir_opts = {}, {}, {}
+    if truthy(R.get_var("CMAKE_INCLUDE_CURRENT_DIR")) then
+      dir_incs[#dir_incs+1] = t.dir_bin
+      dir_incs[#dir_incs+1] = t.dir_src
+    end
     if t._dir_rec then
       for _, x in ipairs(t._dir_rec.includes or {}) do dir_incs[#dir_incs+1] = x end
       for _, x in ipairs(t._dir_rec.defines or {}) do dir_defs[#dir_defs+1] = x end
@@ -3714,11 +3952,53 @@ function repl_emit_files(srcdir, builddir)
           local _rr = resolve_target(part)
           if targets[_rr] and not targets[_rr].imported and targets[_rr].type ~= "INTERFACE" then
             link_toks[#link_toks+1] = "$(" .. _rr .. "_OUT)"
+          elseif targets[_rr] and targets[_rr].imported then
+            emit_imported_links(targets[_rr], part, link_toks, {})
           elseif part:sub(1,2) == "-l" or part:sub(1,1) == "-" or part:sub(1,1) == "$" or part:find("/", 1, true) or part:find("%.", 1, true) then
             link_toks[#link_toks+1] = part
           else
             link_toks[#link_toks+1] = "-l" .. part
           end
+        end
+      end
+    end
+    -- AUTOMOC header rules (sources pre-appended above)
+    local automoc_out = {}
+    if truthy(R.get_var("CMAKE_AUTOMOC")) and ((t._automoc_headers and #t._automoc_headers > 0) or (t._automoc_includes and #t._automoc_includes > 0)) then
+      local moc_bin = R.get_var("QT_MOC_EXECUTABLE") or ""
+      if moc_bin == "" then
+        local _qc = targets["Qt5::Core"]
+        local _qloc = _qc and _qc.props.IMPORTED_LOCATION or ""
+        if _qloc == "" and _qc then
+          for _k, _v in pairs(_qc.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _qloc = _v; break end end
+        end
+        if _qc and _qloc ~= "" then
+          local _bindir = dirname(dirname(_qloc))
+          for _, _cand in ipairs({_bindir .. "/bin/moc", _bindir .. "/libexec/moc"}) do
+            if file_exists(_cand) then moc_bin = _cand; break end
+          end
+        end
+      end
+      if moc_bin == "" then
+        local _h = io.popen("command -v moc 2>/dev/null"); if _h then moc_bin = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close() end
+      end
+      if moc_bin ~= "" then
+        for _, _hh in ipairs(t._automoc_headers) do
+          local _mocout = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/moc_" .. _hh.stem .. ".cpp"
+          automoc_out[#automoc_out+1] = _mocout
+          mk:write(_mocout .. ": " .. _hh.header .. "\n")
+          mk:write("\t$(Q)mkdir -p " .. dirname(_mocout) .. "\n")
+          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. " " .. shell_quote(_hh.header) .. " -o " .. _mocout .. "\n\n")
+        end
+        for _, _mi in ipairs(t._automoc_includes or {}) do
+          automoc_out[#automoc_out+1] = _mi.out
+          mk:write(_mi.out .. ": " .. _mi.src .. "\n")
+          mk:write("\t$(Q)mkdir -p " .. dirname(_mi.out) .. "\n")
+          mk:write("\t$(Q)" .. shell_quote(moc_bin) .. " " .. shell_quote(_mi.src) .. " -o " .. _mi.out .. "\n\n")
+        end
+        if #automoc_out > 0 then
+          dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir"
+          t._automoc_out = automoc_out
         end
       end
     end
@@ -3742,8 +4022,9 @@ function repl_emit_files(srcdir, builddir)
         end
         local defflags = ""
         for _, d in ipairs(defs) do
-          if tostring(d):sub(1,2) == "-D" or tostring(d):sub(1,2) == "-U" then defflags = defflags .. " " .. tostring(d)
-          else defflags = defflags .. " -D" .. tostring(d) end
+          local _dt = tostring(d):gsub('"', '\\"'):gsub("`", "\\`")
+          if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. _dt
+          else defflags = defflags .. " -D" .. _dt end
         end
         local optflags = ""
         for _, o in ipairs(opts) do optflags = optflags .. " " .. tostring(o) end
@@ -3754,7 +4035,9 @@ function repl_emit_files(srcdir, builddir)
           if g:sub(1, #rel_or_abs(builddir, t.dir_bin)) == rel_or_abs(builddir, t.dir_bin) then gdeps = gdeps .. " " .. g end
         end
         local _odeps = deps_on_str(t)
-        mk:write(obj .. ": " .. sp .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. "\n")
+        local _amoc = ""
+        if t._automoc_out then _amoc = " " .. table.concat(t._automoc_out, " ") end
+        mk:write(obj .. ": " .. sp .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
         mk:write("\t$(Q)mkdir -p " .. odir .. "\n")
         mk:write("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. gnu_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
         cc_entry(t, obj, sp)
