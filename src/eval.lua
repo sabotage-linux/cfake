@@ -708,13 +708,13 @@ reg("string", function(args)
   elseif sub == "REGEX" then
     local op = tostring(args[2] or ""):upper()
     if op == "REPLACE" then
-      local outvar, pat, repl = args[3], args[4], args[5]
+      local outvar, pat, repl = args[5], args[3], args[4]
       local parts = {}; for i = 6, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
       -- convert cmake regex (ERE-ish) to lua pattern approximately: replace \1 refs left as-is for common cases
       local lp = tostring(pat):gsub("\\%s", "%%s"):gsub("\\d", "%d"):gsub("\\w", "%w"):gsub("\\s", "%s")
       lp = lp:gsub("\\1", "%1"):gsub("\\2", "%2"):gsub("\\3", "%3"):gsub("\\4", "%4"):gsub("\\5", "%5"):gsub("\\6", "%6"):gsub("\\7", "%7"):gsub("\\8", "%8"):gsub("\\9", "%9")
-      local lr = tostring(repl):gsub("\\1", "%1"):gsub("\\2", "%2"):gsub("\\3", "%3"):gsub("\\4", "%4"):gsub("\\5", "%5"):gsub("\\6", "%6"):gsub("\\7", "%7"):gsub("\\8", "%8"):gsub("\\9", "%9")
+      local lr = tostring(repl):gsub("\\([1-9])", function(c) return "%" .. c end)
       local ok, res = pcall(function() return s:gsub(lp, lr) end)
       set_var(outvar, ok and res or s)
     elseif op == "MATCH" then
@@ -732,11 +732,9 @@ reg("string", function(args)
       set_var(outvar, join_list(out))
     end
   elseif sub == "TOLOWER" then
-    local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(args[2], table.concat(parts, ""):lower())
+    set_var(args[3], tostring(args[2] or ""):lower())
   elseif sub == "TOUPPER" then
-    local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(args[2], table.concat(parts, ""):upper())
+    set_var(args[3], tostring(args[2] or ""):upper())
   elseif sub == "LENGTH" then
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
     set_var(args[2], tostring(#table.concat(parts, "")))
@@ -1255,10 +1253,10 @@ function target_output_path(t)
 end
 local function classify_source(path)
   local low = path:lower()
-  if low:match("%.c$") then return "C"
-  elseif low:match("%.cpp$") or low:match("%.cxx$") or low:match("%.cc$") or low:match("%.c%+$") or low:match("%.hpp$") then return "CXX"
+  if low:match("%.h$") or low:match("%.hpp$") or low:match("%.hh$") or low:match("%.hxx$") or low:match("%.in$") then return "HEADER"
+  elseif low:match("%.c$") then return "C"
+  elseif low:match("%.cpp$") or low:match("%.cxx$") or low:match("%.cc$") or low:match("%.c%+$") then return "CXX"
   elseif low:match("%.s$") or low:match("%.asm$") then return "ASM"
-  elseif low:match("%.h$") or low:match("%.hpp$") or low:match("%.in$") then return "HEADER"
   end
   return "OTHER"
 end
@@ -1417,7 +1415,7 @@ reg("target_include_directories", function(args)
     list = _fl
     for _, x in ipairs(list) do
       local v = tostring(x)
-      if v ~= "" and v:sub(1,1) ~= "/" and not v:find("%$<", 1, true) and v:sub(1,2) ~= "-I" then
+      if v ~= "" and v:sub(1,1) ~= "/" and not v:find("$<", 1, true) and v:sub(1,2) ~= "-I" then
         v = cur_dir().src .. "/" .. v
       end
       out[#out+1] = v
@@ -1505,7 +1503,7 @@ reg("include_directories", function(args)
   for _, a in ipairs(args) do
     if a ~= "SYSTEM" and a ~= "BEFORE" and a ~= "AFTER" then
       local v = tostring(a)
-      if v ~= "" and v:sub(1,1) ~= "/" and v:sub(1,2) ~= "-I" and not v:find("%$<", 1, true) then
+      if v ~= "" and v:sub(1,1) ~= "/" and v:sub(1,2) ~= "-I" and not v:find("$<", 1, true) then
         v = (d.src or "") .. "/" .. v
       end
       d.includes[#d.includes+1] = v
@@ -1678,13 +1676,30 @@ reg_check("check_include_files", function(args)
   local ok = repl.probe_compile(false, code, "")
   set_check_result(var, ok and "1" or "")
 end)
+local function req_extra()
+  local parts = {}
+  local libs = get_var("CMAKE_REQUIRED_LIBRARIES") or ""
+  if libs ~= "" then for _, x in ipairs(list_of(libs)) do if tostring(x) ~= "" then parts[#parts+1] = tostring(x) end end end
+  local incs = get_var("CMAKE_REQUIRED_INCLUDES") or ""
+  if incs ~= "" then for _, x in ipairs(list_of(incs)) do if tostring(x) ~= "" then parts[#parts+1] = "-I" .. tostring(x) end end end
+  local fl = get_var("CMAKE_REQUIRED_FLAGS") or ""
+  if fl ~= "" then parts[#parts+1] = tostring(fl) end
+  return table.concat(parts, " ")
+end
 reg_check("check_function_exists", function(args)
   local func, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local code = "char " .. tostring(func) .. "(void);\nint main(void){return (int)(long)" .. tostring(func) .. ";}\n"
-  -- better: try link with implicit decl via header-free trick: declare and take address in main with extern
-  code = "extern char " .. tostring(func) .. "(void);\nint main(void){ char (*p)(void) = " .. tostring(func) .. "; return p == (char (*)(void))0; }\n"
-  local ok = repl.probe_link(false, code, "")
+  local code = ""
+  local _reqinc = get_var("CMAKE_REQUIRED_INCLUDES") or ""
+  if _reqinc ~= "" then
+    for _, _h in ipairs(list_of(_reqinc)) do code = code .. "#include <" .. tostring(_h) .. ">\n" end
+  end
+  if _reqinc ~= "" then
+    code = code .. "int main(void){ char (*p)(void) = (char (*)(void))" .. tostring(func) .. "; return p == (char (*)(void))0; }\n"
+  else
+    code = code .. "extern char " .. tostring(func) .. "(void);\nint main(void){ char (*p)(void) = " .. tostring(func) .. "; return p == (char (*)(void))0; }\n"
+  end
+  local ok = repl.probe_link(false, code, req_extra())
   set_check_result(var, ok and "1" or "")
 end)
 reg_check("check_symbol_exists", function(args)
@@ -1737,16 +1752,6 @@ reg_check("check_c_source_compiles", function(args)
   local ok = repl.probe_compile(false, tostring(code), "")
   set_check_result(var, ok and "1" or "")
 end)
-local function req_extra()
-  local parts = {}
-  local libs = get_var("CMAKE_REQUIRED_LIBRARIES") or ""
-  if libs ~= "" then for _, x in ipairs(list_of(libs)) do if tostring(x) ~= "" then parts[#parts+1] = tostring(x) end end end
-  local incs = get_var("CMAKE_REQUIRED_INCLUDES") or ""
-  if incs ~= "" then for _, x in ipairs(list_of(incs)) do if tostring(x) ~= "" then parts[#parts+1] = "-I" .. tostring(x) end end end
-  local fl = get_var("CMAKE_REQUIRED_FLAGS") or ""
-  if fl ~= "" then parts[#parts+1] = tostring(fl) end
-  return table.concat(parts, " ")
-end
 reg_check("check_cxx_symbol_exists", function(args)
   local sym, header, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
@@ -2289,6 +2294,7 @@ local function do_execute_nodes(nodes, lo, hi)
           end
           if output and output:sub(1,1) ~= "/" then output = cur_dir().bin .. "/" .. output end
           local data = read_all(input)
+          if not data then fatal("configure_package_config_file: input file not found: " .. tostring(input)) end
           if data then
             local pathvars = {}
             local atonly = false
