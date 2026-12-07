@@ -20,6 +20,7 @@ static int dir_exists(const char *p) { /* use access on dir */
 int main(int argc, char **argv) {
   char *defines[512]; int ndef = 0;
   const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
+  int list_mode = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     if (strncmp(a, "-D", 2) == 0 && a[2]) {
@@ -30,7 +31,10 @@ int main(int argc, char **argv) {
     else if (strncmp(a, "-B", 2) == 0 && a[2]) builddir_arg = a + 2;
     else if (strncmp(a, "--prefix=", 9) == 0) prefix_arg = a + 9;
     else if (strcmp(a, "--prefix") == 0 && i + 1 < argc) prefix_arg = argv[++i];
-    else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
+    else if (strcmp(a, "--list-vars") == 0 || strcmp(a, "--list-cache") == 0 || strcmp(a, "-L") == 0) {
+      /* ccmake-like knob listing: evaluate, print NAME TYPE VALUE KIND DOC, write nothing */
+      list_mode = 1;
+    } else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
       /* accept silently: compat flag */
     } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
       printf("cmake-repl 0.1 (drop-in cmake replacement; C + Lua)\n"
@@ -42,6 +46,7 @@ int main(int argc, char **argv) {
              "  -S <src>  -B <build> source and build dirs\n"
              "  --prefix=<dir>       alias for -DCMAKE_INSTALL_PREFIX (default /usr/local)\n"
              "  -Wno-dev             accepted, ignored\n"
+             "  --list-vars, -L      list all config knobs (NAME TYPE VALUE KIND DOC), write no files\n"
              "env: CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS\n"
              "     CROSS_COMPILE AR RANLIB STRIP PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR\n"
              "writes: <build>/config.mak and <build>/Makefile (standalone, no cmake-repl callback)\n");
@@ -69,7 +74,7 @@ int main(int argc, char **argv) {
   }
   /* prefix from --prefix beats -D default; pass as override define */
   Toolchain *tc = toolchain_from_env(builddir);
-  int rc = run_cmake(tc, srcdir, builddir, defines, ndef, prefix_arg, argv[0]);
+  int rc = run_cmake(tc, srcdir, builddir, defines, ndef, prefix_arg, argv[0], list_mode);
   toolchain_free(tc);
   return rc;
 }

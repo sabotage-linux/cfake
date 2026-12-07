@@ -17,6 +17,20 @@ Use (recipe compatible; every -DCMAKE_WHATEVER is parsed):
   cmake-repl -S <src> -B <build> -DNAME=value ...
   cmake-repl --prefix=<dir> ...   (alias for -DCMAKE_INSTALL_PREFIX)
 Options -Wno-dev, -G <gen>, --trace etc. are accepted and ignored.
+
+Knob listing (ccmake-like):
+  cmake-repl --list-vars [-DNAME=value ...] [source-dir]
+  cmake-repl -L ...            (alias; --list-cache also accepted)
+Evaluates the project exactly like a configure run (probes included),
+writes no build files, and prints one TSV line per knob:
+  NAME<TAB>TYPE<TAB>VALUE<TAB>KIND<TAB>DOC
+TYPE is BOOL/STRING/PATH/... VALUE is the effective value (your -D wins,
+then the project default). KIND is option (option()), dependent
+(cmake_dependent_option(), with "[if: <condition>]" appended to DOC),
+cache (set(... CACHE ...)), define (only from your -D), or builtin
+(cmake-repl's own CMAKE_* knobs). So for a project like llama.cpp,
+GGML_AVX_VNNI shows up with its default and help text, ready to pass
+as -DGGML_AVX_VNNI=ON/OFF.
 Default prefix is /usr/local (autoconf rule). Empty -DCMAKE_INSTALL_PREFIX=
 stays empty (sabotage empty-prefix rule). "/." and "/" normalize to empty.
 

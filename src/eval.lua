@@ -34,6 +34,20 @@ S.list_of = list_of
 -- scopes: stack of tables; cache is separate global table
 local scopes = {}
 local cache_vars = {}
+-- knobs registry for --list-vars: name -> {type, doc, kind, cond}
+-- kind: "option" | "cache" | "dependent" | "define" (-D only) | "builtin"
+local cache_meta = {}
+local cache_order = {}
+local function cache_note(name, ctype, doc, kind, cond)
+  if not name or name == "" then return end
+  if not cache_meta[name] then cache_order[#cache_order+1] = name end
+  local m = cache_meta[name] or {}
+  if ctype and ctype ~= "" then m.type = ctype end
+  if doc and doc ~= "" then m.doc = doc end
+  if kind then m.kind = kind end
+  if cond ~= nil then m.cond = cond end
+  cache_meta[name] = m
+end
 local function cur_scope() return scopes[#scopes] end
 local function get_var(name)
   if name == nil or name == "" then return nil end
@@ -276,10 +290,14 @@ reg("set", function(args, ctx)
     if a == "FORCE" then force = true end
   end
   if is_cache then
-    -- set(VAR val CACHE TYPE "doc" [FORCE]) ; val is rest[1]
+    -- set(VAR val CACHE TYPE "doc" [FORCE])
     local val = rest[1] ~= nil and tostring(rest[1]) or ""
+    local ctype, cdoc = "STRING", ""
+    for i, a in ipairs(rest) do
+      if a == "CACHE" then ctype = rest[i+1] or "STRING"; cdoc = rest[i+2] or "" end
+    end
+    cache_note(name, ctype, cdoc, "cache")
     if cache_vars[name] == nil or force then cache_vars[name] = val end
-    -- also set normal var to cache value if not defined as normal?
     if cur_scope()[name] == nil then cur_scope()[name] = cache_vars[name] end
     return
   end
@@ -292,12 +310,13 @@ end)
 
 reg("unset", function(args)
   local name = args[1]
-  if args[2] == "CACHE" then cache_vars[name] = nil; return end
+  if args[2] == "CACHE" then cache_vars[name] = nil; cache_meta[name] = nil; return end
   cur_scope()[name] = nil
 end)
 
 reg("option", function(args)
   local name = args[1]; local _doc = args[2] or ""; local def = args[3]
+  cache_note(name, "BOOL", _doc, "option")
   if cache_vars[name] == nil then
     if def == nil then cache_vars[name] = "OFF"
     else cache_vars[name] = tostring(def) end
@@ -308,6 +327,7 @@ end)
 
 reg("cmake_dependent_option", function(args)
   local name = args[1]; local _doc = args[2] or ""; local def = args[3] or "OFF"; local conds = args[4] or ""
+  cache_note(name, "BOOL", _doc, "dependent", conds)
   -- conds is a single arg like "BUILD_TESTING;FOO" actually passed as one quoted? In practice: cmake_dependent_option(NAME "doc" ON "COND1;COND2" OFF)
   local cond_list = args[#args-1] or conds  -- second last is condition string, last is force value
   local force_val = args[#args]
@@ -408,12 +428,14 @@ local function eval_condition(args)
     local tok = nextarg()
     if tok == nil then return false end
     local up = tostring(tok):upper()
-    if up == "NOT" then return not parse_expr()
+    if up == "NOT" then return not parse_primary()
     elseif up == "DEFINED" then local n = nextarg(); return is_defined(n)
     elseif up == "COMMAND" then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
     elseif up == "TARGET" then local n = nextarg(); return targets[tostring(n)] ~= nil or alias_map[tostring(n)] ~= nil
     elseif up == "EXISTS" then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
     elseif up == "IS_DIRECTORY" then local p = tostring(nextarg()); local ok = false; local h = io.popen("test -d '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o:find("y") ~= nil
+    elseif up == "IS_ABSOLUTE" then local p = tostring(nextarg()); local v2 = get_var(p) or p; return tostring(v2):sub(1,1) == "/"
+    elseif up == "IS_SYMLINK" then local p = tostring(nextarg()); local h = io.popen("test -L '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "BOOL" then local v = nextarg(); return truthy(v)
     end
     -- binary ops handled by caller; here tok is a value: peek for binop
@@ -459,6 +481,10 @@ local function eval_condition(args)
       if u == "TRUE" or u == "ON" or u == "YES" or u == "1" or u == "FALSE" or u == "OFF" or u == "0" then return truthy(tok) end
       return truthy(v)
     end
+    -- undefined variable name: false (cmake if(<var>) semantics).
+    -- Literal constants (TRUE/ON/numbers/paths) still evaluate as themselves.
+    local _u0 = tostring(tok):upper()
+    if _u0:match("^[A-Z_][A-Z0-9_]*$") and v == nil then return false end
     return truthy(tok)
   end
   local function parse_and()
@@ -721,6 +747,8 @@ reg("file", function(args)
     local rel = nil
     for i = 3, #args - 1 do if args[i] == "RELATIVE" then rel = args[i+1] end end
     local results = {}
+    -- relative glob patterns resolve in the current source dir (cmake rule)
+    for _pi, _pp in ipairs(pats) do if _pp:sub(1,1) ~= "/" then pats[_pi] = cur_dir().src .. "/" .. _pp end end
     for _, pat in ipairs(pats) do
       if pat ~= "RELATIVE" and pat ~= rel then
         for _, f in ipairs(ls_glob(pat)) do results[#results+1] = f end
@@ -752,6 +780,7 @@ reg("file", function(args)
     local rel = nil
     for i = 3, #args - 1 do if args[i] == "RELATIVE" then rel = args[i+1] end end
     local results = {}
+    for _pi, _pp in ipairs(pats) do if _pp:sub(1,1) ~= "/" then pats[_pi] = cur_dir().src .. "/" .. _pp end end
     for _, pat in ipairs(pats) do
       if pat ~= rel then
         local base = basename(pat); local root = dirname(pat)
@@ -1329,7 +1358,15 @@ reg("add_link_options", function(args)
 end)
 reg("include_directories", function(args)
   local d = cur_dir(); d.includes = d.includes or {}
-  for _, a in ipairs(args) do if a ~= "SYSTEM" and a ~= "BEFORE" and a ~= "AFTER" then d.includes[#d.includes+1] = tostring(a) end end
+  for _, a in ipairs(args) do
+    if a ~= "SYSTEM" and a ~= "BEFORE" and a ~= "AFTER" then
+      local v = tostring(a)
+      if v ~= "" and v:sub(1,1) ~= "/" and v:sub(1,2) ~= "-I" and not v:find("%$<", 1, true) then
+        v = (d.src or "") .. "/" .. v
+      end
+      d.includes[#d.includes+1] = v
+    end
+  end
 end)
 reg("link_directories", function(args)
   local d = cur_dir(); d.linkdirs = d.linkdirs or {}
@@ -1511,9 +1548,9 @@ reg_check("check_library_exists", function(args)
   local code = "extern char " .. tostring(func) .. "(void);\nint main(void){ char (*p)(void) = " .. tostring(func) .. "; return p == (char (*)(void))0; }\n"
   local libs = ""
   if lib and tostring(lib) ~= "" then
-    -- lib may be a name (crypt) or a path variable value; if it looks like a path, link file directly
     local l = tostring(lib)
-    if l:sub(1,1) == "/" or l:find("/", 1, true) then libs = '"' .. l .. '"'
+    if l:sub(1,2) == "-l" or l:sub(1,2) == "-L" then libs = l
+    elseif l:sub(1,1) == "/" or l:find("/", 1, true) then libs = '"' .. l .. '"'
     else libs = "-l" .. l end
   end
   local ok = repl.probe_link(false, code, libs)
@@ -2088,19 +2125,32 @@ local function find_module_file(name)
     local cand2 = d .. "/" .. name
     if file_exists(cand2) then return cand2 end
   end
+  -- upstream also searches the current source dir for include(<file>) with
+  -- an explicit .cmake/.txt name (e.g. include(CMakeFiles.txt))
+  do
+    local cand = cur_dir().src .. "/" .. name
+    if file_exists(cand) then return cand end
+    local cand2 = cur_dir().src .. "/" .. name .. ".cmake"
+    if file_exists(cand2) then return cand2 end
+  end
   return nil
 end
 S.find_module_file = find_module_file
+local repl_find_fallback_fwd = nil
 local included_guards = {}
 local function do_include_file(path)
   local _prev_list = cur_scope()["CMAKE_CURRENT_LIST_FILE"]
   local _prev_dir = cur_scope()["CMAKE_CURRENT_LIST_DIR"]
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = path
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
+  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = path
+  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
   local nodes = parse_file(path)
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = _prev_list
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
+  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = _prev_list
+  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then return end
     error(res)
@@ -2117,6 +2167,14 @@ reg("include", function(args)
     return
   end
   local path = find_module_file(tostring(name))
+  if path and tostring(name):match("^Find") then
+    local _pkg = tostring(name):sub(5)
+    do_include_file(path)
+    local _up = _pkg:upper()
+    if not truthy(get_var(_up .. "_FOUND")) and repl_find_fallback_fwd then repl_find_fallback_fwd(_pkg, _up, nil) end
+    if result_var then set_var(result_var, path) end
+    return
+  end
   if not path then
     if optional then if result_var then set_var(result_var, tostring(name) .. "-NOTFOUND") end; return end
     -- try as literal file path
@@ -2144,7 +2202,13 @@ local function enter_subdir(src_sub, bin_rel)
   subdirs[#subdirs+1] = bin_dir
   -- new scope: copy of parent vars (cmake directory scope inheritance)
   scopes[#scopes+1] = deepcopy(cur_scope())
-  dir_stack[#dir_stack+1] = {src = src_dir, bin = bin_dir, defines = {}, includes = {}, link_libs = {}}
+  local _child = {src = src_dir, bin = bin_dir, defines = {}, includes = {}, link_libs = {}}
+  if parent then
+    for _, _k in ipairs({"defines", "includes", "link_libs", "compile_opts", "link_opts", "linkdirs"}) do
+      if parent[_k] then local _cp = {}; for _, _v in ipairs(parent[_k]) do _cp[#_cp+1] = _v end; _child[_k] = _cp end
+    end
+  end
+  dir_stack[#dir_stack+1] = _child
   local listfile = src_dir .. "/CMakeLists.txt"
   if not file_exists(listfile) then error("add_subdirectory: no CMakeLists.txt in " .. src_dir) end
   local nodes = parse_file(listfile)
@@ -2190,7 +2254,10 @@ local function repl_find_fallback(pkg, up, version)
     set_var(up .. "_INCLUDE_DIRS", join_list(incs))
     set_var(up .. "_INCLUDE_DIR", incs[1] or "")
     set_var(up .. "_LIBRARIES", join_list(libs))
-    set_var(up .. "_LIBRARY", libs[1] or "")
+    local _firstlib = ""
+    for _, _lt in ipairs(libs) do if _lt:sub(1,2) == "-l" then _firstlib = _lt; break end end
+    if _firstlib == "" and #libs > 0 then _firstlib = libs[1] end
+    set_var(up .. "_LIBRARY", _firstlib)
     set_var(up .. "_CFLAGS", join_list(incflags))
     set_var(up .. "_LDFLAGS", join_list(linkflags))
     set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
@@ -2229,6 +2296,7 @@ local function repl_find_fallback(pkg, up, version)
   end
   return false
 end
+repl_find_fallback_fwd = repl_find_fallback
 reg("find_package", function(args)
   local pkg = tostring(args[1] or "")
   local required = false; local quiet = false
@@ -2263,6 +2331,10 @@ reg("find_package", function(args)
     -- determine found
     local fvar = up .. "_FOUND"
     local fv = get_var(fvar)
+    if not truthy(fv) then
+      -- module ran but found nothing: blog5 fallback still applies
+      if repl_find_fallback(pkg, up, version) then fv = get_var(fvar) end
+    end
     if fv == nil then
       -- guess from <pkg>_INCLUDE_DIRS/<pkg>_LIBRARIES presence
       if get_var(up .. "_INCLUDE_DIR") or get_var(up .. "_INCLUDE_DIRS") or get_var(up .. "_LIBRARY") or get_var(up .. "_LIBRARIES") then cur_scope()[fvar] = "TRUE"; fv = "TRUE" end
@@ -2633,10 +2705,13 @@ local function init_state(tc, defines)
   S.tc = tc or {}
   scopes = {{}} -- root scope
   cache_vars = {}
+  cache_meta = {}
+  cache_order = {}
   -- predefine from -D
   for k, v in pairs(defines or {}) do
     cache_vars[k] = tostring(v)
     scopes[1][k] = tostring(v)
+    cache_note(k, nil, "", "define")
   end
   local root = scopes[1]
   root["CMAKE_SOURCE_DIR"] = REPL_SRCDIR
@@ -2702,6 +2777,9 @@ local function init_state(tc, defines)
   root["MSYS"] = (_sysname == "MSYS") and "TRUE" or "FALSE"
   root["MINGW"] = (_sysname == "Windows" and tc.TARGET_MACROS and tc.TARGET_MACROS:find("__MINGW", 1, true) ~= nil) and "TRUE" or "FALSE"
   root["MSVC"] = "FALSE"
+  root["HAIKU"] = (_sysname == "Haiku") and "TRUE" or "FALSE"
+  root["ANDROID"] = (_sysname == "Android") and "TRUE" or "FALSE"
+  root["QNX"] = (_sysname == "QNX") and "TRUE" or "FALSE"
   root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
   root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
   root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
@@ -2712,6 +2790,14 @@ local function init_state(tc, defines)
     end
   end
   root["CMAKE_EXPORT_COMPILE_COMMANDS"] = cache_vars["CMAKE_EXPORT_COMPILE_COMMANDS"] or "OFF"
+  -- builtin knobs for --list-vars (kind=builtin; user -D wins via cache_vars)
+  cache_note("CMAKE_INSTALL_PREFIX", "PATH", "Install prefix (default /usr/local; empty = sabotage-style)", "builtin")
+  cache_note("CMAKE_BUILD_TYPE", "STRING", "Kept as a variable only; adds no flags (use CFLAGS/CXXFLAGS)", "builtin")
+  cache_note("BUILD_SHARED_LIBS", "BOOL", "Build shared libraries when a project asks", "builtin")
+  cache_note("CMAKE_SYSTEM_NAME", "STRING", "Target OS (derived from CC macros; -D overrides)", "builtin")
+  cache_note("CMAKE_SYSTEM_PROCESSOR", "STRING", "Target CPU (derived from CC macros; -D overrides)", "builtin")
+  cache_note("CMAKE_VERBOSE_MAKEFILE", "BOOL", "Echo full compile lines by default (make V=1)", "builtin")
+  cache_note("BUILD_TESTING", "BOOL", "Enable tests (enable_testing)", "builtin")
   dir_stack[#dir_stack+1] = {src = REPL_SRCDIR, bin = REPL_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
 end
 S.init_state = init_state
@@ -2744,8 +2830,13 @@ function repl_main(srcdir, builddir, tc)
   setdir("BINDIR", "bin"); setdir("SBINDIR", "sbin"); setdir("LIBEXECDIR", "libexec")
   setdir("INCLUDEDIR", "include"); setdir("LIBDIR", "lib"); setdir("MANDIR", "share/man")
   setdir("DOCDIR", "share/doc"); setdir("SYSCONFDIR", get_var("CMAKE_INSTALL_SYSCONFDIR") or "etc")
+  setdir("DATAROOTDIR", "share"); setdir("DATADIR", "share"); setdir("LOCALSTATEDIR", "var")
   if get_var("CMAKE_INSTALL_FULL_SYSCONFDIR") == nil then set_var("CMAKE_INSTALL_FULL_SYSCONFDIR", prefix .. "/etc") end
   if get_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR", prefix .. "/var") end
+  if get_var("CMAKE_INSTALL_FULL_DATAROOTDIR") == nil then set_var("CMAKE_INSTALL_FULL_DATAROOTDIR", prefix .. "/share") end
+  if get_var("CMAKE_INSTALL_FULL_DATADIR") == nil then set_var("CMAKE_INSTALL_FULL_DATADIR", prefix .. "/share") end
+  if get_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR", prefix .. "/com") end
+  if get_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR") == nil then set_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR", "/usr/include") end
   -- module path defaults
   local mp = get_var("CMAKE_MODULE_PATH") or ""
   set_var("CMAKE_MODULE_PATH", mp)
@@ -2761,7 +2852,7 @@ function repl_main(srcdir, builddir, tc)
   _G.REPL_RESULT = {
     targets = targets, target_order = target_order, alias_map = alias_map,
     installs = installs, customs = customs, tests = tests_list,
-    cache = cache_vars, scope = scopes[1], projects = projects,
+    cache = cache_vars, cache_meta = cache_meta, cache_order = cache_order, scope = scopes[1], projects = projects,
     project_name = S.project_name, languages = S.languages,
     gen_headers = gen_headers, subdirs = subdirs,
     testing_enabled = S.testing_enabled, source_props = S.source_props,
@@ -2807,6 +2898,12 @@ function shell_quote(s)
   if s == "" then return "''" end
   if s:find("^[%w_@%+%=:,./%-]+$") then return s end
   return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+local function norm_slash_dot(s)
+  s = tostring(s)
+  while #s > 1 and s:sub(-2) == "/." do s = s:sub(1, -3) end
+  if s == "/." then return "/" end
+  return s
 end
 local function make_escape(s)
   return tostring(s):gsub("%$", "$$$$")
@@ -3161,9 +3258,11 @@ function repl_emit_files(srcdir, builddir)
         local comp = host and (cls == "CXX" and "$(HOSTCXX)" or "$(HOSTCC)") or (cls == "CXX" and "$(CXX)" or "$(CC)")
         local uflags = cls == "CXX" and "$(CXXFLAGS)" or "$(CFLAGS)"
         local incflags = ""
-        for _, d in ipairs(dir_incs) do incflags = incflags .. " -I" .. tostring(d) end
+        for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then incflags = incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
         for _, d in ipairs(incs) do
-          if d == "." then incflags = incflags .. " -I" .. (t.dir_src)
+          if d == "" then -- skip empty (spurious -I with next arg eaten)
+          elseif d == "." then incflags = incflags .. " -I" .. (t.dir_src)
+          elseif norm_slash_dot(d) ~= d then incflags = incflags .. " -I" .. make_escape(norm_slash_dot(d))
           elseif d:sub(1,1) == "/" or d:find("/", 1, true) then incflags = incflags .. " -I" .. make_escape(d)
           else incflags = incflags .. " -I" .. make_escape(d) end
         end
@@ -3348,7 +3447,9 @@ function repl_emit_files(srcdir, builddir)
       local dest = rec.destination or ""
       local mode = rec.programs and "755" or "644"
       if rec.permissions then mode = perms_str(rec, mode) end
-      for _, f in ipairs(rec.files or {}) do
+      local _flatfiles = {}
+      for _, f in ipairs(rec.files or {}) do for _, part in ipairs(list_of(tostring(f))) do _flatfiles[#_flatfiles+1] = part end end
+      for _, f in ipairs(_flatfiles) do
         local ff = expand_all(tostring(f), nil)
         local srcf = ff
         if ff:sub(1,1) ~= "/" then
@@ -3476,4 +3577,50 @@ function repl_emit_files(srcdir, builddir)
   end
   io.stdout:write("-- cmake-repl: configured " .. (R.project_name or "project") .. " in " .. builddir .. "\n")
   io.stdout:write("-- cmake-repl: build with: make -C " .. builddir .. "\n")
+
+end
+
+-- --list-vars mode: print every knob, write no build files.
+-- One TSV line per knob: NAME<TAB>TYPE<TAB>VALUE<TAB>KIND<TAB>DOC
+-- VALUE is the effective value (user -D wins, then project default).
+-- Kind: option | dependent | cache | define (-D only) | builtin.
+-- Dependent options also append " [if: <condition>]" to the doc field.
+function repl_list_vars()
+  local R = REPL_RESULT
+  local meta = R.cache_meta or {}
+  local order = R.cache_order or {}
+  local seen_alias = {}
+  -- user -D names first? No: registration order (project order) reads best.
+  for _, name in ipairs(order) do
+    local m = meta[name] or {}
+    local val = ""
+    local gv = R.get_var and R.get_var(name)
+    if gv ~= nil then val = tostring(gv) else val = tostring((R.cache or {})[name] or "") end
+    local ctype = m.type or ""
+    if ctype == "" then
+      -- guess a display type for -D-only knobs from the value shape
+      local up = val:upper()
+      if up == "ON" or up == "OFF" or up == "TRUE" or up == "FALSE" or up == "YES" or up == "NO" or val == "0" or val == "1" then ctype = "BOOL"
+      else ctype = "STRING" end
+    end
+    local doc = (m.doc or ""):gsub("[\t\r\n]+", " ")
+    if m.kind == "dependent" and m.cond and m.cond ~= "" then
+      doc = doc .. " [if: " .. tostring(m.cond) .. "]"
+    end
+    io.stdout:write(tostring(name) .. "\t" .. ctype .. "\t" .. val .. "\t" .. tostring(m.kind or "define") .. "\t" .. doc .. "\n")
+    seen_alias[name] = true
+  end
+  -- knobs only in cache (set by probes/find modules without option()/CACHE):
+  -- list them too, marked kind=cache, so nothing is hidden.
+  local extra = {}
+  for k in pairs(R.cache or {}) do if not seen_alias[k] then extra[#extra+1] = k end end
+  table.sort(extra)
+  for _, name in ipairs(extra) do
+    local val = tostring(R.cache[name] or "")
+    local up = val:upper()
+    local ctype = "STRING"
+    if up == "ON" or up == "OFF" or up == "TRUE" or up == "FALSE" or val == "0" or val == "1" then ctype = "BOOL" end
+    io.stdout:write(tostring(name) .. "\t" .. ctype .. "\t" .. val .. "\tcache\t\n")
+  end
+  return 0
 end

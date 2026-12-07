@@ -126,7 +126,7 @@ static int l_execute(lua_State *L) {
   lua_pushstring(L, outbuf); lua_pushinteger(L, WIFEXITED(st) ? WEXITSTATUS(st) : -1); return 2;
 }
 int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
-              char **defines, int ndefines, const char *prefix_override, const char *argv0) {
+              char **defines, int ndefines, const char *prefix_override, const char *argv0, int list_mode) {
   G_tc = tc; G_srcdir = srcdir; G_builddir = builddir;
   lua_State *L = luaL_newstate();
   if (!L) { fprintf(stderr, "cmake-repl: error: cannot create Lua state\n"); return 1; }
@@ -205,7 +205,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     fprintf(stderr, "cmake-repl: error: eval.lua not found (looked in %s)\n", c1);
     lua_close(L); return 1;
   }
-  int rc = emit_all(L, tc, srcdir, builddir);
+  int rc = emit_all(L, tc, srcdir, builddir, list_mode);
   lua_close(L);
   return rc;
 }
