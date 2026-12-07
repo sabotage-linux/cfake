@@ -3829,7 +3829,7 @@ function repl_emit_files(srcdir, builddir)
     mk:write(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
-      mk:write(t.name .. "_SONAME := lib" .. (t.props.OUTPUT_NAME or t.name) .. ".so." .. tostring(sv) .. "\n")
+      mk:write(t.name .. "_SONAME := " .. (t.props.PREFIX or "lib") .. (t.props.OUTPUT_NAME or t.name) .. ".so." .. tostring(sv) .. "\n")
     end
   end
   mk:write("\n")
