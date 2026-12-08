@@ -2079,29 +2079,233 @@ reg("get_filename_component", function(args)
 end)
 reg("cmake_path", function(args)
   local sub = tostring(args[1] or ""):upper()
-  if sub == "GET" then
-    local var, mode, outvar = args[2], args[3], args[4]
-    local p = get_var(var) or ""
-    if mode == "PARENT_PATH" then set_var(outvar, dirname(p))
-    elseif mode == "FILENAME" then set_var(outvar, basename(p))
-    elseif mode == "STEM" then set_var(outvar, stem_of(p))
-    elseif mode == "EXTENSION" then set_var(outvar, ext_of(p))
-    else set_var(outvar, p) end
-  elseif sub == "APPEND" then
-    -- cmake_path(APPEND path elements... OUTPUT_VARIABLE out)
-    local cur = ""; local outvar = nil
-    for i = 2, #args do
-      if args[i] == "OUTPUT_VARIABLE" then outvar = args[i+1]
-      elseif args[i] == "NORMALIZE" then
-      else if i == 2 then cur = tostring(args[i]) else cur = cur .. "/" .. tostring(args[i]) end end
+  local function parse_unix_path(pth)
+    -- returns rootname, rootdir, rootpath, relative_part
+    local s = tostring(pth or "")
+    if s:sub(1, 1) == "/" then
+      return "", "/", "/", s:sub(2)
     end
-    if outvar then set_var(outvar, cur) end
+    return "", "", "", s
+  end
+  local function normalize_path(pth)
+    local s = tostring(pth or "")
+    local rootname, _, rootpath, rel = parse_unix_path(s)
+    local parts = {}
+    for part in rel:gmatch("[^/]+") do
+      if part == ".." then
+        if #parts > 0 and parts[#parts] ~= ".." then table.remove(parts)
+        elseif rootpath == "" then parts[#parts+1] = ".." end
+      elseif part ~= "." then
+        parts[#parts+1] = part
+      end
+    end
+    local joined = table.concat(parts, "/")
+    if rootpath ~= "" then
+      if joined == "" then return rootpath end
+      return rootpath .. joined
+    end
+    if joined == "" then return "." end
+    return joined
+  end
+  local function file_stem(fn, last_only)
+    if fn == "." or fn == ".." then return fn end
+    if fn:sub(1, 1) == "." and fn:find(".", 2, true) == nil then return fn end
+    if last_only then
+      local d = fn:match("^(.*)%.[^./]*$")
+      return d or fn
+    end
+    local d = fn:find(".", 1, true)
+    if d then return fn:sub(1, d - 1) end
+    return fn
+  end
+  local function file_ext(fn, last_only)
+    if fn == "." or fn == ".." then return "" end
+    if fn == ".file" or (fn:sub(1,1) == "." and fn:find(".", 2, true) == nil) then return "" end
+    if last_only then
+      return fn:match("(%.[^./]*)$") or ""
+    end
+    local d = (fn:sub(1,1) == ".") and fn:find(".", 2, true) or fn:find(".", 1, true)
+    if d then return fn:sub(d) end
+    return ""
+  end
+  if sub == "GET" then
+    local var, mode = args[2], tostring(args[3] or ""):upper()
+    local last_only = false
+    local outvar = args[#args]
+    for i = 4, #args - 1 do if tostring(args[i]):upper() == "LAST_ONLY" then last_only = true end end
+    local pth = get_var(var) or ""
+    local _, rootdir, rootpath, relpart = parse_unix_path(pth)
+    local result = ""
+    if mode == "ROOT_NAME" then result = ""
+    elseif mode == "ROOT_DIRECTORY" then result = rootdir
+    elseif mode == "ROOT_PATH" then result = rootpath
+    elseif mode == "RELATIVE_PART" then result = relpart
+    elseif mode == "FILENAME" then
+      local trimmed = tostring(pth):gsub("/+$", "")
+      if trimmed == "" then result = "" else result = basename(trimmed) end
+      if tostring(pth) == "/" then result = "" end
+    elseif mode == "PARENT_PATH" then
+      local trimmed = tostring(pth):gsub("/+$", "")
+      if trimmed == "" then result = rootpath
+      else
+        local parent = dirname(trimmed)
+        result = parent
+      end
+      if tostring(pth) == "/" then result = "/" end
+    elseif mode == "EXTENSION" then
+      local trimmed = tostring(pth):gsub("/+$", "")
+      result = file_ext(basename(trimmed), last_only)
+    elseif mode == "STEM" then
+      local trimmed = tostring(pth):gsub("/+$", "")
+      result = file_stem(basename(trimmed), last_only)
+    else
+      result = ""
+    end
+    set_var(outvar, result)
+  elseif sub == "APPEND" then
+    local var = args[2]
+    local outvar = nil
+    local elems = {}
+    local i = 3
+    while i <= #args do
+      if args[i] == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 1
+      else elems[#elems+1] = args[i] end
+      i = i + 1
+    end
+    local cur = get_var(var) or ""
+    local result = cur
+    for _, e in ipairs(elems) do
+      local es = tostring(e)
+      if es == "" then
+        if result ~= "/" and result:sub(-1) ~= "/" then result = result .. "/" end
+        if result == "" then result = "/" end
+      elseif es:sub(1, 1) == "/" then
+        result = es
+      else
+        if result == "" then result = es
+        elseif result:sub(-1) == "/" then result = result .. es
+        else result = result .. "/" .. es end
+      end
+    end
+    if outvar then set_var(outvar, result) else set_var(var, result) end
+  elseif sub == "APPEND_STRING" then
+    local var = args[2]; local outvar = nil; local elems = {}
+    local i = 3
+    while i <= #args do
+      if args[i] == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 1 else elems[#elems+1] = args[i] end
+      i = i + 1
+    end
+    local result = get_var(var) or ""
+    for _, e in ipairs(elems) do result = result .. tostring(e) end
+    if outvar then set_var(outvar, result) else set_var(var, result) end
+  elseif sub == "ABSOLUTE_PATH" then
+    local var = args[2]; local outvar = nil; local base = nil
+    local i = 3
+    while i <= #args do
+      if args[i] == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 1
+      elseif args[i] == "BASE_DIRECTORY" then base = args[i+1]; i = i + 1 end
+      i = i + 1
+    end
+    local pth = get_var(var) or ""
+    local result
+    if pth:sub(1, 1) == "/" then result = normalize_path(pth)
+    else result = normalize_path((base or cur_dir().src) .. "/" .. pth) end
+    if outvar then set_var(outvar, result) else set_var(var, result) end
+  elseif sub == "RELATIVE_PATH" then
+    local var = args[2]; local outvar = nil; local base = nil; local topath = nil
+    local i = 3
+    while i <= #args do
+      if args[i] == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 1
+      elseif args[i] == "BASE_DIRECTORY" then base = args[i+1]; i = i + 1
+      elseif args[i] == "PATH" then topath = args[i+1]; i = i + 1 end
+      i = i + 1
+    end
+    -- Fallback (CMake 3.20+ forms differ); relative path via common prefix.
+    local function parts_of(pth)
+      local parts = {}
+      for part in tostring(pth):gmatch("[^/]+") do if part ~= "." then parts[#parts+1] = part end end
+      return parts
+    end
+    local bp = parts_of(normalize_path(base or ""))
+    local tp = parts_of(normalize_path(toppath or get_var(var) or ""))
+    local common = 0
+    while common < #bp and common < #tp and bp[common+1] == tp[common+1] do common = common + 1 end
+    local segs = {}
+    for _k = common + 1, #bp do segs[#segs+1] = ".." end
+    for _k = common + 1, #tp do segs[#segs+1] = tp[_k] end
+    local result = table.concat(segs, "/")
+    if outvar then set_var(outvar, result) else set_var(var, result) end
+  elseif sub == "NORMALIZE" or sub == "NORMAL_PATH" then
+    local var = args[2]
+    set_var(var, normalize_path(get_var(var) or ""))
   elseif sub == "REMOVE_FILENAME" then
     local var = args[2]; set_var(var, dirname(get_var(var) or ""))
   elseif sub == "REPLACE_FILENAME" then
-    local var = args[2]; set_var(var, dirname(get_var(var) or "") .. "/" .. tostring(args[4] or ""))
+    local var = args[2]; set_var(var, dirname(get_var(var) or "") .. "/" .. tostring(args[3] or ""))
+  elseif sub == "REPLACE_EXTENSION" then
+    local var = args[2]
+    local newext = tostring(args[3] or "")
+    local pth = get_var(var) or ""
+    local trimmed = pth:gsub("/+$", "")
+    local dir = dirname(trimmed)
+    local fn = basename(trimmed)
+    local stem = file_stem(fn, false)
+    local joined
+    if dir == "." or dir == "" then joined = stem .. newext
+    elseif dir == "/" then joined = "/" .. stem .. newext
+    else joined = dir .. "/" .. stem .. newext end
+    set_var(var, joined)
   elseif sub == "SET" then set_var(args[2], args[3] or "")
-  elseif sub == "NORMALIZE" then set_var(args[2], (tostring(args[2]):gsub("/%./", "/")))
+  elseif sub == "CONVERT" then
+    local input = tostring(args[2] or "")
+    local mode = tostring(args[3] or ""):upper()
+    local outvar = args[4]
+    local normalize_flag = false
+    for i = 5, #args do if args[i] == "NORMALIZE" then normalize_flag = true end end
+    local result
+    if mode == "TO_CMAKE_PATH_LIST" then
+      -- Unix: also handle ':' separated input lists in TO_CMAKE form
+      local parts = {}
+      for part in (input .. ";"):gmatch("(.-);") do parts[#parts+1] = part end
+      if #parts == 1 and input:find(":", 1, true) and input:sub(1, 1) == "/" then
+        parts = {}
+        for part in (input .. ":"):gmatch("(.-):") do parts[#parts+1] = part end
+      end
+      local outp = {}
+      for _, part in ipairs(parts) do
+        local pp = part
+        if normalize_flag then pp = normalize_path(pp) end
+        outp[#outp+1] = pp
+      end
+      result = table.concat(outp, ";")
+    elseif mode == "TO_CMAKE_PATH" then
+      result = normalize_flag and normalize_path(input) or input
+    elseif mode == "TO_NATIVE_PATH_LIST" then
+      local parts = {}
+      for part in (input .. ";"):gmatch("(.-);") do parts[#parts+1] = part end
+      local outp = {}
+      for _, part in ipairs(parts) do
+        local pp = normalize_flag and normalize_path(part) or part
+        outp[#outp+1] = pp
+      end
+      -- Unix native list separator is ':'
+      result = table.concat(outp, ":")
+      if #parts == 1 then result = outp[1] end
+    elseif mode == "TO_NATIVE_PATH" then
+      result = normalize_flag and normalize_path(input) or input
+    else
+      result = input
+    end
+    if outvar then set_var(outvar, result) end
+  elseif sub == "COMPARE" then
+    local a = tostring(args[2] or "")
+    local op = tostring(args[3] or ""):upper()
+    local b = tostring(args[4] or "")
+    local outvar = args[5]
+    local na = normalize_path(a); local nb = normalize_path(b)
+    local r = false
+    if op == "EQUAL" then r = (na == nb) elseif op == "NOT_EQUAL" then r = (na ~= nb) end
+    if outvar then set_var(outvar, r and "TRUE" or "FALSE") end
   end
 end)
 function split_first_word(s) return tostring(s):match("^%s*(%S+)") end
