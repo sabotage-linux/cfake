@@ -14,24 +14,59 @@ local function list_of(v)
   if type(v) == "table" then return v end
   local s = tostring(v)
   if s == "" then return {} end
+  -- split on unescaped ';' (a ';' preceded by '\' or stored as \001 is literal)
+  local parts = {}
+  local cur = {}
+  local i = 1
+  while i <= #s do
+    local c = s:sub(i, i)
+    if c == "\\" and s:sub(i + 1, i + 1) == ";" then
+      cur[#cur+1] = ";"; i = i + 2
+    elseif c == "\001" then
+      cur[#cur+1] = ";"; i = i + 1
+    elseif c == ";" then
+      parts[#parts+1] = table.concat(cur); cur = {}; i = i + 1
+    else
+      cur[#cur+1] = c; i = i + 1
+    end
+  end
+  parts[#parts+1] = table.concat(cur)
   local out = {}
   if policy_old("CMP0007") then
-    for item in s:gmatch("[^;]+") do out[#out+1] = item:gsub("\001", ";") end
-    if #out == 0 and s ~= "" then out[1] = s:gsub("\001", ";") end
+    for _, item in ipairs(parts) do if item ~= "" then out[#out+1] = item end end
+    if #out == 0 and s ~= "" then
+      -- value like ";;" drops to empty in OLD mode; single unescaped element fallback handled by parts empties check
+      return out
+    end
     return out
   end
-  for part in (s:gsub("\001", "\002") .. ";"):gmatch("(.-);") do
-    out[#out+1] = part:gsub("\002", ";")
-  end
-  return out
+  return parts
 end
 local function join_list(t)
-  -- elements join plainly: an element containing ';' from a quoted
-  -- argument merges into the list (CMake string-list semantics).
-  -- Literal semicolons from \; in source already arrive as \001 and
-  -- survive joining untouched.
+  -- CMake list string representation: interior semicolons of elements
+  -- are escaped as backslash-semicolon. Elements already carrying
+  -- the protected byte \001 (literal semicolons from unquoted source
+  -- escapes) become backslash-semicolon; a backslash-semicolon pair
+  -- already present is kept as the escape marker.
   local out = {}
-  for i, x in ipairs(t) do out[i] = tostring(x) end
+  for i, x in ipairs(t) do
+    local e = tostring(x)
+    local res = {}
+    local j = 1
+    while j <= #e do
+      local c = e:sub(j, j)
+      if c == "\001" then
+        res[#res+1] = "\\;"; j = j + 1
+      elseif c == "\\" and e:sub(j + 1, j + 1) == ";" then
+        res[#res+1] = "\\;"; j = j + 2
+      elseif c == ";" then
+        res[#res+1] = "\\;"; j = j + 1
+      else
+        res[#res+1] = c; j = j + 1
+      end
+    end
+    out[i] = table.concat(res)
+  end
   return table.concat(out, ";")
 end
 local function truthy(v)
@@ -592,7 +627,11 @@ reg("cmake_parse_arguments", function(args, node)
     onelist = tostring(args[3] or "")
     multilist = tostring(args[4] or "")
     values = {}
-    for _i = 5, #args do for _, _part in ipairs(list_of(tostring(args[_i]))) do values[#values+1] = _part end end
+    for _i = 5, #args do
+      local _av = tostring(args[_i])
+      if _av == "" then values[#values+1] = ""
+      else for _, _part in ipairs(list_of(_av)) do values[#values+1] = _part end end
+    end
   end
   local opts = {}
   for _, x in ipairs(list_of(optlist)) do opts[x] = true end
@@ -4220,7 +4259,7 @@ local function parse_file(path)
         elseif e == "r" then parts[#parts+1] = "\r"; adv()
         elseif e == '"' then parts[#parts+1] = '"'; adv()
         elseif e == "\\" then parts[#parts+1] = "\\"; adv()
-        elseif e == ";" then parts[#parts+1] = "\001"; adv() -- protect list sep inside quotes
+        elseif e == ";" then parts[#parts+1] = "\\;"; adv()
         else parts[#parts+1] = e; adv() end
       else parts[#parts+1] = adv() end
     end
@@ -4323,7 +4362,7 @@ local function parse_file(path)
               if e == "n" then parts[#parts+1] = "\n"
               elseif e == "t" then parts[#parts+1] = "\t"
               elseif e == "r" then parts[#parts+1] = "\r"
-              elseif e == ";" then parts[#parts+1] = "\001"
+              elseif e == ";" then parts[#parts+1] = "\\;"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             else parts[#parts+1] = qc; p2 = p2 + 1 end
@@ -4335,7 +4374,7 @@ local function parse_file(path)
           local j = raw:find(close, p2, true)
           if not j then fatal("unterminated bracket argument") end
           local _bracket = raw:sub(p2 + 1 + #eq + 1, j - 1)
-          _bracket = _bracket:gsub("\\;", "\001")
+          -- bracket content verbatim: \; stays as escape marker
           args[#args+1] = _bracket; qflags[#args] = true
           p2 = j + #close
         else
@@ -4378,7 +4417,7 @@ S.parse_file = parse_file
 
 -- execution engine over nodes with control flow
 local function restore_protected(s)
-  if type(s) == "string" then return s:gsub("\001", ";") end
+  if type(s) == "string" then return s:gsub("\\;", ";"):gsub("\001", ";") end
   return s
 end
 local function nesting_error(nd)
@@ -4811,6 +4850,7 @@ local function do_execute_nodes(nodes, lo, hi)
             local ch = expanded:sub(i2, i2)
             if ch == "$" and expanded:sub(i2 + 1, i2 + 1) == "<" then depth = depth + 1; cur = cur .. "$<"; i2 = i2 + 2
             elseif ch == ">" and depth > 0 then depth = depth - 1; cur = cur .. ch; i2 = i2 + 1
+            elseif ch == "\\" and expanded:sub(i2 + 1, i2 + 1) == ";" and depth == 0 then flush_piece(); i2 = i2 + 2
             elseif ch == ";" and depth == 0 then flush_piece(); i2 = i2 + 1
             else cur = cur .. ch; i2 = i2 + 1 end
           end
@@ -4841,11 +4881,11 @@ local function do_execute_nodes(nodes, lo, hi)
         end
         for idx, pname in ipairs(f.params) do sc[pname] = eargs[idx] end
         sc["ARGC"] = tostring(#eargs)
-        sc["ARGV"] = join_list(eargs)
-        for _ai2 = 0, #eargs do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
+        sc["ARGV"] = table.concat(eargs, ";")
+        for _ai2 = 0, #eargs - 1 do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
         local rest = {}
         for k = #f.params + 1, #eargs do rest[#rest+1] = eargs[k] end
-        sc["ARGN"] = join_list(rest)
+        sc["ARGN"] = table.concat(rest, ";")
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV0"] = eargs[1] or ""
         -- also ${fname}_ARGC style not needed
