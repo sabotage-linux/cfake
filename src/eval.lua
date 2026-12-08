@@ -1534,18 +1534,147 @@ reg("string", function(args)
   end
 end)
 
-reg("math", function(args)
-  if tostring(args[1] or ""):upper() == "EXPR" then
-    local outvar = args[2]
-    local expr = table.concat(args, "", 3, #args)
-    -- evaluate integer arithmetic safely: only digits, operators, parens
-    if expr:match("^[0-9 %+%-%*/%%%(%)]+$") then
-      local v = load("return " .. expr:gsub("/", "//")) -- lua5.2 has no // ; use / then floor
-      -- simpler: replace / with / and floor via math
-      local f = load("return (" .. table.concat(args, "", 3, #args) .. ")")
-      if f then local ok, r = pcall(f); if ok and type(r) == "number" then set_var(outvar, tostring(math.floor(r))); return end end
+local function _band(a, b) return bit32.band(math.floor(a), math.floor(b)) end
+local function _bor(a, b) return bit32.bor(math.floor(a), math.floor(b)) end
+local function _bxor(a, b) return bit32.bxor(math.floor(a), math.floor(b)) end
+reg("math", function(args, node)
+  local function math_error(msg)
+    local _cn = node or S._cur_node
+    local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+    error("CMake Error at " .. _loc .. " (math):\n  " .. msg, 0)
+  end
+  if tostring(args[1] or ""):upper() ~= "EXPR" then
+    math_error("math sub-command " .. tostring(args[1] or "") .. " is unknown.")
+  end
+  local outvar = args[2]
+  if not outvar then math_error("math sub-command EXPR given no output variable.") end
+  -- trailing OUTPUT_FORMAT <DECIMAL|HEXADECIMAL>
+  local fmt = "DECIMAL"
+  local expr_args = {}
+  local i = 3
+  while i <= #args do
+    if args[i] == "OUTPUT_FORMAT" then
+      local f = tostring(args[i+1] or ""):upper()
+      if f ~= "DECIMAL" and f ~= "HEXADECIMAL" then
+        math_error("math sub-command EXPR option \"" .. tostring(args[i+1] or "") .. "\" is unknown.")
+      end
+      fmt = f; i = i + 2
+    else
+      expr_args[#expr_args+1] = args[i]; i = i + 1
     end
-    set_var(outvar, "0")
+  end
+  local expr = table.concat(expr_args, " ")
+  -- tokenize
+  local toks = {}
+  local pos = 1
+  while pos <= #expr do
+    local c = expr:sub(pos, pos)
+    if c:match("%s") then pos = pos + 1
+    elseif c:match("%d") then
+      local numstr, adv
+      if expr:sub(pos, pos + 1):lower() == "0x" then
+        numstr = expr:match("^0[xX]([0-9a-fA-F]+)", pos - 1) or expr:match("^0[xX]([0-9a-fA-F]+)", pos)
+        local full = expr:match("^0[xX][0-9a-fA-F]+", pos)
+        if not full then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+        toks[#toks+1] = {n = tonumber(full:sub(3), 16) or 0}
+        pos = pos + #full
+      else
+        local full = expr:match("^%d+", pos)
+        local v
+        if #full > 1 and full:sub(1, 1) == "0" then v = tonumber(full, 8) else v = tonumber(full, 10) end
+        if v == nil then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+        toks[#toks+1] = {n = v}
+        pos = pos + #full
+      end
+    elseif expr:sub(pos, pos + 1) == "<<" then toks[#toks+1] = {op = "<<"}; pos = pos + 2
+    elseif expr:sub(pos, pos + 1) == ">>" then toks[#toks+1] = {op = ">>"}; pos = pos + 2
+    elseif c:match("[%+%-%*/%%%(%)&|^~]") then toks[#toks+1] = {op = c}; pos = pos + 1
+    else
+      math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"")
+    end
+  end
+  -- recursive descent: or -> xor -> and -> shift -> add -> mul -> unary -> primary
+  local tp = 1
+  local function peekop() local tk = toks[tp]; return tk and tk.op end
+  local parse_or
+  local function parse_primary()
+    local tk = toks[tp]
+    if not tk then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+    if tk.op == "(" then
+      tp = tp + 1
+      local v = parse_or()
+      if peekop() ~= ")" then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+      tp = tp + 1
+      return v
+    elseif tk.n ~= nil then tp = tp + 1; return tk.n end
+    math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"")
+  end
+  local function parse_unary()
+    if peekop() == "-" then tp = tp + 1; return -parse_unary() end
+    if peekop() == "+" then tp = tp + 1; return parse_unary() end
+    if peekop() == "~" then tp = tp + 1; return bit32.bnot(parse_unary()) end
+    return parse_primary()
+  end
+  local function parse_mul()
+    local v = parse_unary()
+    while peekop() == "*" or peekop() == "/" or peekop() == "%" do
+      local op = peekop(); tp = tp + 1
+      local r = parse_unary()
+      if op == "*" then v = v * r
+      elseif op == "/" then
+        if r == 0 then math_error("math sub-command EXPR divided by zero.") end
+        local _q = v / r
+        v = _q >= 0 and math.floor(_q) or math.ceil(_q)
+      else
+        if r == 0 then math_error("math sub-command EXPR divided by zero.") end
+        v = v % r
+        -- Lua % is floor-mod; adjust to C remainder sign of dividend:
+        if v ~= 0 and ((v < 0) ~= ((v / r) < 0)) then v = v - r end
+      end
+    end
+    return v
+  end
+  local function parse_add()
+    local v = parse_mul()
+    while peekop() == "+" or peekop() == "-" do
+      local op = peekop(); tp = tp + 1
+      local r = parse_mul()
+      if op == "+" then v = v + r else v = v - r end
+    end
+    return v
+  end
+  local function parse_shift()
+    local v = parse_add()
+    while peekop() == "<<" or peekop() == ">>" do
+      local op = peekop(); tp = tp + 1
+      local r = parse_add()
+      if op == "<<" then v = v * (2 ^ r) else v = math.floor(v / (2 ^ r)) end
+    end
+    return v
+  end
+  local function parse_and()
+    local v = parse_shift()
+    while peekop() == "&" do tp = tp + 1; local r = parse_shift(); v = _band(v, r) end
+    return v
+  end
+  local function parse_xor()
+    local v = parse_and()
+    while peekop() == "^" do tp = tp + 1; local r = parse_and(); v = _bxor(v, r) end
+    return v
+  end
+  parse_or = function()
+    local v = parse_xor()
+    while peekop() == "|" do tp = tp + 1; local r = parse_xor(); v = _bor(v, r) end
+    return v
+  end
+  local result = parse_or()
+  if tp <= #toks then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+  result = math.floor(result)
+  if fmt == "HEXADECIMAL" then
+    if result >= 0 then set_var(outvar, "0x" .. string.format("%x", result))
+    else set_var(outvar, "-0x" .. string.format("%x", -result)) end
+  else
+    set_var(outvar, tostring(result))
   end
 end)
 
