@@ -1429,6 +1429,126 @@ reg("list", function(args)
   end
 end)
 
+-- minimal JSON parser for string(JSON ...)
+local JSON_NULL = {__json_null = true}
+local function json_parse(s)
+  local pos = 1
+  local n = #s
+  local parse_value
+  local function skip_ws()
+    while pos <= n and s:sub(pos, pos):match("%s") do pos = pos + 1 end
+  end
+  local function parse_string()
+    pos = pos + 1
+    local out = {}
+    while pos <= n do
+      local c = s:sub(pos, pos)
+      if c == '"' then pos = pos + 1; return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(pos + 1, pos + 1)
+        if e == "n" then out[#out+1] = "\n"
+        elseif e == "t" then out[#out+1] = "\t"
+        elseif e == "r" then out[#out+1] = "\r"
+        elseif e == "b" then out[#out+1] = "\b"
+        elseif e == "f" then out[#out+1] = "\f"
+        elseif e == "/" then out[#out+1] = "/"
+        elseif e == "\\" then out[#out+1] = "\\"
+        elseif e == '"' then out[#out+1] = '"'
+        elseif e == "u" then
+          local hex = s:sub(pos + 2, pos + 5)
+          local code = tonumber(hex, 16) or 0
+          pos = pos + 4
+          if code < 128 then out[#out+1] = string.char(code)
+          elseif code < 2048 then out[#out+1] = string.char(192 + math.floor(code / 64), 128 + (code % 64))
+          else out[#out+1] = string.char(224 + math.floor(code / 4096), 128 + (math.floor(code / 64) % 64), 128 + (code % 64)) end
+        else out[#out+1] = e end
+        pos = pos + 2
+      else
+        out[#out+1] = c; pos = pos + 1
+      end
+    end
+    return nil
+  end
+  parse_value = function()
+    skip_ws()
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      pos = pos + 1
+      local obj = {__json_obj = true}
+      skip_ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return obj end
+      while true do
+        skip_ws()
+        local key = parse_string()
+        if key == nil then return nil end
+        skip_ws()
+        if s:sub(pos, pos) ~= ":" then return nil end
+        pos = pos + 1
+        local val = parse_value()
+        if val == nil then return nil end
+        obj[key] = val
+        skip_ws()
+        local ch = s:sub(pos, pos)
+        if ch == "}" then pos = pos + 1; return obj end
+        if ch ~= "," then return nil end
+        pos = pos + 1
+      end
+    elseif c == "[" then
+      pos = pos + 1
+      local arr = {__json_arr = true}
+      skip_ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return arr end
+      while true do
+        local val = parse_value()
+        arr[#arr+1] = val
+        skip_ws()
+        local ch = s:sub(pos, pos)
+        if ch == "]" then pos = pos + 1; return arr end
+        if ch ~= "," then return nil end
+        pos = pos + 1
+      end
+    elseif c == '"' then
+      return parse_string()
+    elseif s:sub(pos, pos + 3) == "true" then
+      pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then
+      pos = pos + 5; return false
+    elseif s:sub(pos, pos + 3) == "null" then
+      pos = pos + 4; return JSON_NULL
+    else
+      local num = s:match("^-?%d+%.?%d*[eE]?[%+%-]?%d*", pos)
+      if not num or num == "" then return nil end
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  local v = parse_value()
+  skip_ws()
+  if pos <= n then return nil end
+  return v
+end
+local function json_equal(a, b)
+  if a == JSON_NULL or b == JSON_NULL then return a == b end
+  if type(a) ~= type(b) then return false end
+  if type(a) == "table" then
+    if (a.__json_obj or false) ~= (b.__json_obj or false) then return false end
+    if a.__json_obj then
+      for k, v in pairs(a) do
+        if k ~= "__json_obj" and b[k] == nil and v ~= nil then return false end
+        if k ~= "__json_obj" and not json_equal(v, b[k]) then return false end
+      end
+      for k, v in pairs(b) do
+        if k ~= "__json_obj" and a[k] == nil and v ~= nil then return false end
+      end
+      return true
+    else
+      if #a ~= #b then return false end
+      for i = 1, #a do if not json_equal(a[i], b[i]) then return false end end
+      return true
+    end
+  end
+  return a == b
+end
 -- string()
 reg("string", function(args)
   local sub = tostring(args[1] or ""):upper()
@@ -1542,7 +1662,285 @@ reg("string", function(args)
     if outvar then set_var(outvar, r and "TRUE" or "FALSE") end
   elseif sub == "TIMESTAMP" then set_var(args[2], "")
   elseif sub == "UUID" then set_var(args[2], "")
-  elseif sub == "JSON" then set_var(args[#args], "")
+  elseif sub == "JSON" then
+    local function json_error(msg)
+      local _cn = S._cur_node
+      local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+      error("CMake Error at " .. _loc .. " (string):\n  " .. msg, 0)
+    end
+    if #args < 2 then json_error("string sub-command JSON missing out-var argument.") end
+    local outvar = args[2]
+    local errvar = nil
+    local mode = nil; local mode_i = nil
+    do
+      local i = 3
+      while i <= #args do
+        if args[i] == "ERROR_VARIABLE" then errvar = args[i+1]; i = i + 2
+        else
+          if mode == nil then mode = args[i]; mode_i = i end
+          i = i + 1
+        end
+      end
+    end
+    if mode == nil then json_error("string sub-command JSON missing mode argument.") end
+    local modes = {GET=1, TYPE=1, MEMBER=1, LENGTH=1, REMOVE=1, SET=1, EQUAL=1}
+    if not modes[mode] then
+      json_error("string sub-command JSON got an invalid mode '" .. tostring(mode) .. "', expected one of GET,\n  TYPE, MEMBER, LENGTH, REMOVE, SET, EQUAL.")
+    end
+    local function fail(msg, notfound_key)
+      if errvar then
+        set_var(errvar, msg)
+        set_var(outvar, notfound_key and (tostring(notfound_key) .. "-NOTFOUND") or "")
+      else
+        json_error(msg)
+      end
+    end
+    local function type_name(v)
+      if v == nil or v == JSON_NULL then return "NULL" end
+      if type(v) == "boolean" then return "BOOLEAN" end
+      if type(v) == "number" then return "NUMBER" end
+      if type(v) == "string" then return "STRING" end
+      if type(v) == "table" then return v.__json_obj and "OBJECT" or "ARRAY" end
+      return "STRING"
+    end
+    local function type_name_lower(v)
+      local tn = type_name(v)
+      if tn == "NULL" then return "null" end
+      if tn == "BOOLEAN" then return "bool" end
+      if tn == "NUMBER" then return "number" end
+      if tn == "STRING" then return "string" end
+      if tn == "ARRAY" then return "array" end
+      return "object"
+    end
+    local function dump_json(v, indent)
+      indent = indent or ""
+      if v == nil or v == JSON_NULL then return "null" end
+      if type(v) == "boolean" then return v and "true" or "false" end
+      if type(v) == "number" then
+        if v == math.floor(v) then return string.format("%d", v) end
+        return tostring(v)
+      end
+      if type(v) == "string" then
+        local esc = v:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t"):gsub("\b", "\\b"):gsub("\f", "\\f")
+        return '"' .. esc .. '"'
+      end
+      if type(v) == "table" and v.__json_obj then
+        local keys = {}
+        for k in pairs(v) do if k ~= "__json_obj" then keys[#keys+1] = tostring(k) end end
+        table.sort(keys)
+        if #keys == 0 then return "{}" end
+        local inner = indent .. "  "
+        local parts = {}
+        for _, k in ipairs(keys) do parts[#parts+1] = inner .. dump_json(k, inner) .. " : " .. dump_json(v[k], inner) end
+        return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
+      end
+      if type(v) == "table" then
+        if #v == 0 then return "[]" end
+        local inner = indent .. "  "
+        local parts = {}
+        for i = 1, #v do parts[#parts+1] = inner .. dump_json(v[i], inner) end
+        return "[\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "]"
+      end
+      return ""
+    end
+    local function scalar_string(v)
+      if v == nil or v == JSON_NULL then return "" end
+      if type(v) == "boolean" then return v and "ON" or "OFF" end
+      if type(v) == "number" then
+        if v == math.floor(v) then return string.format("%d", v) end
+        return tostring(v)
+      end
+      if type(v) == "string" then return v end
+      return dump_json(v)
+    end
+    if mode == "EQUAL" then
+      local a = json_parse(tostring(args[mode_i+1] or ""))
+      local b = json_parse(tostring(args[mode_i+2] or ""))
+      set_var(outvar, (a ~= nil and b ~= nil and json_equal(a, b)) and "ON" or "OFF")
+      if errvar then set_var(errvar, "") end
+      return
+    end
+    local jsonstr = tostring(args[mode_i+1] or "")
+    if args[mode_i+1] == nil then json_error("string sub-command JSON missing json string argument.") end
+    local root = json_parse(jsonstr)
+    if root == nil then
+      fail("string sub-command JSON given invalid JSON string")
+      return
+    end
+    local path = {}
+    local path_end = #args
+    if mode == "SET" then path_end = #args - 1 end
+    for i = mode_i + 2, path_end do
+      if args[i] ~= "ERROR_VARIABLE" and (i < 2 or args[i-1] ~= "ERROR_VARIABLE") then
+        path[#path+1] = tostring(args[i])
+      end
+    end
+    local function path_key()
+      return table.concat(path, "-")
+    end
+    local function navigate(rootv, pathlist, for_set)
+      local cur = rootv
+      for pi, key in ipairs(pathlist) do
+        local tn = type_name(cur)
+        if tn == "OBJECT" then
+          if cur[key] == nil and not (pi <= #pathlist and false) then
+            -- distinguish missing key from null value: presence check
+            local present = false
+            for kk in pairs(cur) do if kk == key then present = true end end
+            if not present then
+              if for_set then cur[key] = nil
+              else return nil, "member '" .. key .. "' not found", path_key() end
+            end
+          end
+          cur = cur[key]
+        elseif tn == "ARRAY" then
+          local idx = tonumber(key)
+          if idx == nil then
+            return nil, "invalid path '" .. table.concat(pathlist, " ") .. "', need element of OBJECT or ARRAY type to lookup '" .. key .. "' got ARRAY", path_key()
+          end
+          if idx >= #cur or idx < 0 then
+            if for_set and idx == #cur then cur[#cur+1] = nil
+            else return nil, "expected an index less than " .. #cur .. " got '" .. key .. "'", path_key() end
+          end
+          cur = cur[idx + 1]
+        else
+          return nil, "invalid path '" .. table.concat(pathlist, " ") .. "', need element of OBJECT or ARRAY type to lookup '" .. key .. "' got " .. tn, path_key()
+        end
+      end
+      return cur
+    end
+    if mode == "GET" then
+      if #path == 0 then
+        set_var(outvar, dump_json(root))
+        if errvar then set_var(errvar, "") end
+        return
+      end
+      -- presence-aware walk
+      local cur = root
+      for pi, key in ipairs(path) do
+        local tn = type_name(cur)
+        if tn == "OBJECT" then
+          local present = false
+          for kk in pairs(cur) do if kk == key then present = true end end
+          if not present then fail("member '" .. key .. "' not found", path_key()); return end
+          cur = cur[key]
+        elseif tn == "ARRAY" then
+          local idx = tonumber(key)
+          if idx == nil or idx < 0 or idx >= #cur then
+            fail("expected an index less than " .. #cur .. " got '" .. key .. "'", path_key()); return
+          end
+          cur = cur[idx + 1]
+        else
+          fail("invalid path '" .. table.concat(path, " ") .. "', need element of OBJECT or ARRAY type to lookup '" .. key .. "' got " .. tn, path_key()); return
+        end
+      end
+      set_var(outvar, scalar_string(cur))
+      if errvar then set_var(errvar, "") end
+    elseif mode == "TYPE" then
+      local cur, errmsg, nk = navigate(root, path)
+      if errmsg then fail(errmsg, nk); return end
+      set_var(outvar, type_name(cur))
+      if errvar then set_var(errvar, "") end
+    elseif mode == "LENGTH" then
+      local cur, errmsg, nk = navigate(root, path)
+      if errmsg then fail(errmsg, nk); return end
+      local tn = type_name(cur)
+      if tn == "ARRAY" then set_var(outvar, tostring(#cur))
+      elseif tn == "OBJECT" then
+        local cnt = 0
+        -- deterministic length only; MEMBER order is sorted by CMake
+        for _k in pairs(cur) do if _k ~= "__json_obj" then cnt = cnt + 1 end end
+        set_var(outvar, tostring(cnt))
+      else
+        fail("LENGTH needs to be called with an element of type ARRAY or OBJECT, got " .. tn, #path > 0 and path_key() or nil); return
+      end
+      if errvar then set_var(errvar, "") end
+    elseif mode == "MEMBER" then
+      local idx = tonumber(path[#path])
+      local parent_path = {}
+      for i = 1, #path - 1 do parent_path[#parent_path+1] = path[i] end
+      local cur, errmsg, nk = navigate(root, parent_path)
+      if errmsg then fail(errmsg, nk); return end
+      if type_name(cur) == "OBJECT" then
+        local keys = {}
+        for k in pairs(cur) do if k ~= "__json_obj" then keys[#keys+1] = tostring(k) end end
+        table.sort(keys)
+        if idx == nil or idx < 0 or idx >= #keys then
+          fail("expected an index less than " .. #keys .. " got '" .. tostring(path[#path]) .. "'", path_key()); return
+        end
+        set_var(outvar, keys[idx + 1])
+      elseif type_name(cur) == "ARRAY" then
+        if idx == nil or idx < 0 or idx >= #cur then
+          fail("expected an index less than " .. #cur .. " got '" .. tostring(path[#path]) .. "'", path_key()); return
+        end
+        set_var(outvar, tostring(idx))
+      else
+        fail("MEMBER needs to be called with an element of type ARRAY or OBJECT, got " .. type_name(cur), path_key()); return
+      end
+      if errvar then set_var(errvar, "") end
+    elseif mode == "REMOVE" then
+      local cur, errmsg, nk = navigate(root, path)
+      if errmsg and not (type_name(root) == "OBJECT" or type_name(root) == "ARRAY") then fail(errmsg, nk); return end
+      local parent_path = {}
+      for i = 1, #path - 1 do parent_path[#parent_path+1] = path[i] end
+      local parent, perr, pnk = navigate(root, parent_path)
+      if perr then fail(perr, pnk); return end
+      local last = path[#path]
+      if type_name(parent) == "OBJECT" then
+        local present = false
+        for kk in pairs(parent) do if kk == last then present = true end end
+        if not present then fail("member '" .. last .. "' not found", path_key()); return end
+        parent[last] = nil
+      elseif type_name(parent) == "ARRAY" then
+        local idx = tonumber(last)
+        if idx == nil or idx < 0 or idx >= #parent then
+          fail("expected an index less than " .. #parent .. " got '" .. tostring(last) .. "'", path_key()); return
+        end
+        table.remove(parent, idx + 1)
+      else
+        fail("invalid path '" .. table.concat(path, " ") .. "', need element of OBJECT or ARRAY type to lookup '" .. tostring(last) .. "' got " .. type_name(parent), path_key()); return
+      end
+      set_var(outvar, dump_json(root))
+      if errvar then set_var(errvar, "") end
+    elseif mode == "SET" then
+      local value_str = tostring(args[#args] or "")
+      local val = json_parse(value_str)
+      if val == nil then
+        local num = tonumber(value_str)
+        if num ~= nil then val = num
+        elseif value_str == "true" then val = true
+        elseif value_str == "false" then val = false
+        elseif value_str == "null" then val = nil
+        else val = value_str end
+      end
+      if #path == 0 then
+        set_var(outvar, dump_json(val))
+        if errvar then set_var(errvar, "") end
+        return
+      end
+      local parent_path = {}
+      for i = 1, #path - 1 do parent_path[#parent_path+1] = path[i] end
+      local parent, perr, pnk = navigate(root, parent_path)
+      if perr then fail(perr, pnk); return end
+      local last = path[#path]
+      if type_name(parent) == "OBJECT" then
+        parent[last] = val
+      elseif type_name(parent) == "ARRAY" then
+        local idx = tonumber(last)
+        if idx == nil then fail("expected an index less than " .. #parent .. " got '" .. tostring(last) .. "'", path_key()); return end
+        if idx >= #parent then
+          parent[#parent+1] = val
+        elseif idx < 0 then
+          fail("expected an index less than " .. #parent .. " got '" .. tostring(last) .. "'", path_key()); return
+        else
+          parent[idx + 1] = val
+        end
+      else
+        fail("invalid path '" .. table.concat(path, " ") .. "', need element of OBJECT or ARRAY type to lookup '" .. tostring(last) .. "' got " .. type_name(parent), path_key()); return
+      end
+      set_var(outvar, dump_json(root))
+      if errvar then set_var(errvar, "") end
+    end
   elseif sub == "GENEX" then set_var(args[2], args[3] or "")
   else
     -- unknown string subcommand: warn
