@@ -1,0 +1,15 @@
+# FindJava stub: locate java/javac/jar programs when present.
+# Sets JAVA_COMPILE, JAVA_EXECUTABLE, JAVA_ARCHIVE, Java_FOUND.
+find_program(JAVA_EXECUTABLE NAMES java)
+find_program(JAVAC_EXECUTABLE NAMES javac)
+find_program(JAR_EXECUTABLE NAMES jar)
+if(JAVA_EXECUTABLE)
+  set(JAVA_COMPILE ${JAVA_EXECUTABLE})
+  set(Java_FOUND TRUE)
+else()
+  set(Java_FOUND FALSE)
+endif()
+if(JAR_EXECUTABLE)
+  set(JAVA_ARCHIVE ${JAR_EXECUTABLE})
+endif()
+mark_as_advanced(JAVA_EXECUTABLE JAVAC_EXECUTABLE JAR_EXECUTABLE)

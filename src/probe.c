@@ -384,8 +384,16 @@ int probe_flag_ok(Toolchain *tc, int is_cxx, const char *flag) {
   return probe_compile(tc, is_cxx, "int main(void){return 0;}\n", buf);
 }
 char *probe_run(Toolchain *tc, const char *const *argv, int *rc) {
-  char cmd[8192] = ""; for (int i = 0; argv && argv[i]; i++) { strcat(cmd, argv[i]); strcat(cmd, " "); }
+  size_t cap = 8192, len = 0; char *cmd = malloc(cap);
+  if (!cmd) { if (rc) *rc = -1; return ""; }
+  cmd[0] = 0;
+  for (int i = 0; argv && argv[i]; i++) {
+    size_t al = strlen(argv[i]) + 1;
+    if (len + al + 1 > cap) { while (len + al + 1 > cap) cap *= 2; char *nc = realloc(cmd, cap); if (!nc) break; cmd = nc; }
+    memcpy(cmd + len, argv[i], al - 1); len += al - 1; cmd[len++] = ' '; cmd[len] = 0;
+  }
   static char outbuf[65536]; int r = run_shell(cmd, (char *[1]){outbuf}, sizeof outbuf);
+  free(cmd);
   (void)tc; if (rc) *rc = r; return outbuf;
 }
 char *pkg_config_run(Toolchain *tc, const char *args, int *rc) {

@@ -96,21 +96,34 @@ static int l_toolchain(lua_State *L) {
   return 1;
 }
 static int l_execute(lua_State *L) {
-  /* repl_execute(table of argv) -> out, rc . Direct exec via /bin/sh -c is avoided:
-     join with single quotes escaped. Scripts are trusted (same as shell recipes). */
+  /* repl_execute(table of argv) -> out, rc . Builds the shell command
+     dynamically: argument lists can exceed any fixed buffer (ar with
+     hundreds of objects). */
   luaL_checktype(L, 1, LUA_TTABLE);
-  char cmd[16384] = "";
+  size_t cap = 4096, len = 0;
+  char *cmd = malloc(cap);
+  if (!cmd) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
+  cmd[0] = 0;
   int n = (int)lua_rawlen(L, 1);
   for (int i = 1; i <= n; i++) {
     lua_rawgeti(L, 1, i);
     const char *a = lua_tostring(L, -1);
     if (a) {
-      if (i > 1) strcat(cmd, " ");
+      size_t need = strlen(a) * 5 + 8;
+      if (len + need + 1 > cap) { while (len + need + 1 > cap) cap *= 2; char *nc = realloc(cmd, cap); if (!nc) { free(cmd); lua_pop(L, 1); lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; } cmd = nc; }
+      if (i > 1) { cmd[len++] = ' '; cmd[len] = 0; }
       if (strchr(a, ' ') || strchr(a, '\'') || strchr(a, '"')) {
-        strcat(cmd, "'");
-        for (const char *p = a; *p; p++) { if (*p == '\'') strcat(cmd, "'\\''"); else { size_t l = strlen(cmd); cmd[l] = *p; cmd[l+1]=0; } }
-        strcat(cmd, "'");
-      } else strcat(cmd, a);
+        cmd[len++] = '\'';
+        for (const char *pp = a; *pp; pp++) {
+          if (*pp == '\'') { memcpy(cmd + len, "'\\''", 4); len += 4; }
+          else cmd[len++] = *pp;
+        }
+        cmd[len++] = '\'';
+        cmd[len] = 0;
+      } else {
+        size_t al = strlen(a);
+        memcpy(cmd + len, a, al); len += al; cmd[len] = 0;
+      }
     }
     lua_pop(L, 1);
   }
@@ -148,6 +161,7 @@ static int l_execute(lua_State *L) {
     outbuf[tot] = 0; errbuf[etot] = 0;
   }
   int st = 0; waitpid(pid, &st, 0);
+  free(cmd);
   lua_pushstring(L, outbuf); lua_pushinteger(L, WIFEXITED(st) ? WEXITSTATUS(st) : -1); lua_pushstring(L, errbuf); return 3;
 }
 int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
