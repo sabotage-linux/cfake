@@ -346,6 +346,15 @@ function split_top(s, sep)
   end
   out[#out+1] = cur; return out
 end
+function _get_env(name)
+  if S._env_overrides and S._env_overrides[name] ~= nil then
+    local v = S._env_overrides[name]
+    if v == false then return nil end
+    return v
+  end
+  return os.getenv(name)
+end
+
 function expand_vars(s)
   if type(s) ~= "string" then return s end
   -- Single left-to-right pass. Nested names ${${x}} expand innermost
@@ -372,7 +381,7 @@ function expand_vars(s)
         local rawname = s:sub(name_start, j - 2)
         local nm = is_env and rawname or expand_vars(rawname)
         if is_env then
-          out[#out+1] = os.getenv(nm) or ""
+          out[#out+1] = _get_env(nm) or ""
         else
           local v = get_var(nm)
           out[#out+1] = v == nil and "" or tostring(v)
@@ -418,6 +427,14 @@ local function fatal(msg) error("CMake Error: " .. msg, 2) end
 reg("set", function(args, ctx)
   if #args == 0 then return end
   local name = args[1]
+  do
+    local _envname = tostring(name):match("^ENV%{(.+)%}$")
+    if _envname then
+      S._env_overrides = S._env_overrides or {}
+      if args[2] ~= nil then S._env_overrides[_envname] = tostring(args[2]) else S._env_overrides[_envname] = "" end
+      return
+    end
+  end
   local rest = {}
   for i = 2, #args do rest[#rest+1] = args[i] end
   -- check PARENT_SCOPE
@@ -461,6 +478,14 @@ end)
 
 reg("unset", function(args)
   local name = args[1]
+  do
+    local _envname = tostring(name):match("^ENV%{(.+)%}$")
+    if _envname then
+      S._env_overrides = S._env_overrides or {}
+      S._env_overrides[_envname] = false
+      return
+    end
+  end
   if args[2] == "CACHE" then cache_vars[name] = nil; cache_meta[name] = nil; return end
   if args[2] == "PARENT_SCOPE" then
     local idx = #scopes - 1
@@ -1553,8 +1578,6 @@ end
 reg("string", function(args)
   local sub = tostring(args[1] or ""):upper()
   if sub == "CONCAT" then
-    set_var(args[2], table.concat(args, "", 3) or "")
-    -- args are strings; table.concat over slice needs manual
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
     set_var(args[2], table.concat(parts, ""))
   elseif sub == "REPLACE" then
@@ -1640,7 +1663,7 @@ reg("string", function(args)
   elseif sub == "PREPEND" then
     local var = args[2]; local cur = get_var(var) or ""
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(var, table.concat(parts, "") .. cur)
+    if #parts > 0 then set_var(var, table.concat(parts, "") .. cur) end
   elseif sub == "JOIN" then
     local glue, outvar = args[2], args[3]
     local parts = {}; for i = 4, #args do parts[#parts+1] = tostring(args[i]) end
@@ -1660,7 +1683,94 @@ reg("string", function(args)
     elseif op == "LESS_EQUAL" then r = (a <= b)
     elseif op == "GREATER_EQUAL" then r = (a >= b) end
     if outvar then set_var(outvar, r and "TRUE" or "FALSE") end
-  elseif sub == "TIMESTAMP" then set_var(args[2], "")
+  elseif sub == "HEX" then
+    local inp = tostring(args[2] or "")
+    local out = {}
+    for i = 1, #inp do out[#out+1] = string.format("%02x", inp:byte(i)) end
+    set_var(args[3], table.concat(out))
+  elseif sub == "REPEAT" then
+    local str = tostring(args[2] or "")
+    local n = tonumber(args[3]) or 0
+    if n < 0 then n = 0 end
+    set_var(args[4], string.rep(str, math.floor(n)))
+  elseif sub == "TIMESTAMP" then
+    local outvar = args[2]
+    local fmt = tostring(args[3] or "%Y-%m-%dT%H:%M:%S")
+    local utc = tostring(args[4] or ""):upper() == "UTC"
+    local function ts_error(msg)
+      local _cn = S._cur_node
+      local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+      error("CMake Error at " .. _loc .. " (string):\n  " .. msg, 0)
+    end
+    local epoch = nil
+    local sde = _get_env("SOURCE_DATE_EPOCH")
+    if sde ~= nil and sde ~= "" then
+      if not sde:match("^-?%d+$") then ts_error("Cannot parse SOURCE_DATE_EPOCH as integer") end
+      epoch = tonumber(sde)
+    end
+    local frac6 = "000000"
+    if epoch == nil then
+      local _nsout = repl.execute({"sh", "-c", "date +%N"})
+      local _ns = tostring(_nsout or ""):match("%d+")
+      if _ns then frac6 = _ns:sub(1, 6) end
+      epoch = os.time()
+    end
+    local tt
+    if utc then tt = os.date("!*t", epoch) else tt = os.date("*t", epoch) end
+    if not tt then ts_error("Cannot format timestamp") end
+    local month_full = {"January","February","March","April","May","June","July","August","September","October","November","December"}
+    local month_abbr = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"}
+    local day_full = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"}
+    local day_abbr = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"}
+    local function week_U()
+      local jan1 = os.date(utc and "!*t" or "*t", os.time({year = tt.year, month = 1, day = 1, hour = 0, min = 0, sec = 0}))
+      local jan1_wday = jan1.wday - 1
+      local yday0 = tt.yday - 1
+      return math.floor((yday0 + jan1_wday) / 7)
+    end
+    local function is_leap(y) return (y % 4 == 0 and y % 100 ~= 0) or (y % 400 == 0) end
+    local function week_V()
+      local function iso_wday(wday1) return (wday1 + 5) % 7 + 1 end
+      local function jan1(year)
+        return os.date(utc and "!*t" or "*t", os.time({year = year, month = 1, day = 1, hour = 0, min = 0, sec = 0}))
+      end
+      -- Thursday (0-based yday) of the week containing a given yday0/wday
+      local function thu_yday0(yday0, wday1) return yday0 + (4 - iso_wday(wday1)) end
+      local thu = thu_yday0(tt.yday - 1, tt.wday)
+      local iso_year = tt.year
+      local days_in_year = is_leap(tt.year) and 366 or 365
+      if thu < 0 then iso_year = tt.year - 1
+      elseif thu >= days_in_year then iso_year = tt.year + 1 end
+      local j1 = jan1(iso_year)
+      local first_thu = thu_yday0(0, j1.wday)
+      if first_thu < 0 then first_thu = first_thu + 7 end
+      local thu_abs
+      if iso_year == tt.year then thu_abs = thu
+      elseif iso_year == tt.year + 1 then thu_abs = thu - days_in_year
+      else thu_abs = thu + (is_leap(tt.year - 1) and 366 or 365) end
+      return math.floor((thu_abs - first_thu) / 7) + 1
+    end
+    local hour12 = tt.hour % 12
+    if hour12 == 0 then hour12 = 12 end
+    local replacements = {
+      Y = string.format("%04d", tt.year), y = string.format("%02d", tt.year % 100),
+      m = string.format("%02d", tt.month), b = month_abbr[tt.month], B = month_full[tt.month],
+      d = string.format("%02d", tt.day), H = string.format("%02d", tt.hour),
+      I = string.format("%02d", hour12), M = string.format("%02d", tt.min), S = string.format("%02d", tt.sec),
+      f = frac6, A = day_full[tt.wday], a = day_abbr[tt.wday],
+      j = string.format("%03d", tt.yday), w = tostring(tt.wday - 1),
+      U = string.format("%02d", week_U()), V = string.format("%02d", week_V()),
+      s = tostring(math.floor(epoch)), p = (tt.hour < 12 and "AM" or "PM"),
+      Z = utc and "GMT" or tostring(os.date("%Z", epoch) or ""),
+      z = utc and "+0000" or tostring(os.date("%z", epoch) or ""),
+      ["%"] = "%",
+    }
+    local out_txt = fmt:gsub("%%(.)", function(code)
+      local r = replacements[code]
+      if r == nil then return "%" .. code end
+      return r
+    end)
+    set_var(outvar, out_txt)
   elseif sub == "UUID" then set_var(args[2], "")
   elseif sub == "JSON" then
     local function json_error(msg)
