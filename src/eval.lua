@@ -55,7 +55,8 @@ policy_old = function(name)
   if v == "NEW" then return false end
   local n = tonumber((tostring(name):gsub("^CMP", ""))) or 0
   local introduced = "3.0"
-  if n < 100 then introduced = "2.6"
+  if n < 48 then introduced = "2.6"
+  elseif n < 100 then introduced = "3.0"
   elseif n < 120 then introduced = "3.12"
   else introduced = "3.21" end
   if name == "CMP0124" then introduced = "3.21" end
@@ -6522,6 +6523,9 @@ function repl_emit_files(srcdir, builddir)
     local base = rel_or_abs(builddir, t.dir_bin)
     if base == "." then base = "" end
     local mid = host_of_target(t) and (t.name .. ".host.dir") or (t.name .. ".dir")
+    if rel:sub(1, 11) == "CMakeFiles/" then
+      if base == "" then return rel .. suffix else return base .. "/" .. rel .. suffix end
+    end
     if base == "" then return "CMakeFiles/" .. mid .. "/" .. rel .. suffix
     else return base .. "/CMakeFiles/" .. mid .. "/" .. rel .. suffix end
   end
@@ -6580,7 +6584,7 @@ function repl_emit_files(srcdir, builddir)
       end
       t._automoc_headers = _added
       if #_added > 0 then
-        t._mocs_unity = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/mocs_compilation.cpp"
+        t._mocs_unity = t.dir_bin .. "/CMakeFiles/" .. t.name .. ".dir/mocs_compilation.cpp"
         t.sources[#t.sources+1] = t._mocs_unity
       end
     end
