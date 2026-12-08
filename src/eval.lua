@@ -54,7 +54,17 @@ policy_old = function(name)
   if v == "OLD" then return true end
   if v == "NEW" then return false end
   local n = tonumber((tostring(name):gsub("^CMP", ""))) or 0
-  return n < 124
+  local introduced = "3.0"
+  if n < 100 then introduced = "2.6"
+  elseif n < 120 then introduced = "3.12"
+  else introduced = "3.21" end
+  if name == "CMP0124" then introduced = "3.21" end
+  local minv = S._min_version or "3.10"
+  local ia = {introduced:match("^(%d+)%.(%d+)")}
+  local ma = {minv:match("^(%d+)%.(%d+)")}
+  local iv = (tonumber(ia[1]) or 0) * 1000 + (tonumber(ia[2]) or 0)
+  local mv = (tonumber(ma[1]) or 0) * 1000 + (tonumber(ma[2]) or 0)
+  return mv < iv
 end
 -- knobs registry for --list-vars: name -> {type, doc, kind, cond}
 -- kind: "option" | "cache" | "dependent" | "define" (-D only) | "builtin"
@@ -730,10 +740,30 @@ reg("bison_target", function(args)
   set_var("BISON_" .. tostring(name) .. "_COMPILE_DEFINITIONS", "")
 end)
 reg("add_flex_bison_dependency", function(args) end)
-reg("cmake_minimum_required", function(args) end)
+reg("cmake_minimum_required", function(args)
+  for i, a in ipairs(args) do
+    if tostring(a):upper() == "VERSION" and args[i+1] then
+      S._min_version = tostring(args[i+1]):match("^([0-9]+%.[0-9]+)")
+    end
+  end
+end)
 reg("cmake_policy", function(args)
   local sub = tostring(args[1] or ""):upper()
-  if sub == "SET" then
+  if sub == "VERSION" then
+    local _ver = tostring(args[2] or "")
+    local _minp = _ver:match("^([0-9]+%.[0-9]+)")
+    S._min_version = _minp or _ver
+    local _ma = {tostring(_minp or _ver):match("^(%d+)%.(%d+)")}
+    local _mv = (tonumber(_ma[1]) or 0) * 1000 + (tonumber(_ma[2]) or 0)
+    if _mv < 3010 then
+      local _cn = S._cur_node
+      local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+      local _txt = "CMake Deprecation Warning at " .. _loc .. " (cmake_policy):\n  Compatibility with CMake < 3.10 will be removed from a future version of\n  CMake.\n\n  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax\n  to tell CMake that the project requires at least <min> but has been updated\n  to work with policies introduced by <max> or earlier."
+      local _inc = S._include_stack and S._include_stack[#S._include_stack]
+      if _inc then _txt = _txt .. "\nCall Stack (most recent call first):\n  " .. basename(tostring(_inc.file)) .. ":" .. tostring(_inc.line) .. " (include)" end
+      io.stderr:write(_txt .. "\n")
+    end
+  elseif sub == "SET" then
     local pol = tostring(args[2] or "")
     local val = tostring(args[3] or ""):upper()
     if pol ~= "" and (val == "OLD" or val == "NEW") then
@@ -792,7 +822,10 @@ reg("message", function(args)
   if mode == "FATAL_ERROR" then fatal(text)
   elseif mode == "SEND_ERROR" then io.stderr:write("CMake Error: " .. _indent .. text .. "\n"); S.send_error = true
   elseif mode == "WARNING" then io.stderr:write("CMake Warning: " .. _indent .. text .. "\n")
-  else io.stdout:write("-- " .. _indent .. text .. "\n") end
+  elseif mode == "STATUS" then io.stdout:write("-- " .. _indent .. text .. "\n")
+  elseif mode == "VERBOSE" or mode == "DEBUG" or mode == "TRACE" then
+    if truthy(get_var("CMAKE_VERBOSE_MAKEFILE")) or mode ~= "VERBOSE" then io.stdout:write("-- " .. _indent .. text .. "\n") end
+  else io.stderr:write(_indent .. text .. "\n") end
 end)
 
 -- conditions: if() expression evaluator over expanded args
@@ -1020,6 +1053,14 @@ local function eval_condition(args, qflags)
   local function peek() return args[pos] end
   local function nextarg() local a = args[pos]; pos = pos + 1; return a end
   local parse_expr
+  local function _gx(s)
+    if type(s) ~= "string" then return s end
+    return expand_genex_in_string(s, nil)
+  end
+  local function _deref(x)
+    local v = get_var(tostring(x))
+    return _gx(tostring(v ~= nil and v or x))
+  end
   local function parse_primary()
     local tok = nextarg()
     local tok_idx = pos - 1
@@ -1060,7 +1101,9 @@ local function eval_condition(args, qflags)
     elseif up == "IS_EXECUTABLE" then local p = tostring(nextarg()); local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "POLICY" then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
     elseif up == "BOOL" then local v = nextarg(); return truthy(v)
-    elseif up == "TEST" then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
+    elseif up == "TEST" and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
+      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
+    })[tostring(peek()):upper()]) then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
     end
     -- binary ops handled by caller; here tok is a value: peek for binop
     local op = peek()
@@ -1078,22 +1121,21 @@ local function eval_condition(args, qflags)
           local _cmd2 = _cn2 and tostring(_cn2.orig or "if"):lower() or "if"
           error("CMake Error at " .. _loc2 .. " (" .. _cmd2 .. "):\n  " .. (_cmd2 == "elseif" and "" or (_cmd2 .. " ")) .. "given arguments:\n\n    " .. table.concat(_qa, " ") .. "\n\n  Unknown arguments specified", 0)
         end
-        local _ltok = tostring(get_var(tostring(tok)) or tok)
-        local _rtok = tostring(get_var(tostring(rhs)) or rhs)
+        local _ltok = _deref(tok)
+        local _rtok = _deref(rhs)
         if uop == "EQUAL" then return tonumber(_ltok) == tonumber(_rtok)
         elseif uop == "LESS" then return (tonumber(_ltok) or 0) < (tonumber(_rtok) or 0)
         elseif uop == "GREATER" then return (tonumber(_ltok) or 0) > (tonumber(_rtok) or 0)
-        elseif uop == "STREQUAL" then return tostring(get_var(tostring(tok)) or tok) == tostring(get_var(tostring(rhs)) or rhs)
+        elseif uop == "STREQUAL" then return _ltok == _rtok
         elseif uop == "MATCHES" then
-          local _lhs = tostring(get_var(tostring(tok)) or tok)
-          return ere_find(_lhs, tostring(rhs))
+          return ere_find(_ltok, tostring(rhs))
         elseif uop == "IN" then -- tok IN list : args are list elements after? cmake: <value> IN <list> ; list is single var-expanded string
           return false
-        elseif uop == "VERSION_LESS" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) < 0
-        elseif uop == "VERSION_GREATER" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) > 0
-        elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) >= 0
-        elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) <= 0
-        elseif uop == "VERSION_EQUAL" then return version_cmp(tostring(get_var(tostring(tok)) or tok), tostring(get_var(tostring(rhs)) or rhs)) == 0
+        elseif uop == "VERSION_LESS" then return version_cmp(_ltok, _rtok) < 0
+        elseif uop == "VERSION_GREATER" then return version_cmp(_ltok, _rtok) > 0
+        elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(_ltok, _rtok) >= 0
+        elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(_ltok, _rtok) <= 0
+        elseif uop == "VERSION_EQUAL" then return version_cmp(_ltok, _rtok) == 0
         elseif uop == "LESS_EQUAL" then return (tonumber(_ltok) or 0) <= (tonumber(_rtok) or 0)
         elseif uop == "GREATER_EQUAL" then return (tonumber(_ltok) or 0) >= (tonumber(_rtok) or 0)
         elseif uop == "IS_NEWER_THAN" then return false
@@ -1101,7 +1143,7 @@ local function eval_condition(args, qflags)
       end
       if uop == "IN_LIST" then
         nextarg(); local lst = nextarg()
-        for _, x in ipairs(list_of(lst)) do if x == tostring(get_var(tostring(tok)) or tok) then return true end end
+        for _, x in ipairs(list_of(lst)) do if x == _ltok then return true end end
         return false
       end
     end
@@ -1109,7 +1151,7 @@ local function eval_condition(args, qflags)
     -- cmake: if(FOO) dereferences FOO. Our args were already ${}-expanded at command level,
     -- but bare names remain. Dereference one level if get_var(tok) exists and tok is not a constant.
     local v = get_var(tostring(tok))
-    if v ~= nil then
+    if v ~= nil then v = _gx(tostring(v))
       -- if tok itself is a true/false constant word, prefer literal
       local u = tostring(tok):upper()
       if u == "TRUE" or u == "ON" or u == "YES" or u == "1" or u == "FALSE" or u == "OFF" or u == "0" then return truthy(tok) end
@@ -1119,7 +1161,7 @@ local function eval_condition(args, qflags)
     -- any bare word, including hyphenated names such as RunCMake-prep-file).
     -- Quoted tokens and recognised constants evaluate as literals.
     local _u0 = tostring(tok):upper()
-    if tok_quoted then return truthy(tok) end
+    if tok_quoted then return truthy(_gx(tostring(tok))) end
     if _u0 == "TRUE" or _u0 == "ON" or _u0 == "YES" or _u0 == "1" or tonumber(tok) ~= nil then return truthy(tok) end
     if _u0 == "FALSE" or _u0 == "OFF" or _u0 == "NO" or _u0 == "0" or _u0 == "N" or _u0 == "IGNORE" or _u0 == "NOTFOUND" then return false end
     return false
@@ -1195,32 +1237,179 @@ reg("list", function(args)
     for i = 4, #args do table.insert(lst, idx + 1, tostring(args[i])); idx = idx + 1 end
     set_var(var, join_list(lst))
   elseif sub == "SORT" then
-    local lst = list_of(get_var(var)); table.sort(lst); set_var(var, join_list(lst))
+    local lst = list_of(get_var(var))
+    local insensitive = false; local descending = false; local natural = false
+    local i = 3
+    while i <= #args do
+      if args[i] == "CASE" then
+        if tostring(args[i+1] or "") == "INSENSITIVE" then insensitive = true end; i = i + 2
+      elseif args[i] == "ORDER" then
+        if tostring(args[i+1] or "") == "DESCENDING" then descending = true end; i = i + 2
+      elseif args[i] == "COMPARE" then
+        if tostring(args[i+1] or "") == "NATURAL" then natural = "natural" end
+        if tostring(args[i+1] or "") == "FILE_BASENAME" then natural = "basename" end; i = i + 2
+      else i = i + 1 end
+    end
+    local function _natcmp(a, b)
+      local ia, ib = 1, 1
+      while ia <= #a and ib <= #b do
+        local ca, cb = a:sub(ia, ia), b:sub(ib, ib)
+        if ca:match("%d") and cb:match("%d") then
+          local na = a:match("^%d+", ia); local nb = b:match("^%d+", ib)
+          local va, vb = tonumber(na) or 0, tonumber(nb) or 0
+          if va ~= vb then return va < vb end
+          if #na ~= #nb then return #na < #nb end
+          ia = ia + #na; ib = ib + #nb
+        else
+          local xa = insensitive and ca:lower() or ca
+          local xb = insensitive and cb:lower() or cb
+          if xa ~= xb then return xa < xb end
+          ia = ia + 1; ib = ib + 1
+        end
+      end
+      return #a < #b
+    end
+    table.sort(lst, function(a, b)
+      local sa, sb = tostring(a), tostring(b)
+      if natural == "basename" then sa = basename(sa); sb = basename(sb) end
+      local cmp
+      if natural == "natural" or natural == true then
+        local ka, kb = sa, sb
+        if insensitive then ka, kb = ka:lower(), kb:lower() end
+        if _natcmp(ka, kb) then cmp = -1 elseif _natcmp(kb, ka) then cmp = 1 else cmp = 0 end
+      else
+        local ka, kb = sa, sb
+        if insensitive then ka, kb = ka:lower(), kb:lower() end
+        if ka < kb then cmp = -1 elseif ka > kb then cmp = 1 else cmp = 0 end
+      end
+      if descending then cmp = -cmp end
+      return cmp < 0
+    end)
+    set_var(var, join_list(lst))
   elseif sub == "REVERSE" then
     local lst = list_of(get_var(var)); local out = {}
     for i = #lst, 1, -1 do out[#out+1] = lst[i] end; set_var(var, join_list(out))
   elseif sub == "SUBLIST" then
     local lst = list_of(get_var(var)); local start = tonumber(args[3]) or 0; local len = tonumber(args[4]) or 0
+    if len < 0 then len = #lst - start end
     local out = {}; for i = start + 1, math.min(#lst, start + len) do out[#out+1] = lst[i] end
     set_var(args[5], join_list(out))
   elseif sub == "TRANSFORM" then
-    -- minimal: PREPEND/APPEND/TOLOWER/TOUPPER/STRIP/REPLACE
-    local lst = list_of(get_var(var)); local op = tostring(args[3] or ""):upper(); local out = {}
+    local lst = list_of(get_var(var)); local op = tostring(args[3] or ""):upper()
+    local outvar = nil; local selector = nil; local selargs = {}
+    local op_args = {}; local i = 4
+    while i <= #args do
+      local a = args[i]
+      if a == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 2
+      elseif a == "AT" or a == "FOR" or a == "REGEX" then
+        selector = a
+        i = i + 1
+        while i <= #args and args[i] ~= "OUTPUT_VARIABLE" and args[i] ~= "AT" and args[i] ~= "FOR" and args[i] ~= "REGEX" do
+          selargs[#selargs+1] = args[i]; i = i + 1
+        end
+      elseif a == "STRIP" then
+        -- GENEX_STRIP action handled below as op
+        op_args[#op_args+1] = a; i = i + 1
+      else op_args[#op_args+1] = a; i = i + 1 end
+    end
+    local function _selected(idx)
+      if selector == nil then return true end
+      if selector == "AT" then
+        for _, sa in ipairs(selargs) do
+          local n = tonumber(sa)
+          if n then
+            local ii = n
+            if ii < 0 then ii = #lst + ii end
+            if idx == ii then return true end
+          end
+        end
+        return false
+      elseif selector == "FOR" then
+        local start = tonumber(selargs[1]) or 0
+        local stop = tonumber(selargs[2]) or 0
+        local step = tonumber(selargs[3]) or 1
+        if stop < 0 then stop = #lst + stop end
+        if start < 0 then start = #lst + start end
+        local ix = start
+        local guard = 0
+        while guard < 10000 do
+          guard = guard + 1
+          if step > 0 and ix > stop then break end
+          if step < 0 and ix < stop then break end
+          if ix == idx then return true end
+          ix = ix + step
+          if step == 0 then break end
+        end
+        return false
+      elseif selector == "REGEX" then
+        return ere_find(tostring(lst[idx+1] or ""), tostring(selargs[1] or ""))
+      end
+      return true
+    end
+    local out = {}
+    for idx, x in ipairs(lst) do
+      local v = tostring(x)
+      if _selected(idx - 1) then
+        if op == "PREPEND" then v = tostring(op_args[1] or "") .. v
+        elseif op == "APPEND" then v = v .. tostring(op_args[1] or "")
+        elseif op == "TOLOWER" then v = v:lower()
+        elseif op == "TOUPPER" then v = v:upper()
+        elseif op == "STRIP" then v = v:gsub("^%s+", ""):gsub("%s+$", "")
+        elseif op == "REPLACE" then v = ere_replace_all(v, tostring(op_args[1] or ""), tostring(op_args[2] or ""))
+        elseif op == "GENEX_STRIP" then
+          local _known_nocolon = {CONFIG=true, PLATFORM_ID=true, COMPILE_LANGUAGE=true, HOST_SYSTEM_NAME=true, HOST_SYSTEM_PROCESSOR=true, SYSTEM_NAME=true}
+          local _out3 = {}; local _i3 = 1
+          while _i3 <= #v do
+            if v:sub(_i3, _i3 + 1) == "$<" then
+              local _d = 1; local _start3 = _i3; _i3 = _i3 + 2
+              local _inner3 = {}
+              while _i3 <= #v and _d > 0 do
+                if v:sub(_i3, _i3 + 1) == "$<" then _d = _d + 1; _inner3[#_inner3+1] = "$<"; _i3 = _i3 + 2
+                elseif v:sub(_i3, _i3) == ">" then _d = _d - 1; if _d > 0 then _inner3[#_inner3+1] = ">" end; _i3 = _i3 + 1
+                else _inner3[#_inner3+1] = v:sub(_i3, _i3); _i3 = _i3 + 1 end
+              end
+              -- strip every balanced $<...> (GENEX_STRIP semantics)
+              local _inn3 = table.concat(_inner3)
+            else _out3[#_out3+1] = v:sub(_i3, _i3); _i3 = _i3 + 1 end
+          end
+          v = table.concat(_out3)
+        end
+      end
+      out[#out+1] = v
+    end
+    if outvar then set_var(outvar, join_list(out)) else set_var(var, join_list(out)) end
+  elseif sub == "REMOVE_DUPLICATES" then
+    local lst = list_of(get_var(var))
+    local seen = {}; local out = {}
+    for _, x in ipairs(lst) do if not seen[tostring(x)] then seen[tostring(x)] = true; out[#out+1] = x end end
+    set_var(var, join_list(out))
+  elseif sub == "FILTER" then
+    -- list(FILTER <list> <INCLUDE|EXCLUDE> REGEX <regex>)
+    local lst = list_of(get_var(var))
+    local include = tostring(args[3] or ""):upper() == "INCLUDE"
+    local pat = tostring(args[5] or "")
+    local out = {}
     for _, x in ipairs(lst) do
-      if op == "PREPEND" then out[#out+1] = tostring(args[4] or "") .. x
-      elseif op == "APPEND" then out[#out+1] = x .. tostring(args[4] or "")
-      elseif op == "TOLOWER" then out[#out+1] = x:lower()
-      elseif op == "TOUPPER" then out[#out+1] = x:upper()
-      elseif op == "STRIP" then out[#out+1] = x:gsub("^%s+", ""):gsub("%s+$", "")
-      elseif op == "REPLACE" then out[#out+1] = x:gsub(args[4] or "", args[5] or "")
-      else out[#out+1] = x end
+      local m = ere_find(tostring(x), pat)
+      if include == m then out[#out+1] = x end
     end
     set_var(var, join_list(out))
   elseif sub == "POP_FRONT" or sub == "POP_BACK" then
     local lst = list_of(get_var(var))
-    if sub == "POP_FRONT" then if args[3] then set_var(args[3], lst[1] or "") end; table.remove(lst, 1)
-    else if args[3] then set_var(args[3], lst[#lst] or "") end; lst[#lst] = nil end
-    set_var(var, join_list(lst))
+    local n_out = #args - 2
+    local npop = n_out > 0 and n_out or 1
+    local popped = {}
+    if sub == "POP_FRONT" then
+      for _i = 1, npop do popped[_i] = lst[1]; table.remove(lst, 1) end
+    else
+      for _i = 1, npop do popped[_i] = lst[#lst]; lst[#lst] = nil end
+    end
+    for _i = 3, #args do
+      if popped[_i - 2] ~= nil then set_var(args[_i], popped[_i - 2])
+      else cur_scope()[tostring(args[_i])] = nil end
+    end
+    if #lst == 0 then cur_scope()[tostring(var)] = nil
+    else set_var(var, join_list(lst)) end
   end
 end)
 
@@ -3380,7 +3569,7 @@ local function do_execute_nodes(nodes, lo, hi)
           local eargs = {}
           -- single expansion pass (vars + genex): expanding twice would
           -- rescan inserted values, mangling literal ${...} text
-          for _, a in ipairs(seg.cond) do eargs[#eargs+1] = restore_protected(expand_all(tostring(a), nil)) end
+          for _, a in ipairs(seg.cond) do eargs[#eargs+1] = restore_protected(expand_vars(tostring(a))) end
           S._cur_node = seg.node
           take = eval_condition(eargs, seg.qflags)
         end
@@ -3588,7 +3777,7 @@ local function do_execute_nodes(nodes, lo, hi)
       while true do
         guard = guard + 1; if guard > 100000 then error("while loop limit exceeded") end
         local eargs = {}
-        for _, a in ipairs(node.args) do eargs[#eargs+1] = expand_all(restore_protected(tostring(a)), nil) end
+        for _, a in ipairs(node.args) do eargs[#eargs+1] = expand_vars(restore_protected(tostring(a))) end
         if not eval_condition(eargs, node.qflags) then break end
         local ok, res = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
         if not ok then
