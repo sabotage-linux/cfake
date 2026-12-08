@@ -999,15 +999,14 @@ reg("string", function(args)
   elseif sub == "TOUPPER" then
     set_var(args[3], tostring(args[2] or ""):upper())
   elseif sub == "LENGTH" then
-    local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(args[2], tostring(#table.concat(parts, "")))
+    set_var(args[3], tostring(#tostring(args[2] or "")))
   elseif sub == "SUBSTRING" then
-    local outvar, inp, start, len = args[2], args[3], tonumber(args[4]) or 0, tonumber(args[5]) or 0
+    local outvar, inp, start, len = args[5], args[2], tonumber(args[3]) or 0, tonumber(args[4]) or 0
     local s = tostring(inp)
     if len < 0 then set_var(outvar, s:sub(start + 1))
     else set_var(outvar, s:sub(start + 1, start + len)) end
   elseif sub == "FIND" then
-    local outvar, inp, needle = args[2], args[3], args[4]
+    local outvar, inp, needle = args[4], args[2], args[3]
     local plain = tostring(inp):find(tostring(needle), 1, true)
     set_var(outvar, tostring(plain and plain - 1 or -1))
   elseif sub == "APPEND" then
@@ -1019,12 +1018,11 @@ reg("string", function(args)
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
     set_var(var, table.concat(parts, "") .. cur)
   elseif sub == "JOIN" then
-    local outvar, glue = args[2], args[3]
+    local glue, outvar = args[2], args[3]
     local parts = {}; for i = 4, #args do parts[#parts+1] = tostring(args[i]) end
     set_var(outvar, table.concat(parts, glue))
   elseif sub == "STRIP" then
-    local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(args[2], (table.concat(parts, ""):gsub("^%s+", ""):gsub("%s+$", "")))
+    set_var(args[3], (tostring(args[2] or ""):gsub("^%s+", ""):gsub("%s+$", "")))
   elseif sub == "SHA256" or sub == "MD5" then
     set_var(args[2], "")
   elseif sub == "COMPARE" then
@@ -1227,6 +1225,45 @@ reg("file", function(args)
     set_var(outvar, data)
   elseif sub == "MAKE_DIRECTORY" then
     for i = 2, #args do mkdir_p2(args[i]) end
+  elseif sub == "INSTALL" then
+    -- file(INSTALL files... DESTINATION <dir> [TYPE <type>] [FILES_MATCHING ...] [PATTERN ...])
+    -- Configure-time copy into the build tree (relative DESTINATION resolves in binary dir).
+    local dest = nil; local srcs = {}; local _ci = 2
+    while _ci <= #args do
+      local _ca = args[_ci]
+      if _ca == "DESTINATION" then dest = args[_ci+1]; _ci = _ci + 2
+      elseif _ca == "TYPE" then _ci = _ci + 2
+      elseif _ca == "FILES_MATCHING" or _ca == "USE_SOURCE_PERMISSIONS" then _ci = _ci + 1
+      elseif _ca == "PATTERN" then _ci = _ci + 2; if args[_ci] == "EXCLUDE" then _ci = _ci + 1 end
+      elseif _ca == "FILE_PERMISSIONS" or _ca == "DIRECTORY_PERMISSIONS" then
+        _ci = _ci + 1
+        while _ci <= #args and tostring(args[_ci]):match("^[A-Z_]+$") and args[_ci] ~= "DESTINATION" do _ci = _ci + 1 end
+      else
+        for _, _part in ipairs(list_of(tostring(_ca))) do srcs[#srcs+1] = _part end
+        _ci = _ci + 1
+      end
+    end
+    if dest then
+      local _dest = tostring(dest)
+      if _dest:sub(1,1) ~= "/" then _dest = REPL_BUILDDIR .. "/" .. _dest end
+      mkdir_p2(_dest)
+      for _, _src0 in ipairs(srcs) do
+        local _src = tostring(_src0)
+        local _resolved = _src
+        if _src:sub(1,1) ~= "/" then
+          local _cand1 = (cur_dir().src or "") .. "/" .. _src
+          local _cand2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _src
+          if file_exists(_cand1) then _resolved = _cand1 elseif file_exists(_cand2) then _resolved = _cand2 end
+        end
+        if is_dir(_resolved) then
+          local _tgt = _dest .. "/" .. basename(_resolved)
+          mkdir_p2(_tgt)
+          local _h = io.popen("cp -a -- '" .. _resolved:gsub("'", "'\\''") .. "/.' '" .. _tgt:gsub("'", "'\\''") .. "/' 2>/dev/null"); if _h then _h:close() end
+        else
+          copy_file(_resolved, _dest .. "/" .. basename(_resolved))
+        end
+      end
+    end
   elseif sub == "COPY" then
     -- file(COPY src... DESTINATION dir [FILES_MATCHING ...] [PATTERN ...]
     --      [FILE_PERMISSIONS perm...] [DIRECTORY_PERMISSIONS perm...])
@@ -3215,8 +3252,11 @@ reg("find_package", function(args)
     local fv = get_var(fvar) or get_var(pkg .. "_FOUND")
     if fv ~= nil and not truthy(fv) and get_var(pkg .. "_FOUND") ~= nil then fv = get_var(pkg .. "_FOUND") end
     if not truthy(fv) then
-      -- module ran but found nothing: blog5 fallback still applies
-      if repl_find_fallback(pkg, up, version) then fv = get_var(fvar) end
+      -- module ran but found nothing: blog5 fallback still applies, unless the
+      -- module explicitly rejected (version too old etc.) via <PKG>_REPL_NO_FALLBACK.
+      if truthy(get_var(up .. "_REPL_NO_FALLBACK")) then
+        -- authoritative not-found: keep FALSE
+      elseif repl_find_fallback(pkg, up, version) then fv = get_var(fvar) end
     end
     if fv == nil then
       -- guess from <pkg>_INCLUDE_DIRS/<pkg>_LIBRARIES presence
@@ -4138,6 +4178,22 @@ local function script_mode_command(cmd)
   if not script or not file_exists(script) then return nil end
   local data = read_all(script)
   if not data then return nil end
+  -- ppsspp git-version.cmake shape: git describe + conditional file WRITE.
+  if data:find("PPSSPP_GIT_VERSION", 1, true) and defs.SOURCE_DIR and defs.OUTPUT_DIR then
+    local _srcdir = expand_all(tostring(defs.SOURCE_DIR), nil)
+    local _outdir = expand_all(tostring(defs.OUTPUT_DIR), nil)
+    local _defver = data:match('set%(GIT_VERSION%s+"([^"]+)"') or "unknown"
+    local function _dq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+    local _out = _outdir .. "/git-version.cpp"
+    local _sh = ""
+      .. "ver=" .. _dq(_defver) .. "; "
+      .. "if [ -d " .. _dq(_srcdir .. "/.git") .. " ] && command -v git >/dev/null 2>&1; then v=$(git -C " .. _dq(_srcdir) .. " describe --always 2>/dev/null) && [ -n \"$v\" ] && ver=$v; fi; "
+      .. "upd=1; "
+      .. "if [ -f " .. _dq(_out) .. " ]; then grep -q " .. _dq("PPSSPP_GIT_VERSION_NO_UPDATE 1") .. " " .. _dq(_out) .. " && upd=0; grep -q " .. _dq("PPSSPP_GIT_VERSION = \"$ver\";") .. " " .. _dq(_out) .. " && upd=0; fi; "
+      .. "if [ \"$upd\" = 1 ]; then printf " .. _dq("// This is a generated file." .. string.char(92) .. "n" .. string.char(92) .. "nconst char *PPSSPP_GIT_VERSION = \"%s\";" .. string.char(92) .. "n" .. string.char(92) .. "n// If you do not want this file to update/recompile, change to 1." .. string.char(92) .. "n#define PPSSPP_GIT_VERSION_NO_UPDATE 0" .. string.char(92) .. "n") .. " \"$ver\" > " .. _dq(_out .. ".repltmp") .. " && mv " .. _dq(_out .. ".repltmp") .. " " .. _dq(_out) .. "; fi; "
+      .. "touch " .. _dq(_outdir .. "/something_that_never_exists")
+    return (_sh:gsub("%$", "$$"))
+  end
   -- llama.cpp download-models.cmake shape: file(DOWNLOAD ...) with EXPECTED_HASH.
   -- cmake-repl never downloads during build: emit a clear failure shell command.
   if data:find("file%(DOWNLOAD", 1) and defs.DEST and defs.NAME then
