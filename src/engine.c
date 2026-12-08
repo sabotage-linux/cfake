@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <libgen.h>
 #include <sys/wait.h>
+#include <sys/select.h>
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -115,18 +116,42 @@ static int l_execute(lua_State *L) {
   }
   if (G_tc->verbose) fprintf(stderr, "[exec] %s\n", cmd);
   static char outbuf[131072]; outbuf[0] = 0;
-  int pipefd[2]; if (pipe(pipefd)) { lua_pushstring(L, ""); lua_pushinteger(L, -1); return 2; }
+  static char errbuf[131072]; errbuf[0] = 0;
+  int pipefd[2], epipefd[2];
+  if (pipe(pipefd)) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
+  if (pipe(epipefd)) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
   pid_t pid = fork();
-  if (pid == 0) { dup2(pipefd[1], 1); execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127); }
-  close(pipefd[1]);
-  size_t tot = 0; ssize_t r;
-  while ((r = read(pipefd[0], outbuf + tot, sizeof outbuf - 1 - tot)) > 0) tot += (size_t)r;
-  outbuf[tot] = 0; close(pipefd[0]);
+  if (pid == 0) { dup2(pipefd[1], 1); dup2(epipefd[1], 2); execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127); }
+  close(pipefd[1]); close(epipefd[1]);
+  {
+    size_t tot = 0, etot = 0;
+    int out_open = 1, err_open = 1;
+    char tmp[4096];
+    while (out_open || err_open) {
+      fd_set rf; FD_ZERO(&rf);
+      int maxfd = 0;
+      if (out_open) { FD_SET(pipefd[0], &rf); if (pipefd[0] > maxfd) maxfd = pipefd[0]; }
+      if (err_open) { FD_SET(epipefd[0], &rf); if (epipefd[0] > maxfd) maxfd = epipefd[0]; }
+      int sr = select(maxfd + 1, &rf, NULL, NULL, NULL);
+      if (sr < 0) break;
+      if (out_open && FD_ISSET(pipefd[0], &rf)) {
+        ssize_t nr = read(pipefd[0], tmp, sizeof tmp);
+        if (nr > 0) { size_t room = sizeof outbuf - 1 - tot; if (room) { size_t take = (size_t)nr < room ? (size_t)nr : room; memcpy(outbuf + tot, tmp, take); tot += take; } }
+        else { close(pipefd[0]); out_open = 0; }
+      }
+      if (err_open && FD_ISSET(epipefd[0], &rf)) {
+        ssize_t ne = read(epipefd[0], tmp, sizeof tmp);
+        if (ne > 0) { size_t room = sizeof errbuf - 1 - etot; if (room) { size_t take = (size_t)ne < room ? (size_t)ne : room; memcpy(errbuf + etot, tmp, take); etot += take; } }
+        else { close(epipefd[0]); err_open = 0; }
+      }
+    }
+    outbuf[tot] = 0; errbuf[etot] = 0;
+  }
   int st = 0; waitpid(pid, &st, 0);
-  lua_pushstring(L, outbuf); lua_pushinteger(L, WIFEXITED(st) ? WEXITSTATUS(st) : -1); return 2;
+  lua_pushstring(L, outbuf); lua_pushinteger(L, WIFEXITED(st) ? WEXITSTATUS(st) : -1); lua_pushstring(L, errbuf); return 3;
 }
 int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
-              char **defines, int ndefines, const char *prefix_override, const char *argv0, int list_mode) {
+              char **defines, int ndefines, const char *prefix_override, const char *argv0, int list_mode, const char *scriptfile) {
   G_tc = tc; G_srcdir = srcdir; G_builddir = builddir;
   lua_State *L = luaL_newstate();
   if (!L) { fprintf(stderr, "cmake-repl: error: cannot create Lua state\n"); return 1; }
@@ -144,6 +169,12 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_setglobal(L, "repl");
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
   lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");
+  if (scriptfile) { lua_pushstring(L, scriptfile); lua_setglobal(L, "REPL_SCRIPT"); }
+  { char exebuf[4096]; const char *exep = NULL;
+    ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
+    if (el > 0) { exebuf[el] = 0; exep = exebuf; }
+    else if (argv0) exep = argv0;
+    if (exep) { lua_pushstring(L, exep); lua_setglobal(L, "REPL_EXE_PATH"); } }
   { const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
     lua_pushstring(L, share); lua_setglobal(L, "REPL_SHARE");
     /* dev-tree convenience: <exe-dir>/modules when present */
@@ -205,7 +236,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     fprintf(stderr, "cmake-repl: error: eval.lua not found (looked in %s)\n", c1);
     lua_close(L); return 1;
   }
-  int rc = emit_all(L, tc, srcdir, builddir, list_mode);
+  int rc = emit_all(L, tc, srcdir, builddir, list_mode, scriptfile);
   lua_close(L);
   return rc;
 }

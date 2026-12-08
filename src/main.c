@@ -20,6 +20,7 @@ static int dir_exists(const char *p) { /* use access on dir */
 int main(int argc, char **argv) {
   char *defines[512]; int ndef = 0;
   const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
+  const char *script_arg = NULL;
   int list_mode = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
@@ -34,6 +35,10 @@ int main(int argc, char **argv) {
     else if (strcmp(a, "--list-vars") == 0 || strcmp(a, "--list-cache") == 0 || strcmp(a, "-L") == 0) {
       /* ccmake-like knob listing: evaluate, print NAME TYPE VALUE KIND DOC, write nothing */
       list_mode = 1;
+    } else if (strcmp(a, "-P") == 0 && i + 1 < argc) {
+      script_arg = argv[++i];
+    } else if (strncmp(a, "-P", 2) == 0 && a[2]) {
+      script_arg = a + 2;
     } else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
       /* accept silently: compat flag */
     } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
@@ -47,13 +52,15 @@ int main(int argc, char **argv) {
              "  --prefix=<dir>       alias for -DCMAKE_INSTALL_PREFIX (default /usr/local)\n"
              "  -Wno-dev             accepted, ignored\n"
              "  --list-vars, -L      list all config knobs (NAME TYPE VALUE KIND DOC), write no files\n"
+             "  -P <script>          run script file (cmake -P mode), no build files written\n"
              "env: CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS\n"
              "     CROSS_COMPILE AR RANLIB STRIP PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR\n"
              "writes: <build>/config.mak and <build>/Makefile (standalone, no cmake-repl callback)\n");
       return 0;
     } else if (a[0] == '-') {
       /* Unknown flag: accept for compat, warn once. Covers -G, --trace, etc. */
-      fprintf(stderr, "cmake-repl: warning: ignoring unknown option '%s'\n", a);
+      if (!((strcmp(a, "-G") == 0 || strcmp(a, "--generator") == 0) && i + 1 < argc))
+        fprintf(stderr, "cmake-repl: warning: ignoring unknown option '%s'\n", a);
       if ((strcmp(a, "-G") == 0 || strcmp(a, "--generator") == 0) && i + 1 < argc) i++;
     } else if (!srcdir_arg) {
       srcdir_arg = a;
@@ -67,14 +74,24 @@ int main(int argc, char **argv) {
   char bbuf[4096];
   const char *builddir = abspath(builddir_arg ? builddir_arg : ".", bbuf, sizeof bbuf);
   (void)dir_exists;
-  char check[4400]; snprintf(check, sizeof check, "%s/CMakeLists.txt", srcdir);
-  if (access(check, 0) != 0) {
-    fprintf(stderr, "cmake-repl: error: no CMakeLists.txt in source dir '%s'\n", srcdir);
-    return 1;
+  char sbuf[4096];
+  const char *scriptfile = NULL;
+  if (script_arg) {
+    scriptfile = abspath(script_arg, sbuf, sizeof sbuf);
+    if (access(scriptfile, 0) != 0) {
+      fprintf(stderr, "cmake-repl: error: script file not found '%s'\n", scriptfile);
+      return 1;
+    }
+  } else {
+    char check[4400]; snprintf(check, sizeof check, "%s/CMakeLists.txt", srcdir);
+    if (access(check, 0) != 0) {
+      fprintf(stderr, "cmake-repl: error: no CMakeLists.txt in source dir '%s'\n", srcdir);
+      return 1;
+    }
   }
   /* prefix from --prefix beats -D default; pass as override define */
   Toolchain *tc = toolchain_from_env(builddir);
-  int rc = run_cmake(tc, srcdir, builddir, defines, ndef, prefix_arg, argv[0], list_mode);
+  int rc = run_cmake(tc, srcdir, builddir, defines, ndef, prefix_arg, argv[0], list_mode, scriptfile);
   toolchain_free(tc);
   return rc;
 }
