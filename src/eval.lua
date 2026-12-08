@@ -792,8 +792,12 @@ reg("cmake_policy", function(args)
       end
     end
   elseif sub == "GET" then
-    local var = args[2]
-    if var then cur_scope()[var] = policy_states[args[3]] or "" end
+    local outvar = args[3]
+    if outvar then
+      local v = policy_states[args[2]]
+      if v == nil then v = policy_old(args[2]) and "OLD" or "NEW" end
+      cur_scope()[outvar] = v
+    end
   elseif sub == "PUSH" then
     local snap = {}
     for k, v in pairs(policy_states) do snap[k] = v end
@@ -818,8 +822,6 @@ reg("include_guard", function(args)
   if S._include_guard_seen[key] then error("__RETURN__") end
   S._include_guard_seen[key] = true
 end)
-reg("block", function(args) scopes[#scopes+1] = deepcopy(cur_scope()) end)
-reg("endblock", function(args) if #scopes > 1 then table.remove(scopes) end end)
 
 reg("message", function(args)
   local mode = args[1] or ""
@@ -1514,7 +1516,7 @@ reg("string", function(args)
   elseif sub == "APPEND" then
     local var = args[2]; local cur = get_var(var) or ""
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    set_var(var, cur .. table.concat(parts, ""))
+    if #parts > 0 then set_var(var, cur .. table.concat(parts, "")) end
   elseif sub == "PREPEND" then
     local var = args[2]; local cur = get_var(var) or ""
     local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
@@ -3666,6 +3668,9 @@ local function restore_protected(s)
   if type(s) == "string" then return s:gsub("\001", ";") end
   return s
 end
+local function nesting_error(nd)
+  error("CMake Error at " .. basename(tostring(nd.file)) .. ":" .. tostring(nd.line) .. " (" .. tostring(nd.orig) .. "):\n  Flow control statements are not properly nested.", 0)
+end
 local function do_execute_nodes(nodes, lo, hi)
   local i = lo
   while i <= hi do
@@ -3682,9 +3687,14 @@ local function do_execute_nodes(nodes, lo, hi)
       local depth = 0; local j = i + 1
       local endif_idx = nil
       local segs = {}
+      local bdepth = 0
       while j <= hi do
         local c = nodes[j].cmd
-        if c == "if" then depth = depth + 1
+        if c == "block" then bdepth = bdepth + 1
+        elseif c == "endblock" and bdepth > 0 then bdepth = bdepth - 1
+        elseif depth == 0 and bdepth > 0 and (c == "elseif" or c == "else" or c == "endif") then
+          nesting_error(nodes[j])
+        elseif c == "if" then depth = depth + 1
         elseif c == "endif" then
           if depth == 0 then endif_idx = j; segs[#segs+1] = {cond = cur_cond, qflags = cur_qflags, node = cur_node, lo = cur_start, hi = j - 1}; break
           else depth = depth - 1 end
@@ -3723,9 +3733,14 @@ local function do_execute_nodes(nodes, lo, hi)
       local var = expand_vars(tostring(node.args[1] or ""))
       -- find endforeach
       local depth = 0; local j = i + 1; local end_idx = nil
+      local _fbdepth = 0
       while j <= hi do
-        if nodes[j].cmd == "foreach" then depth = depth + 1
-        elseif nodes[j].cmd == "endforeach" then if depth == 0 then end_idx = j; break else depth = depth - 1 end end
+        if nodes[j].cmd == "block" then _fbdepth = _fbdepth + 1
+        elseif nodes[j].cmd == "endblock" and _fbdepth > 0 then _fbdepth = _fbdepth - 1
+        elseif nodes[j].cmd == "foreach" then depth = depth + 1
+        elseif nodes[j].cmd == "endforeach" then
+          if depth == 0 and _fbdepth > 0 then nesting_error(nodes[j]) end
+          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
         j = j + 1
       end
       if not end_idx then error("foreach without endforeach at " .. node.file .. ":" .. node.line) end
@@ -3908,11 +3923,113 @@ local function do_execute_nodes(nodes, lo, hi)
       _loop_restore(var, _leg_snap)
       i = end_idx + 1
       ::continue_foreach::
+    elseif cmd == "block" then
+      local function block_error(msg)
+        error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (block):\n  " .. msg, 0)
+      end
+      -- expand args (vars only, once)
+      local bargs = {}
+      for _, a in ipairs(node.args) do bargs[#bargs+1] = expand_vars(tostring(a)) end
+      local scope_for = nil; local propagate = {}
+      local bi = 1
+      while bi <= #bargs do
+        local a = bargs[bi]
+        if a == "SCOPE_FOR" then
+          if bargs[bi+1] == nil then
+            error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (block):\n  Error after keyword \"SCOPE_FOR\":\n\n    missing required value\n", 0)
+          end
+          scope_for = tostring(bargs[bi+1]):upper()
+          if scope_for ~= "VARIABLES" and scope_for ~= "POLICIES" and scope_for ~= "FUNCTIONS" then
+            block_error("block SCOPE_FOR unsupported scope \"" .. tostring(bargs[bi+1]) .. "\"")
+          end
+          bi = bi + 2
+        elseif a == "PROPAGATE" then
+          bi = bi + 1
+          while bi <= #bargs and bargs[bi] ~= "SCOPE_FOR" and bargs[bi] ~= "PROPAGATE" do
+            propagate[#propagate+1] = bargs[bi]; bi = bi + 1
+          end
+        else
+          block_error("block called with unsupported argument \"" .. tostring(a) .. "\"")
+        end
+      end
+      local vars_scope = (scope_for == nil or scope_for == "VARIABLES")
+      if #propagate > 0 and not vars_scope then
+        block_error("block PROPAGATE cannot be specified without a new scope for VARIABLES")
+      end
+      -- find matching endblock
+      local depth = 0; local j = i + 1; local end_idx = nil
+      local _odepth = 0
+      local _openers = {if_=true, foreach_=true, while_=true, function_=true, macro_=true}
+      local _closers = {endif_=true, endforeach_=true, endwhile_=true, endfunction_=true, endmacro_=true}
+      while j <= hi do
+        local _cc = nodes[j].cmd
+        if _cc == "block" then depth = depth + 1
+        elseif _cc == "endblock" then
+          if depth == 0 then
+            if _odepth > 0 then nesting_error(nodes[j]) end
+            end_idx = j; break
+          else depth = depth - 1 end
+        elseif _openers[_cc .. "_"] then _odepth = _odepth + 1
+        elseif _closers[_cc .. "_"] then
+          if _odepth == 0 then nesting_error(nodes[j]) end
+          _odepth = _odepth - 1
+        end
+        j = j + 1
+      end
+      if not end_idx then
+        error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (block):\n  Flow control statements are not properly nested.", 0)
+      end
+      if nodes[end_idx].args and #nodes[end_idx].args > 0 then
+        local _en = nodes[end_idx]
+        local _txt = "CMake Warning (dev) in " .. basename(tostring(_en.file)) .. ":\n  A logical block closing on the line\n\n  " .. tostring(_en.file) .. ":" .. tostring(_en.line) .. " (endblock)\n\n  has unexpected arguments."
+        local _inc = S._include_stack and S._include_stack[#S._include_stack]
+        if _inc then _txt = _txt .. "\nCall Stack (most recent call first):\n  " .. basename(tostring(_inc.file)) .. ":" .. tostring(_inc.line) .. " (include)" end
+        _txt = _txt .. "\nThis warning is for project developers.  Use -Wno-dev to suppress it."
+        io.stderr:write(_txt .. "\n")
+      end
+      local policies_scope = (scope_for == nil or scope_for == "POLICIES")
+      local functions_scope = (scope_for == nil or scope_for == "FUNCTIONS")
+      local saved_policies = nil
+      if policies_scope then
+        saved_policies = {}
+        for _k, _v in pairs(policy_states) do saved_policies[_k] = _v end
+      end
+      local saved_functions = nil
+      if functions_scope then
+        saved_functions = {}
+        for _k, _v in pairs(functions) do saved_functions[_k] = _v end
+      end
+      if vars_scope then scopes[#scopes+1] = deepcopy(cur_scope()) end
+      local okb, resb = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
+      if vars_scope then
+        if okb or tostring(resb):find("__BREAK__", 1, true) or tostring(resb):find("__CONTINUE__", 1, true) then
+          local blk = cur_scope()
+          local par = scopes[#scopes - 1]
+          if par then
+            for _, _vn in ipairs(propagate) do
+              if blk[_vn] ~= nil then par[_vn] = blk[_vn] else par[_vn] = nil end
+            end
+          end
+        end
+        table.remove(scopes)
+      end
+      if policies_scope then policy_states = saved_policies end
+      if functions_scope then
+        for _k in pairs(functions) do if saved_functions[_k] == nil then functions[_k] = nil end end
+        for _k, _v in pairs(saved_functions) do functions[_k] = _v end
+      end
+      if not okb then error(resb) end
+      i = end_idx + 1
     elseif cmd == "while" then
       local depth = 0; local j = i + 1; local end_idx = nil
+      local _wbdepth = 0
       while j <= hi do
-        if nodes[j].cmd == "while" then depth = depth + 1
-        elseif nodes[j].cmd == "endwhile" then if depth == 0 then end_idx = j; break else depth = depth - 1 end end
+        if nodes[j].cmd == "block" then _wbdepth = _wbdepth + 1
+        elseif nodes[j].cmd == "endblock" and _wbdepth > 0 then _wbdepth = _wbdepth - 1
+        elseif nodes[j].cmd == "while" then depth = depth + 1
+        elseif nodes[j].cmd == "endwhile" then
+          if depth == 0 and _wbdepth > 0 then nesting_error(nodes[j]) end
+          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
         j = j + 1
       end
       if not end_idx then error("while without endwhile") end
@@ -3937,9 +4054,14 @@ local function do_execute_nodes(nodes, lo, hi)
       for k = 2, #node.args do params[#params+1] = node.args[k] end
       local endcmd = cmd == "function" and "endfunction" or "endmacro"
       local depth = 0; local j = i + 1; local end_idx = nil
+      local _gbdepth = 0
       while j <= hi do
-        if nodes[j].cmd == cmd then depth = depth + 1
-        elseif nodes[j].cmd == endcmd then if depth == 0 then end_idx = j; break else depth = depth - 1 end end
+        if nodes[j].cmd == "block" then _gbdepth = _gbdepth + 1
+        elseif nodes[j].cmd == "endblock" and _gbdepth > 0 then _gbdepth = _gbdepth - 1
+        elseif nodes[j].cmd == cmd then depth = depth + 1
+        elseif nodes[j].cmd == endcmd then
+          if depth == 0 and _gbdepth > 0 then nesting_error(nodes[j]) end
+          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
         j = j + 1
       end
       if not end_idx then error(cmd .. " without " .. endcmd) end
@@ -3947,7 +4069,7 @@ local function do_execute_nodes(nodes, lo, hi)
       if functions[_fname_l] then functions["_" .. _fname_l] = functions[_fname_l] end
       functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname, defnode = node}
       i = end_idx + 1
-    elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" then
+    elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" or cmd == "endblock" then
       error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (" .. tostring(node.orig) .. "):\n  Flow control statements are not properly nested.", 0)
     elseif cmd == "return" then
       error("__RETURN__")
