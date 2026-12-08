@@ -2703,12 +2703,13 @@ local function parse_file(path)
               else parts[#parts+1] = e end
               p2 = p2 + 1
             elseif cc == '"' then
+              parts[#parts+1] = '"'
               p2 = p2 + 1
               while p2 <= n2 and pk() ~= '"' do
                 if pk() == "\\" then p2 = p2 + 1; parts[#parts+1] = pk(); p2 = p2 + 1
                 else parts[#parts+1] = pk(); p2 = p2 + 1 end
               end
-              p2 = p2 + 1
+              if p2 <= n2 then parts[#parts+1] = '"'; p2 = p2 + 1 end
             else parts[#parts+1] = cc; p2 = p2 + 1 end
           end
           local a = table.concat(parts, "")
@@ -3074,6 +3075,8 @@ local function enter_subdir(src_sub, bin_rel)
   -- set per-dir vars
   cur_scope()["CMAKE_CURRENT_SOURCE_DIR"] = src_dir
   cur_scope()["CMAKE_CURRENT_BINARY_DIR"] = bin_dir
+  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = src_dir
+  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = listfile
   cur_scope()["CMAKE_SOURCE_DIR"] = REPL_SRCDIR
   cur_scope()["CMAKE_BINARY_DIR"] = REPL_BUILDDIR
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
@@ -3183,6 +3186,8 @@ reg("find_package", function(args)
     -- set standard vars before include so module can use version/components
     cur_scope()[up .. "_FIND_VERSION"] = version or ""
     cur_scope()[up .. "_FIND_COMPONENTS"] = join_list(components)
+    cur_scope()[pkg .. "_FIND_VERSION"] = version or ""
+    cur_scope()[pkg .. "_FIND_COMPONENTS"] = join_list(components)
     local ok, res = pcall(do_include_file, found_mod)
     if not ok then
       if tostring(res):find("__RETURN__", 1, true) then ok = true else error(res) end
@@ -3412,7 +3417,7 @@ reg("find_package_handle_standard_args", function(args)
   local pkg = args[1]
   local up = tostring(pkg):upper()
   -- args: REQUIRED_VARS v1 v2... [VERSION_VAR x] [REASON_FAILURE_MESSAGE m] [HANDLE_COMPONENTS]
-  local reqvars = {}; local version_var = nil; local handle_comps = false
+  local reqvars = {}; local version_var = nil; local handle_comps = false; local _found_var = nil
   local mode = nil
   local _saw_reqvars = false
   for i = 2, #args do if args[i] == "REQUIRED_VARS" then _saw_reqvars = true end end
@@ -3424,11 +3429,13 @@ reg("find_package_handle_standard_args", function(args)
     elseif a == "HANDLE_COMPONENTS" then handle_comps = true; mode = nil
     elseif a == "REASON_FAILURE_MESSAGE" then mode = "msg"
     elseif a == "DEFAULT_MSG" then if not _saw_reqvars then mode = "req" end
+    elseif a == "FOUND_VAR" then _found_var = args[i+1]; mode = "skip"
     elseif a == "CONFIG_MODE" then mode = nil
     else
       if mode == "req" then reqvars[#reqvars+1] = a
       elseif mode == "ver" then version_var = a; mode = nil
-      elseif mode == "msg" then mode = nil end
+      elseif mode == "msg" then mode = nil
+      elseif mode == "skip" then mode = "req" end
     end
   end
   local allfound = true
@@ -3440,7 +3447,7 @@ reg("find_package_handle_standard_args", function(args)
   cur_scope()[up .. "_FOUND"] = allfound and "TRUE" or "FALSE"
   set_var(pkg .. "_FOUND", allfound and "TRUE" or "FALSE")
   if handle_comps then
-    local comps = list_of(get_var(up .. "_FIND_COMPONENTS"))
+    local comps = list_of(get_var(up .. "_FIND_COMPONENTS") or get_var(pkg .. "_FIND_COMPONENTS"))
     local allc = true
     for _, c in ipairs(comps) do
       local cv = get_var(up .. "_" .. c:upper() .. "_FOUND")
@@ -3452,6 +3459,12 @@ reg("find_package_handle_standard_args", function(args)
       end
     end
     if not allc then set_var(up .. "_FOUND", "FALSE"); cur_scope()[up .. "_FOUND"] = "FALSE" end
+  end
+  if _found_var then
+    local _fv = get_var(up .. "_FOUND")
+    if handle_comps then _fv = get_var(up .. "_FOUND") end
+    set_var(_found_var, _fv or "FALSE")
+    cur_scope()[_found_var] = _fv or "FALSE"
   end
   if args[2] == "REQUIRED" then end
   if not allfound then
@@ -3618,6 +3631,8 @@ local function init_state(tc, defines)
   root["CMAKE_BINARY_DIR"] = REPL_BUILDDIR
   root["CMAKE_CURRENT_SOURCE_DIR"] = REPL_SRCDIR
   root["CMAKE_CURRENT_BINARY_DIR"] = REPL_BUILDDIR
+  root["CMAKE_CURRENT_LIST_DIR"] = REPL_SRCDIR
+  root["CMAKE_CURRENT_LIST_FILE"] = REPL_SRCDIR .. "/CMakeLists.txt"
   root["CMAKE_PROJECT_NAME"] = ""
   root["CMAKE_VERSION"] = "3.31.8"
   root["CMAKE_MAJOR_VERSION"] = "3"
