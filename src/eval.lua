@@ -2651,6 +2651,7 @@ local function parse_file(path)
     end
     -- tokenise raw invocation text into args (paren tokens preserved for conditions)
     local raw = table.concat(raw_parts, "")
+    local qflags = {}
     do
       local p2, n2 = 1, #raw
       local function pk(k) return raw:sub(p2 + (k or 0), p2 + (k or 0)) end
@@ -2676,7 +2677,7 @@ local function parse_file(path)
               p2 = p2 + 1
             else parts[#parts+1] = qc; p2 = p2 + 1 end
           end
-          args[#args+1] = table.concat(parts, "")
+          args[#args+1] = table.concat(parts, ""); qflags[#args] = true
         elseif c == "[" and raw:match("^%[(=*)%[", p2) then
           local eq = raw:match("^%[(=*)%[", p2)
           local close = "]" .. eq .. "]"
@@ -2684,7 +2685,7 @@ local function parse_file(path)
           if not j then fatal("unterminated bracket argument") end
           local _bracket = raw:sub(p2 + 1 + #eq + 1, j - 1)
           _bracket = _bracket:gsub("\\;", "\001")
-          args[#args+1] = _bracket
+          args[#args+1] = _bracket; qflags[#args] = true
           p2 = j + #close
         else
           local parts = {}
@@ -2717,7 +2718,7 @@ local function parse_file(path)
         end
       end
     end
-    nodes[#nodes+1] = {cmd = cmd:lower(), orig = cmd, args = args, line = start_line, file = path}
+    nodes[#nodes+1] = {cmd = cmd:lower(), orig = cmd, args = args, qflags = qflags, line = start_line, file = path}
     if os.getenv("CMAKE_REPL_DEBUG_PARSE") then local _s=""; for _k,_v in ipairs(args) do _s=_s.." <"..tostring(_v)..">" end; io.stderr:write("NODE " .. cmd .. " @" .. start_line .. " nargs=" .. #args .. _s .. "\n") end
   end
   return nodes
@@ -2868,13 +2869,30 @@ local function do_execute_nodes(nodes, lo, hi)
       error("__CONTINUE__")
     else
       -- regular command: expand ${} (not genex, except genex kept for target contexts)
-      local raw_args = {}
-      for _, a in ipairs(node.args) do raw_args[#raw_args+1] = restore_protected(tostring(a)) end
-      -- for if-like commands args are NOT expanded here; handled above. For others:
+      -- Unquoted list expansions split into multiple arguments (CMake semantics),
+      -- except inside $<...> genex nesting and for protected \001 semicolons (quoted).
       local eargs = {}
-      for _, a in ipairs(raw_args) do
+      for _ai, a in ipairs(node.args) do
         if a ~= "(" and a ~= ")" then
-          eargs[#eargs+1] = expand_vars(a)
+          if node.qflags and node.qflags[_ai] then
+            eargs[#eargs+1] = expand_vars(tostring(a))
+          else
+          local expanded = expand_vars(tostring(a))
+          local depth, cur = 0, ""
+          local function flush_piece()
+            if cur ~= "" then eargs[#eargs+1] = cur end
+            cur = ""
+          end
+          local i2 = 1
+          while i2 <= #expanded do
+            local ch = expanded:sub(i2, i2)
+            if ch == "$" and expanded:sub(i2 + 1, i2 + 1) == "<" then depth = depth + 1; cur = cur .. "$<"; i2 = i2 + 2
+            elseif ch == ">" and depth > 0 then depth = depth - 1; cur = cur .. ch; i2 = i2 + 1
+            elseif ch == ";" and depth == 0 then flush_piece(); i2 = i2 + 1
+            else cur = cur .. ch; i2 = i2 + 1 end
+          end
+          flush_piece()
+          end
         end
       end
       -- dispatch
