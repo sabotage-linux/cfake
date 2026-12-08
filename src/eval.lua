@@ -84,7 +84,8 @@ end
 local function cur_scope() return scopes[#scopes] end
 local function get_var(name)
   if name == nil or name == "" then return nil end
-  for i = #scopes, 1, -1 do if scopes[i][name] ~= nil then return scopes[i][name] end end
+  local cs = cur_scope()
+  if cs and cs[name] ~= nil then return cs[name] end
   return cache_vars[name]
 end
 local function set_var(name, value, parent)
@@ -445,14 +446,27 @@ reg("set", function(args, ctx)
   end
   local vals = {}
   for _, a in ipairs(rest) do vals[#vals+1] = tostring(a) end
+  if #vals == 0 then
+    if parent then
+      local idx = #scopes - 1
+      if idx < 1 then scopes[1][name] = nil else scopes[idx][name] = nil end
+    else
+      cur_scope()[name] = nil
+    end
+    return
+  end
   local joined = table.concat(vals, ";")
-  -- handle ${} inside values already expanded by caller? eval expands args before dispatch, except we keep genex.
   set_var(name, joined, parent)
 end)
 
 reg("unset", function(args)
   local name = args[1]
   if args[2] == "CACHE" then cache_vars[name] = nil; cache_meta[name] = nil; return end
+  if args[2] == "PARENT_SCOPE" then
+    local idx = #scopes - 1
+    if idx < 1 then scopes[1][name] = nil else scopes[idx][name] = nil end
+    return
+  end
   cur_scope()[name] = nil
 end)
 
@@ -804,7 +818,7 @@ reg("include_guard", function(args)
   if S._include_guard_seen[key] then error("__RETURN__") end
   S._include_guard_seen[key] = true
 end)
-reg("block", function(args) scopes[#scopes+1] = {} end)
+reg("block", function(args) scopes[#scopes+1] = deepcopy(cur_scope()) end)
 reg("endblock", function(args) if #scopes > 1 then table.remove(scopes) end end)
 
 reg("message", function(args)
@@ -3979,7 +3993,7 @@ local function do_execute_nodes(nodes, lo, hi)
         local f = fn
         local saved = {}
         local push_scope = not f.is_macro
-        if push_scope then scopes[#scopes+1] = {} end
+        if push_scope then scopes[#scopes+1] = deepcopy(cur_scope()) end
         local sc = cur_scope()
         if not f.is_macro then
           local _defnode = f.defnode or (f.nodes and f.nodes[f.lo - 1])
