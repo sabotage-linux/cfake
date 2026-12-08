@@ -639,14 +639,16 @@ local function ere_expand_alts(pat)
       end
       local inner = pat:sub(i + 1, j - 1)
       -- split inner on top-level |
-      local branches, cur, d2, esc = {}, "", 0, false
+      local branches, cur, d2, esc, incl = {}, "", 0, false, false
       for k = 1, #inner do
         local ck = inner:sub(k, k)
         if esc then cur = cur .. ck; esc = false
         elseif ck == "\\" then cur = cur .. ck; esc = true
-        elseif ck == "(" then d2 = d2 + 1; cur = cur .. ck
-        elseif ck == ")" then d2 = d2 - 1; cur = cur .. ck
-        elseif ck == "|" and d2 == 0 then branches[#branches+1] = cur; cur = ""
+        elseif ck == "[" then incl = true; cur = cur .. ck
+        elseif ck == "]" then incl = false; cur = cur .. ck
+        elseif ck == "(" and not incl then d2 = d2 + 1; cur = cur .. ck
+        elseif ck == ")" and not incl then d2 = d2 - 1; cur = cur .. ck
+        elseif ck == "|" and d2 == 0 and not incl then branches[#branches+1] = cur; cur = ""
         else cur = cur .. ck end
       end
       branches[#branches+1] = cur
@@ -681,14 +683,16 @@ local function ere_find(s, pat)
   -- ERE alternation "a|b|c" has no Lua-pattern equivalent: try each branch.
   local _alts = {}
   do
-    local _cur, _depth, _esc = "", 0, false
+    local _cur, _depth, _esc, _incl = "", 0, false, false
     for _i = 1, #tostring(pat) do
       local _c = tostring(pat):sub(_i, _i)
       if _esc then _cur = _cur .. _c; _esc = false
       elseif _c == "\\" then _cur = _cur .. _c; _esc = true
-      elseif _c == "(" then _depth = _depth + 1; _cur = _cur .. _c
-      elseif _c == ")" then _depth = _depth - 1; _cur = _cur .. _c
-      elseif _c == "|" and _depth == 0 then _alts[#_alts+1] = _cur; _cur = ""
+      elseif _c == "[" and _depth == 0 then _incl = true; _cur = _cur .. _c
+      elseif _c == "]" and _incl then _incl = false; _cur = _cur .. _c
+      elseif _c == "(" and not _incl then _depth = _depth + 1; _cur = _cur .. _c
+      elseif _c == ")" and not _incl then _depth = _depth - 1; _cur = _cur .. _c
+      elseif _c == "|" and _depth == 0 and not _incl then _alts[#_alts+1] = _cur; _cur = ""
       else _cur = _cur .. _c end
     end
     _alts[#_alts+1] = _cur
