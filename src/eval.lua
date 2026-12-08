@@ -8,20 +8,30 @@ local function deepcopy(v, seen)
   for k, x in pairs(v) do t[deepcopy(k, seen)] = deepcopy(x, seen) end
   return t
 end
+local policy_old
 local function list_of(v)
   if v == nil then return {} end
   if type(v) == "table" then return v end
   local s = tostring(v)
   if s == "" then return {} end
   local out = {}
-  for item in s:gmatch("[^;]+") do out[#out+1] = item:gsub("\001", ";") end
-  -- preserve empty strings? cmake lists drop empties in most contexts; keep simple
-  if #out == 0 and s ~= "" then out[1] = s end
+  if policy_old("CMP0007") then
+    for item in s:gmatch("[^;]+") do out[#out+1] = item:gsub("\001", ";") end
+    if #out == 0 and s ~= "" then out[1] = s:gsub("\001", ";") end
+    return out
+  end
+  for part in (s:gsub("\001", "\002") .. ";"):gmatch("(.-);") do
+    out[#out+1] = part:gsub("\002", ";")
+  end
   return out
 end
 local function join_list(t)
+  -- elements join plainly: an element containing ';' from a quoted
+  -- argument merges into the list (CMake string-list semantics).
+  -- Literal semicolons from \; in source already arrive as \001 and
+  -- survive joining untouched.
   local out = {}
-  for i, x in ipairs(t) do out[i] = tostring(x):gsub(";", "\001") end
+  for i, x in ipairs(t) do out[i] = tostring(x) end
   return table.concat(out, ";")
 end
 local function truthy(v)
@@ -39,7 +49,7 @@ S.list_of = list_of
 local scopes = {}
 local cache_vars = {}
 local policy_states = {}
-local function policy_old(name)
+policy_old = function(name)
   local v = policy_states[name]
   if v == "OLD" then return true end
   if v == "NEW" then return false end
@@ -327,21 +337,46 @@ function split_top(s, sep)
 end
 function expand_vars(s)
   if type(s) ~= "string" then return s end
-  -- $ENV{VAR} first (single pass is fine: names never nest), then ${VAR}
-  -- innermost-first so nested ${${x}} works (KDEInstallDirs relies on it).
-  s = s:gsub("%$ENV%{([^}]+)%}", function(n) return os.getenv(n) or "" end)
-  for _ = 1, 20 do
-    if not s:find("%$%{") then break end
-    local changed = false
-    s = s:gsub("%$%{([^{}]*)%}", function(n)
-      changed = true
-      local v = get_var(n)
-      if v == nil then return "" end
-      return tostring(v)
-    end)
-    if not changed then break end
+  -- Single left-to-right pass. Nested names ${${x}} expand innermost
+  -- via recursion on the name part only. Substituted VALUES are not
+  -- rescanned (real CMake semantics), so values containing literal
+  -- ${...} text stay intact.
+  local out = {}
+  local i = 1
+  local n = #s
+  while i <= n do
+    local c2 = s:sub(i, i + 1)
+    local c5 = s:sub(i, i + 4)
+    if c2 == "${" or c5 == "$ENV{" then
+      local is_env = (c5 == "$ENV{")
+      local name_start = i + (is_env and 5 or 2)
+      local depth = 1
+      local j = name_start
+      while j <= n and depth > 0 do
+        if s:sub(j, j + 1) == "${" then depth = depth + 1; j = j + 2
+        elseif s:sub(j, j) == "}" then depth = depth - 1; j = j + 1
+        else j = j + 1 end
+      end
+      if depth == 0 then
+        local rawname = s:sub(name_start, j - 2)
+        local nm = is_env and rawname or expand_vars(rawname)
+        if is_env then
+          out[#out+1] = os.getenv(nm) or ""
+        else
+          local v = get_var(nm)
+          out[#out+1] = v == nil and "" or tostring(v)
+        end
+        i = j
+      else
+        out[#out+1] = s:sub(i, i)
+        i = i + 1
+      end
+    else
+      out[#out+1] = s:sub(i, i)
+      i = i + 1
+    end
   end
-  return s
+  return table.concat(out)
 end
 local function expand_all(s, ctx)
   if type(s) ~= "string" then return s end
@@ -442,17 +477,65 @@ end)
 -- cmake_parse_arguments(<prefix> "<opts>" "<one>" "<multi>" args...)
 -- Sets <prefix>_<OPT>=TRUE, <prefix>_<ONE>=value, <prefix>_<MULTI>=a;b,
 -- <prefix>_UNPARSED_ARGUMENTS, <prefix>_KEYWORDS_MISSING_VALUES.
-reg("cmake_parse_arguments", function(args)
+reg("cmake_parse_arguments", function(args, node)
   local prefix, optlist, onelist, multilist, values
+  local function cpa_error(msg, warn)
+    local _cn = node or S._cur_node
+    local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+    local _txt = "CMake " .. (warn and "Warning" or "Error") .. " at " .. _loc .. " (cmake_parse_arguments):\n  " .. msg
+    local _frames = {}
+    if S._call_stack then
+      for _i = #S._call_stack, 1, -1 do
+        local _f = S._call_stack[_i]
+        _frames[#_frames+1] = "  " .. basename(tostring(_f.file)) .. ":" .. tostring(_f.line) .. " (" .. tostring(_f.orig) .. ")"
+      end
+    end
+    if S._include_stack then
+      for _i = #S._include_stack, 1, -1 do
+        local _f = S._include_stack[_i]
+        _frames[#_frames+1] = "  " .. basename(tostring(_f.file)) .. ":" .. tostring(_f.line) .. " (include)"
+      end
+    end
+    if #_frames > 0 then _txt = _txt .. "\nCall Stack (most recent call first):\n" .. table.concat(_frames, "\n") end
+    io.stderr:write(_txt .. "\n\n")
+    if not warn then S.send_error = true end
+    return false
+  end
   if tostring(args[1] or ""):upper() == "PARSE_ARGV" then
+    if #args ~= 6 then
+      if #args >= 2 then
+        local _idx0 = tostring(args[2] or "")
+        if not _idx0:match("^%d+$") then cpa_error("PARSE_ARGV index '" .. _idx0 .. "' is not an unsigned integer"); return end
+      end
+      cpa_error("PARSE_ARGV must be called with exactly 6 arguments."); return
+    end
+    do
+      local _idx0 = tostring(args[2] or "")
+      if not _idx0:match("^%d+$") then cpa_error("PARSE_ARGV index '" .. _idx0 .. "' is not an unsigned integer"); return end
+      local _argc = get_var("ARGC")
+      if _argc == nil or not tostring(_argc):match("^%d+$") then
+        cpa_error("PARSE_ARGV called with ARGC='" .. tostring(_argc or "") .. "' that is not an unsigned integer"); return
+      end
+      if get_var("ARGV" .. _idx0) == nil and tonumber(_argc) > tonumber(_idx0) then
+        cpa_error("PARSE_ARGV called with ARGV" .. _idx0 .. " not set"); return
+      end
+    end
     local n0 = tonumber(args[2]) or 0
     prefix = tostring(args[3] or "ARG")
     optlist = tostring(args[4] or "")
     onelist = tostring(args[5] or "")
     multilist = tostring(args[6] or "")
-    local argv_list = list_of(get_var("ARGV") or "")
     values = {}
-    for k = n0 + 1, #argv_list do values[#values+1] = argv_list[k] end
+    for k = n0, 63 do
+      local _av = get_var("ARGV" .. k)
+      if _av == nil then break end
+      if k >= n0 then values[#values+1] = _av end
+    end
+    if #values == 0 and get_var("ARGV") ~= nil then
+      -- fall back to joined ARGV when ARGVn vars are absent (macro ARGN-only contexts)
+      for _, _part in ipairs(list_of(get_var("ARGV") or "")) do values[#values+1] = _part end
+      for _k = 1, n0 do table.remove(values, 1) end
+    end
   else
     prefix = tostring(args[1] or "ARG")
     optlist = tostring(args[2] or "")
@@ -467,6 +550,18 @@ reg("cmake_parse_arguments", function(args)
   for _, x in ipairs(list_of(onelist)) do one[x] = true end
   local multi = {}
   for _, x in ipairs(list_of(multilist)) do multi[x] = true end
+  if tostring(args[1] or ""):upper() ~= "PARSE_ARGV" and #args < 4 then
+    cpa_error("cmake_parse_arguments must be called with at least 4 arguments."); return
+  end
+  do
+    local _seen_kw = {}
+    for _, _lst in ipairs({optlist, onelist, multilist}) do
+      for _, _kw in ipairs(list_of(_lst)) do
+        if _seen_kw[_kw] then cpa_error("keyword defined more than once: " .. _kw, true) end
+        _seen_kw[_kw] = true
+      end
+    end
+  end
   local optstate, onestate, multistate = {}, {}, {}
   local unparsed, missing = {}, {}
   local i = 1
@@ -479,11 +574,14 @@ reg("cmake_parse_arguments", function(args)
       if values[i+1] ~= nil and not opts[tostring(values[i+1])] and not one[tostring(values[i+1])] and not multi[tostring(values[i+1])] then
         onestate[a] = tostring(values[i+1]); i = i + 2
       else
-        missing[#missing+1] = a; onestate[a] = ""; i = i + 1
+        missing[#missing+1] = a; i = i + 1
       end
       cur = nil
     elseif multi[a] then
       cur = a; multistate[a] = multistate[a] or {}; i = i + 1
+      if values[i] == nil or opts[tostring(values[i])] or one[tostring(values[i])] or multi[tostring(values[i])] then
+        if multistate[a] and #multistate[a] == 0 then missing[#missing+1] = a; multistate[a] = nil; cur = nil end
+      end
     elseif cur then
       multistate[cur][#multistate[cur]+1] = a; i = i + 1
     else
@@ -1078,10 +1176,11 @@ reg("list", function(args)
     for i, x in ipairs(lst) do if x == needle then found = i - 1; break end end
     set_var(args[4], tostring(found))
   elseif sub == "JOIN" then
-    local outvar = args[2]; local glue = args[3] or ""
-    local lst = {}
-    for i = 4, #args do lst[#lst+1] = tostring(args[i]) end
-    set_var(outvar, table.concat(lst, glue))
+    -- list(JOIN <list> <glue> <outvar>)
+    local lst = list_of(get_var(var))
+    local glue = tostring(args[3] or "")
+    local _out = {}; for _, _x in ipairs(lst) do _out[#_out+1] = tostring(_x) end
+    set_var(args[4], table.concat(_out, glue))
   elseif sub == "REMOVE_AT" then
     local lst = list_of(get_var(var))
     for i = #args, 3, -1 do local idx = tonumber(args[i]); if idx then table.remove(lst, idx + 1) end end
@@ -1559,7 +1658,7 @@ reg("file", function(args)
     end
     local data = read_all(path) or ""
     local out = {}
-    for line in data:gmatch("[^\r\n]+") do
+    for line in (data .. "\n"):gmatch("([^\r\n]*)\r?\n") do
       if #line >= minlen then
         if regex then
           if ere_find(line, regex) then out[#out+1] = line end
@@ -3279,9 +3378,9 @@ local function do_execute_nodes(nodes, lo, hi)
         if seg.cond == "else" then take = true
         else
           local eargs = {}
-          for _, a in ipairs(seg.cond) do eargs[#eargs+1] = restore_protected(expand_vars(tostring(a))) end
-          -- expand genex in if args too (e.g. $<BOOL:...>)? cmake expands genex in if rarely; do vars only + genex simple
-          for k, a in ipairs(eargs) do eargs[k] = expand_all(a, nil) end
+          -- single expansion pass (vars + genex): expanding twice would
+          -- rescan inserted values, mangling literal ${...} text
+          for _, a in ipairs(seg.cond) do eargs[#eargs+1] = restore_protected(expand_all(tostring(a), nil)) end
           S._cur_node = seg.node
           take = eval_condition(eargs, seg.qflags)
         end
@@ -3514,7 +3613,7 @@ local function do_execute_nodes(nodes, lo, hi)
       if not end_idx then error(cmd .. " without " .. endcmd) end
       local _fname_l = tostring(fname):lower()
       if functions[_fname_l] then functions["_" .. _fname_l] = functions[_fname_l] end
-      functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname}
+      functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname, defnode = node}
       i = end_idx + 1
     elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" then
       error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (" .. tostring(node.orig) .. "):\n  Flow control statements are not properly nested.", 0)
@@ -3564,16 +3663,29 @@ local function do_execute_nodes(nodes, lo, hi)
         local push_scope = not f.is_macro
         if push_scope then scopes[#scopes+1] = {} end
         local sc = cur_scope()
+        if not f.is_macro then
+          local _defnode = f.defnode or (f.nodes and f.nodes[f.lo - 1])
+          sc["CMAKE_CURRENT_FUNCTION"] = f.name
+          if _defnode then
+            sc["CMAKE_CURRENT_FUNCTION_LIST_FILE"] = _defnode.file
+            sc["CMAKE_CURRENT_FUNCTION_LIST_DIR"] = dirname(tostring(_defnode.file))
+            sc["CMAKE_CURRENT_FUNCTION_LIST_LINE"] = tostring(_defnode.line)
+          end
+        end
         for idx, pname in ipairs(f.params) do sc[pname] = eargs[idx] end
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV"] = join_list(eargs)
+        for _ai2 = 0, #eargs do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
         local rest = {}
         for k = #f.params + 1, #eargs do rest[#rest+1] = eargs[k] end
         sc["ARGN"] = join_list(rest)
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV0"] = eargs[1] or ""
         -- also ${fname}_ARGC style not needed
+        S._call_stack = S._call_stack or {}
+        S._call_stack[#S._call_stack+1] = node
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+        S._call_stack[#S._call_stack] = nil
         if push_scope then table.remove(scopes) end
         if not ok then
           if tostring(res):find("__RETURN__", 1, true) then

@@ -11,6 +11,7 @@
 static void print_lua_error(lua_State *L) {
   const char *err = lua_tostring(L, -1);
   if (!err) err = "(unknown error)";
+  if (strstr(err, "SEND_ERROR occurred") && !strstr(err, "CMake Error at ")) return;
   const char *at = strstr(err, "CMake Error at ");
   if (at) {
     fputs(at, stderr);
