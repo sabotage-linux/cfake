@@ -52,11 +52,11 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
       /* accept silently: compat flag */
     } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
-      printf("cmake-repl 0.1 (drop-in cmake replacement; C + Lua)\n"
-             "generated Makefiles never call back into cmake-repl\n");
+      printf("cfake 0.1 (drop-in cmake replacement; C + Lua)\n"
+             "generated Makefiles never call back into cfake\n");
       return 0;
     } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
-      printf("usage: cmake-repl [options] [source-dir]\n"
+      printf("usage: cfake [options] [source-dir]\n"
              "  -D<name>[=value]     cmake cache definition (all -DCMAKE_* accepted)\n"
              "  -S <src>  -B <build> source and build dirs\n"
              "  --prefix=<dir>       alias for -DCMAKE_INSTALL_PREFIX (default /usr/local)\n"
@@ -65,19 +65,19 @@ int main(int argc, char **argv) {
              "  -P <script>          run script file (cmake -P mode), no build files written\n"
              "env: CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS\n"
              "     CROSS_COMPILE AR RANLIB STRIP PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR\n"
-             "writes: <build>/config.mak and <build>/Makefile (standalone, no cmake-repl callback)\n");
+             "writes: <build>/config.mak and <build>/Makefile (standalone, no cfake callback)\n");
       return 0;
     } else if (a[0] == '-') {
       /* Unknown flag: accept for compat, warn once. Covers -G, --trace, etc. */
       if (!((strcmp(a, "-G") == 0 || strcmp(a, "--generator") == 0) && i + 1 < argc))
-        fprintf(stderr, "cmake-repl: warning: ignoring unknown option '%s'\n", a);
+        fprintf(stderr, "cfake: warning: ignoring unknown option '%s'\n", a);
       if ((strcmp(a, "-G") == 0 || strcmp(a, "--generator") == 0) && i + 1 < argc) i++;
     } else if (!srcdir_arg) {
       srcdir_arg = a;
     } else if (!builddir_arg) {
       builddir_arg = a;
     } else {
-      fprintf(stderr, "cmake-repl: warning: ignoring extra argument '%s'\n", a);
+      fprintf(stderr, "cfake: warning: ignoring extra argument '%s'\n", a);
     }
   }
   if (install_dir) {
@@ -100,13 +100,13 @@ int main(int argc, char **argv) {
   if (script_arg) {
     scriptfile = abspath(script_arg, sbuf, sizeof sbuf);
     if (access(scriptfile, 0) != 0) {
-      fprintf(stderr, "cmake-repl: error: script file not found '%s'\n", scriptfile);
+      fprintf(stderr, "cfake: error: script file not found '%s'\n", scriptfile);
       return 1;
     }
   } else {
     char check[4400]; snprintf(check, sizeof check, "%s/CMakeLists.txt", srcdir);
     if (access(check, 0) != 0) {
-      fprintf(stderr, "cmake-repl: error: no CMakeLists.txt in source dir '%s'\n", srcdir);
+      fprintf(stderr, "cfake: error: no CMakeLists.txt in source dir '%s'\n", srcdir);
       return 1;
     }
   }

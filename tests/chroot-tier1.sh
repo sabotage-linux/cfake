@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
-cd /cmake-repl
+cd /cfake
 make clean >/dev/null 2>&1; make -s CC=gcc
 run() {
   name=$1; src=$2; shift 2
   work=/tmp/t1-$name; rm -rf "$work"; mkdir -p "$work/build"
   cd "$work/build"
   echo "== $name configure"
-  /cmake-repl/cmake-repl "$@" "$src" >/dev/null 2>&1 || { echo "FAIL $name configure"; exit 1; }
+  /cfake/cfake "$@" "$src" >/dev/null 2>&1 || { echo "FAIL $name configure"; exit 1; }
   echo "== $name build+install"
   make -s -j4 >/dev/null 2>&1 || { echo "FAIL $name build"; make -j1 2>&1 | tail -5; exit 1; }
   make -s install DESTDIR="$work/stage" >/dev/null 2>&1 || { echo "FAIL $name install"; exit 1; }

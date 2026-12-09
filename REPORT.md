@@ -1,10 +1,10 @@
-cmake-repl initial investigation report
+cfake initial investigation report (historical: written when the tool was still called cfake)
 =======================================
 
 Date: investigation in this tree (sabotage rootfs, 1382 packages in src/pkg).
 Goal restated: a drop-in cmake replacement that evaluates CMake scripts and
 generates config.mak (switches) plus a Makefile that includes it. The generated
-Makefile must not call back into the cmake-repl executable. cmake-repl itself
+Makefile must not call back into the cfake executable. cfake itself
 must build from a plain GNU Makefile. Language: C, optionally with Lua embedded
 if Lua gives a real advantage. Recipes in src/pkg are read-only for this work
 (another agent modernizes them). Testing via enter-chroot with CONFIG set.
@@ -63,7 +63,7 @@ Invocation shapes seen in the 55 (all must work unchanged, recipes frozen):
   then `make DESTDIR="$butch_install_dir" install`. So the generated Makefile
   needs: default target = all artifacts, install honoring DESTDIR+prefix,
   V=1 verbose convention, and parallel-safe rules (-j). No re-entry into
-  cmake-repl at build time (unlike real cmake, whose Makefile re-runs cmake
+  cfake at build time (unlike real cmake, whose Makefile re-runs cmake
   via cmake_check_build_system).
 
 2. Language decision: C core, Lua as the script-language engine (recommendation)
@@ -81,13 +81,13 @@ Recommendation: YES, embed Lua. It is the only option that is both honest to
   + stage0-musl + base-dev (jobflow, sabotage-core, kernel-headers, patch,
   binutils, make). No lua, no python there. python and python3 are ordinary
   late packages (python3 deps: libc, curses, libressl, bzip2, expat, libffi,
-  readline, gettext, zlib, sqlite). Consequence: cmake-repl CANNOT depend on
+  readline, gettext, zlib, sqlite). Consequence: cfake CANNOT depend on
   a system lua or python that is not yet built. It must vendor the Lua sources
   (amalgamated or the src/*.c set from lua-5.2.4/5.3.6 already in
-  src/tarballs) into cmake-repl/ and compile them in with its own plain
+  src/tarballs) into cfake/ and compile them in with its own plain
   Makefile. That is ~20k lines of C that compiles standalone in seconds with
   `cc -O2` and no generated headers. Vendoring also solves the bootstrap
-  question completely: cmake-repl needs only a host C compiler + GNU make,
+  question completely: cfake needs only a host C compiler + GNU make,
   exactly like blog/5 asks ("as little external dependencies as possible").
 - Why Lua helps specifically here (not generic praise):
   * CMakeLists.txt semantics are dynamic and stringly: variables are lists
@@ -115,7 +115,7 @@ Recommendation: YES, embed Lua. It is the only option that is both honest to
     Recommendation: 5.2.4 (smaller, matches the extracted tree, no integer
     subtleties; strings stay strings). Do not support both.
   * Lua must be sandboxed: no io/os exposure to CMake scripts beyond what
-    cmake-repl explicitly registers (file(), execute_process run in a
+    cfake explicitly registers (file(), execute_process run in a
     controlled way). Upstream scripts call execute_process(COMMAND ...)
     rarely in our core set (mbedtls uses it for python config.py queries);
     see G5.
@@ -129,7 +129,7 @@ Recommendation: YES, embed Lua. It is the only option that is both honest to
   scope tier 1 only in pure C and defer genex-heavy packages (libuv, mbedtls
   tests) explicitly.
 
-Architecture in one paragraph: one C binary `cmake-repl`. main.c: CLI
+Architecture in one paragraph: one C binary `cfake`. main.c: CLI
 compat (-DNAME=V[:TYPE], -S/-B, source dir positional, --install-prefix style
 aliases, -Wno-dev, -DCMAKE_VERBOSE_MAKEFILE etc. accepted), reads env
 (CC/CXX/HOSTCC/HOSTCXX/CPPFLAGS/CFLAGS/CXXFLAGS/LDFLAGS/CROSS_COMPILE/
@@ -138,8 +138,8 @@ Evaluator: C hosts a Lua state; Lua code (embedded as a string and/or shipped
 modules) implements the CMake language on top of C primitives (probe_compile,
 probe_link, pkg_config, read_file, glob, make_directory...). Output phase
 (explained in section 3) is plain C iterating the target/install tables.
-Build of cmake-repl itself: top-level GNU Makefile, `make` -> ./cmake-repl,
-`make install DESTDIR=... PREFIX=...` -> bin/cmake-repl + share/cmake-repl/
+Build of cfake itself: top-level GNU Makefile, `make` -> ./cfake,
+`make install DESTDIR=... PREFIX=...` -> bin/cfake + share/cfake/
 modules. No generated files, no libtool, no network.
 
 3. What the replacement emits (and the blog/5 mapping)
@@ -166,7 +166,7 @@ For a configure run in build dir B with source dir S:
   hardcoded -isystem anywhere: include dirs from the project become plain
   -I flags in the Makefile; CPPFLAGS already carries any user -isystem.
 - B/Makefile : standalone GNU make, includes config.mak, never mentions
-  cmake-repl. Contents:
+  cfake. Contents:
     * one compile rule per (target, source) with correct per-target flags:
       target_compile_definitions/options/includes, add_definitions/
       add_compile_options directory scope, source PROPERTIES, and the
@@ -211,7 +211,7 @@ For a configure run in build dir B with source dir S:
   Cross/host tools: a target compiled with HOSTCC (host-compile a generator)
   or linked for host execution gets .host.o-style outputs. Real cmake does
   this via ExternalProject/host builds (llvm-clang601 recipe does a whole
-  second cmake run in HOST/); cmake-repl should support per-target
+  second cmake run in HOST/); cfake should support per-target
   HOSTCC compile as a property (Q4) instead of a second configure. In the
   55, cross recipes never set HOSTCC explicitly except config.cross
   (HOSTCC=gcc); per-target host tools appear in tier-3 packages mostly.
@@ -223,9 +223,9 @@ For a configure run in build dir B with source dir S:
   Makefile.cmake/check_build_system rule, no .o files from configure probes
   left behind (probes use a temp dir under B/CMakeFiles/probes or mkdtemp).
 
-Re-configure: running cmake-repl again in B overwrites config.mak+Makefile
+Re-configure: running cfake again in B overwrites config.mak+Makefile
 from scratch (fresh evaluation). Editing CMakeLists.txt does NOT auto-trigger
-anything at make time (no callback) — user re-runs cmake-repl. This matches
+anything at make time (no callback) — user re-runs cfake. This matches
 blog/5's config.mak philosophy and keeps the Makefile standalone. Cache of
 probe results: stored as comments/variables in config.mak is fragile for
 re-runs with changed env; simpler: re-probe every run (probes are small
@@ -240,7 +240,7 @@ extra-cmake-modules, ...). Others exist only as tarballs in src/tarballs or
 not yet downloaded (cmark, cmocka, jsoncpp, capstone, graphite2, libzip,
 yaml-cpp, libgit2, libx265, mimalloc...). Tarball presence checked; missing
 ones download via the normal butch mirror flow inside the chroot (no network
-in cmake-repl itself, ever).
+in cfake itself, ever).
 
 Tier 1 — core evaluator suffices (target: first milestone):
   libcjson (cJSON 1.7.19, extracted, already built once with real cmake:
@@ -290,7 +290,7 @@ Tier 1 — core evaluator suffices (target: first milestone):
   template emitters, and GNUInstallDirs as OUR module (G4).
   find_package semantics per blog/5 (this is a design commitment, flag if
   wrong): Module mode first via our own Find<Name>.cmake from
-  CMAKE_MODULE_PATH then share/cmake-repl/modules/; our Find modules do NOT
+  CMAKE_MODULE_PATH then share/cfake/modules/; our Find modules do NOT
   search absolute paths or the filesystem: they probe-compile/link with
   $CC $CPPFLAGS $CFLAGS ... -lfoo $LDFLAGS and try pkg-config
   ($PKG_CONFIG or <triplet>-pkg-config or pkg-config, honoring
@@ -314,7 +314,7 @@ Tier 2 — same evaluator, more modules/probes (weeks 3-6):
   libssh2, openssl, pcre... via our Find stubs/pkg-config; large source list
   via GLOB — file(GLOB) must work), libyajl is skip (no cmake), mimalloc,
   libx265 (ASM sources .asm — assembler rule via CC -c with .S handling;
-  cmake-repl must map .asm/.S/.s to a compile-with-CC -c rule and not choke),
+  cfake must map .asm/.S/.s to a compile-with-CC -c rule and not choke),
   h2o (has embedded mbedtls + mruby options; recipe disables both),
   cppzmq/zeromq (find_package(Threads), pkg-config), libptytty, sdl2-sound,
   wabt (needs python? no—C++ core + wasm2c), awesome (Lua C module? awesome
@@ -337,7 +337,7 @@ Tier 2 — same evaluator, more modules/probes (weeks 3-6):
   message, never network. Qt6 itself is tier-4/wontfix initially),
   llvm-clang601 (has a HOST build phase; per-target HOSTCC in section 3 is
   the intended path; still huge — defer), cmake itself (replace-or-not is
-  Q8; bootstrapping cmake with cmake-repl is the ultimate dogfood test but
+  Q8; bootstrapping cmake with cfake is the ultimate dogfood test but
   cmake's own build uses generated headers + tools (kwsys) — feasible late,
   not needed for milestone 1).
 
@@ -389,7 +389,7 @@ Subtotal to tier-1 done (9 packages build+install under butch env):
 ------------------------------------------------------------
 G1. Empty prefix. Sabotage butch_prefix="" and real cmake treats
     -DCMAKE_INSTALL_PREFIX= (empty) ... also -DCMAKE_INSTALL_PREFIX=/. from
-    awesome's recipe (comment in recipe: // breaks cmake). cmake-repl must:
+    awesome's recipe (comment in recipe: // breaks cmake). cfake must:
     empty prefix stays empty (paths = /bin, /lib...), "/." normalizes to "",
     "/" also normalizes to "" (blog/5 + butch normalization). DESTDIR
     prepends without double slash. Q2 asks whether to also accept
@@ -419,7 +419,7 @@ G4. Upstream Modules cannot be reused as-is. 358 .cmake files in
     and 3.0 (its home) does lib64 detection + multiarch — contradicts G3.
     FindPkgConfig.cmake is 1051 lines and does filesystem scanning.
     CMakePackageConfigHelpers is 690 lines. Plan: write our own small module
-    library (modules/*.cmake shipped under share/cmake-repl/modules/):
+    library (modules/*.cmake shipped under share/cfake/modules/):
     GNUInstallDirs (ours, ~80 lines), Checks (all Check* as thin wrappers
     over C probes — compile-only, never try_run; check_c_source_runs ->
     compile probe + assume-run-failure-> set var to compile result and warn
@@ -453,7 +453,7 @@ G5. execute_process / try_compile / try_run. Tier-1 usage: mbedtls
     with explanation under cross, compile-probe-only natively. Scripts using
     check_*_source_runs get the compile result (documented divergence).
     ExternalProject_Add/FetchContent: FATAL_ERROR ("network/download during
-    build is not supported by cmake-repl") — qt6 recipe already disconnects
+    build is not supported by cfake") — qt6 recipe already disconnects
     FetchContent; none of tier 1/2 needs it.
 G6. -DCMAKE_NOT_USING_CONFIG_FLAGS=ON (19 recipes) and -DCMAKE_VERBOSE_MAKEFILE.
     In real cmake, NOT_USING_CONFIG_FLAGS suppresses the per-config flag
@@ -519,9 +519,9 @@ G12. ASM and generated sources: .S/.s via CC -c; .asm via CC -c as well
 G13. chroot test specifics: enter-chroot runs /bin/env -i with HOME=/root
      PATH=/local/bin:/bin. So CC/CXX/CFLAGS etc. must be passed explicitly
      via the env of the enter-chroot invocation (CONFIG=/root/sabotage-root/
-     config ./enter-chroot cmake-repl ... with env vars exported in the
+     config ./enter-chroot cfake ... with env vars exported in the
      outer shell are NOT inherited — env -i wipes them; pass them as
-     arguments: ./enter-chroot /usr/bin/env CC=... CFLAGS=... ./cmake-repl).
+     arguments: ./enter-chroot /usr/bin/env CC=... CFLAGS=... ./cfake).
      Inside, /bin/make is GNU make 3.82, /bin/gcc is gcc 11.5.0, /bin/sh is
      busybox ash (POSIX sh; generated Makefile recipes must be POSIX-sh safe:
      no bashisms; `install -D` exists? busybox install supports -D/-m yes in
@@ -532,7 +532,7 @@ G14. cmake itself as a package (src/pkg/cmake): self-hosting is possible
      by custom commands; our HOSTCC per-target support would be exercised
      hard). Not required for the milestone; the recipe's own bootstrap path
      (./configure uses a bundled mini-cmake compiled by bootstrap.sh)
-     suggests cmake-repl could even be judged by "can it configure cmake"
+     suggests cfake could even be judged by "can it configure cmake"
      as the final boss (Q8).
 G15. Security/sandbox of probes: probe compiles invoke $CC with user flags
      — that is inherent (same as autoconf). No network ever. execute_process
@@ -544,7 +544,7 @@ G15. Security/sandbox of probes: probe compiles invoke $CC with user flags
 ----------------------------------------------------------
 Oracle method: for tier-1 packages, configure+build the same extracted
 sources twice in the chroot — once with real /bin/cmake (opt/cmake, cmake
-3.31.8 already installed in rootfs) and once with cmake-repl — with identical
+3.31.8 already installed in rootfs) and once with cfake — with identical
 CC/CFLAGS/LDFLAGS/prefix/DESTDIR, then compare: artifact lists (find +
 ls -l for symlinks/sonames), `file` output, nm -D exported symbols for
 shared libs, .pc file contents, and `make install` trees (diff -r). cJSON and
@@ -562,7 +562,7 @@ absent except inside CPPFLAGS passthrough).
 butch integration test (only after tier-1 green standalone): build a copy of
 the recipe flow manually (not modifying src/pkg): extract tarball to a temp
 build root in chroot, run the recipe's exact cmake line with `cmake` replaced
-by cmake-repl (PATH shim dir with a `cmake` symlink -> cmake-repl), make,
+by cfake (PATH shim dir with a `cmake` symlink -> cfake), make,
 make install DESTDIR=... Verify the tree matches butch expectations
 (filelist paths under empty prefix).
 
@@ -596,9 +596,9 @@ Q6. install(EXPORT): minimal Targets emission (recommend) vs no-op-with-
 Q7. Tests: emit `test` target running add_test commands when
     enable_testing() was called, or omit entirely? Recipes never run tests.
     [Recommend emit simple test target; harmless.]
-Q8. End goal for src/pkg/cmake: (a) replace the recipe to build cmake-repl
+Q8. End goal for src/pkg/cmake: (a) replace the recipe to build cfake
     instead (drop-in at distro level, eventually deleting the cmake package),
-    (b) keep both, cmake-repl only for downstream, (c) self-host milestone
+    (b) keep both, cfake only for downstream, (c) self-host milestone
     required before switching any recipe? Note: you said do not change
     recipes (other agent). So Q8 is about the eventual direction only.
     [No assumption; tell me.]
@@ -607,9 +607,9 @@ Also confirm language: C + vendored Lua 5.2.4 (recommended) vs pure C.
 And confirm Lua version pin 5.2 (not 5.3/5.4) — if you prefer 5.3, say so;
 the evaluator code is version-insensitive except for a few idioms.
 
-9. File layout proposed for cmake-repl/
+9. File layout proposed for cfake/
 ----------------------------------------
-cmake-repl/
+cfake/
   Makefile            plain GNU make; CC/CFLAGS respected; `make`, `make install`
   README.md           usage, blog/5 mapping, divergences (this report distilled)
   REPORT.md           this file
@@ -623,7 +623,7 @@ cmake-repl/
                       small generator in the plain Makefile (od/xxd-free:
                       use a tiny C generator compiled first, or just ship
                       eval.lua and locate it relative to argv[0] +
-                      $CMAKE_REPL_MODULE_PATH. Recommend shipped file —
+                      $CFAKE_MODULE_PATH. Recommend shipped file —
                       editable without recompile, matches "flexibility".)
   src/emit.c          config.mak + Makefile + config.h emitters (C, walks
                       the tables Lua filled; or do emission in Lua? C keeps
@@ -634,9 +634,9 @@ cmake-repl/
                       FindZLIB/BZip2/... added per tier-2 need.
   lua-5.2.4/          vendored lua sources (src/*.c/*.h trimmed to lib+interp)
   tests/              tier-1 harness scripts (run in chroot), oracle diffs
-Build: `make` in cmake-repl/ -> ./cmake-repl (+ modules/ found relative to
+Build: `make` in cfake/ -> ./cfake (+ modules/ found relative to
 binary, so the tree builds/runs without install). `make install PREFIX=...`
-installs bin + share/cmake-repl/modules + eval.lua.
+installs bin + share/cfake/modules + eval.lua.
 
 10. Risks summary
 -----------------
@@ -659,7 +659,7 @@ building standalone in week 1-2 as proof. The main risks are evaluator
 corner cases (G9 genex, G11 scoping), not the architecture. The generated
 Makefile/config.mak design follows blog/5 directly: env-driven toolchain,
 config.mak as the single persisted config, DESTDIR+prefix install, V=1,
--j-safe, no callback into cmake-repl, no filesystem scanning, no -isystem
+-j-safe, no callback into cfake, no filesystem scanning, no -isystem
 hardcoding, no build-type flags, no network.
 
 Awaiting your answers to Q1-Q8 + language confirmation before writing code.

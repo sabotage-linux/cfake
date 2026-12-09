@@ -1,13 +1,14 @@
 #!/bin/sh
 # Two-package export test (host, no chroot needed):
-#  A builds libdemofoo + demofoo.pc + a cmake-repl Targets description.
+#  A builds libdemofoo + demofoo.pc + a cfake Targets description.
 #  B find_package(demofoo) and links it two ways:
 #    1. via $PKG_CONFIG (PKG_CONFIG_LIBDIR=<stage>/lib/pkgconfig)
 #    2. via plain -ldemofoo (only LDFLAGS -L<stage>/lib)
 # The description file must contain no baked prefix path.
 set -eu
 ROOT=$(mktemp -d)
-REPL=${1:-cmake-repl/cmake-repl}
+REPL=${1:-cmake-repl/cfake}
+case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
 mkdir -p "$ROOT/A/src" "$ROOT/A/build" "$ROOT/B/src" "$ROOT/B/build"
 cat > "$ROOT/A/src/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.0)
@@ -51,7 +52,7 @@ make -s install
 test -f "$ROOT/stageA/lib/pkgconfig/demofoo.pc"
 TARGETS=$(echo "$ROOT"/stageA/lib/cmake/demofoo/*Targets.cmake)
 test -f "$TARGETS"
-grep -q 'cmake-repl-target:' "$TARGETS"
+grep -q 'cfake-target:' "$TARGETS"
 if grep -q "IMPORTED_LOCATION" "$TARGETS"; then echo "FAIL: baked IMPORTED_LOCATION" >&2; exit 1; fi
 if grep -q "$ROOT/A" "$TARGETS"; then echo "FAIL: build path baked into description" >&2; exit 1; fi
 

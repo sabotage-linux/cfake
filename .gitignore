@@ -1,4 +1,6 @@
 *.o
-cmake-repl
+tools/bin2c
+src/eval_data.c
+cfake
 .lua-flavour
 .lua-flavour.tmp

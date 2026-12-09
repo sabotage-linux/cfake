@@ -15,6 +15,9 @@
 #include "probe.h"
 #include "engine.h"
 #include "emit.h"
+/* eval.lua embedded at build time by tools/bin2c (HOSTCC). */
+extern const unsigned char cfake_eval_lua[];
+extern const unsigned int cfake_eval_lua_len;
 
 /* ---- shared state passed to Lua as upvalues via registry ---- */
 static Toolchain *G_tc;
@@ -22,45 +25,27 @@ static const char *G_srcdir, *G_builddir;
 static char g_share[2048];
 static char g_argv0[2048];
 
-static void resolve_exe_path(const char *argv0, char *out, size_t outsz) {
-  out[0] = 0;
-  /* /proc/self/exe is reliable for a directly exec'd binary. */
+/* Modules dir: CFAKE_SHARE env wins, else <exe>/../share/cfake.
+   eval.lua itself is embedded, so no exe lookup is needed for it.
+   Modules stay as installed files: projects include() them by path. */
+const char *repl_share_dir(const char *argv0) {
+  (void)argv0;
+  const char *env = getenv("CFAKE_SHARE");
+  if (!env || !*env) env = getenv("CFAKE_SHARE");
+  if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
   char exebuf[2048];
   ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
-  if (el > 0) { exebuf[el] = 0;
-    if (!strstr(exebuf, "busybox") && !strstr(exebuf, "/sh") && access(exebuf, X_OK) == 0) { snprintf(out, outsz, "%s", exebuf); return; }
-  }
-  const char *a0 = argv0 ? argv0 : "";
-  if (a0[0] == '/') { snprintf(out, outsz, "%s", a0); return; }
-  if (strchr(a0, '/')) { snprintf(out, outsz, "%s", a0); return; }
-  /* Bare name: search PATH. */
-  const char *path = getenv("PATH");
-  if (path) {
-    char pbuf[4096]; snprintf(pbuf, sizeof pbuf, "%s", path);
-    for (char *tok = strtok(pbuf, ":"); tok; tok = strtok(NULL, ":")) {
-      char cand[2048]; snprintf(cand, sizeof cand, "%s/%s", tok, a0);
-      if (access(cand, X_OK) == 0) { snprintf(out, outsz, "%s", cand); return; }
+  if (el > 0) {
+    exebuf[el] = 0;
+    char buf[2048]; snprintf(buf, sizeof buf, "%s", exebuf);
+    char *slash = strrchr(buf, '/');
+    if (slash) {
+      *slash = 0; /* .../bin */
+      char *s2 = strrchr(buf, '/');
+      if (s2) { *s2 = 0; snprintf(g_share, sizeof g_share, "%s/share/cfake", buf); return g_share; }
     }
   }
-  snprintf(out, outsz, "%s", a0);
-}
-const char *repl_share_dir(const char *argv0) {
-  snprintf(g_argv0, sizeof g_argv0, "%s", argv0 ? argv0 : "");
-  const char *env = getenv("CMAKE_REPL_SHARE");
-  if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
-  static char exebuf[2048];
-  resolve_exe_path(argv0, exebuf, sizeof exebuf);
-  const char *exe = exebuf;
-  /* <prefix>/bin/cmake-repl -> <prefix>/share/cmake-repl */
-  char buf[2048]; snprintf(buf, sizeof buf, "%s", exe ? exe : "cmake-repl");
-  char *slash = strrchr(buf, '/');
-  if (slash) {
-    *slash = 0;
-    /* buf = .../bin ; strip last component */
-    char *s2 = strrchr(buf, '/');
-    if (s2) { *s2 = 0; snprintf(g_share, sizeof g_share, "%s/share/cmake-repl", buf); return g_share; }
-  }
-  snprintf(g_share, sizeof g_share, "share/cmake-repl");
+  snprintf(g_share, sizeof g_share, "share/cfake");
   return g_share;
 }
 static Toolchain *tc_of(lua_State *L) { (void)L; return G_tc; }
@@ -233,7 +218,7 @@ static int l_execute(lua_State *L) {
 
 /* ---- async job bindings: submit returns job userdata, wait reaps it ---- */
 static int job_gc(lua_State *L) {
-  Job **pp = (Job **)luaL_checkudata(L, 1, "cmake-repl.job");
+  Job **pp = (Job **)luaL_checkudata(L, 1, "cfake.job");
   if (*pp) { job_free(*pp); *pp = NULL; }
   return 0;
 }
@@ -242,12 +227,12 @@ static Job *push_job(lua_State *L, Job *j) {
   Job **pp = (Job **)lua_newuserdata(L, sizeof(Job *));
   *pp = j;
   job_set_owned(j);
-  luaL_getmetatable(L, "cmake-repl.job");
+  luaL_getmetatable(L, "cfake.job");
   lua_setmetatable(L, -2);
   return j;
 }
 static Job *get_job(lua_State *L, int idx) {
-  Job **pp = (Job **)luaL_checkudata(L, idx, "cmake-repl.job");
+  Job **pp = (Job **)luaL_checkudata(L, idx, "cfake.job");
   if (!pp || !*pp) luaL_error(L, "job already reaped");
   return *pp;
 }
@@ -294,7 +279,7 @@ static int l_job_wait(lua_State *L) {
   int rc = -1; char *err = NULL;
   char *out = job_wait(j, &rc, &err);
   /* free the Job struct but keep userdata valid until GC */
-  Job **pp = (Job **)luaL_checkudata(L, 1, "cmake-repl.job");
+  Job **pp = (Job **)luaL_checkudata(L, 1, "cfake.job");
   job_free(j); *pp = NULL;
   lua_pushstring(L, out ? out : ""); lua_pushinteger(L, rc); lua_pushstring(L, err ? err : "");
   free(out); free(err);
@@ -317,7 +302,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
               char **defines, int ndefines, const char *prefix_override, const char *argv0, int list_mode, const char *scriptfile) {
   G_tc = tc; G_srcdir = srcdir; G_builddir = builddir;
   lua_State *L = luaL_newstate();
-  if (!L) { fprintf(stderr, "cmake-repl: error: cannot create Lua state\n"); return 1; }
+  if (!L) { fprintf(stderr, "cfake: error: cannot create Lua state\n"); return 1; }
   luaL_openlibs(L);
   /* eval.lua needs io/os itself. CMake scripts reach the host only through
      repl.execute (execute_process) and repl.probe_compile/link. Do not nil
@@ -345,7 +330,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_job_limit_fn); lua_setfield(L, -2, "job_limit");
   lua_pushcfunction(L, l_job_drain); lua_setfield(L, -2, "job_drain");
   lua_setglobal(L, "repl");
-  { luaL_newmetatable(L, "cmake-repl.job");
+  { luaL_newmetatable(L, "cfake.job");
     lua_pushcfunction(L, job_gc); lua_setfield(L, -2, "__gc");
     lua_pop(L, 1); }
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
@@ -356,14 +341,22 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     if (el > 0) { exebuf[el] = 0; exep = exebuf; }
     else if (argv0) exep = argv0;
     if (exep) { lua_pushstring(L, exep); lua_setglobal(L, "REPL_EXE_PATH"); } }
-  { const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
+  { const char *share = repl_share_dir(argv0 ? argv0 : "cfake");
     lua_pushstring(L, share); lua_setglobal(L, "REPL_SHARE");
-    /* dev-tree convenience: <exe-dir>/modules when present */
-    static char _exebuf2[2048]; resolve_exe_path(argv0, _exebuf2, sizeof _exebuf2);
-    const char *a0 = _exebuf2; const char *sl = strrchr(a0, '/');
-    if (sl) { size_t dl = (size_t)(sl - a0); char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
-      char mbuf[2400]; snprintf(mbuf, sizeof mbuf, "%s/modules/GNUInstallDirs.cmake", dirb);
-      if (access(mbuf, 0) == 0) { lua_pushstring(L, dirb); lua_setglobal(L, "REPL_SHARE"); } } }
+    /* dev-tree convenience: ./modules next to the source tree, or the
+       exe dir's sibling modules/ (cmake-repl/cfake dev layout) */
+    if (access("modules/GNUInstallDirs.cmake", 0) == 0) { lua_pushstring(L, "."); lua_setglobal(L, "REPL_SHARE"); }
+    else {
+      char _exe2[2048];
+      ssize_t _el = readlink("/proc/self/exe", _exe2, sizeof _exe2 - 1);
+      if (_el > 0) { _exe2[_el] = 0; char _db[2048]; snprintf(_db, sizeof _db, "%s", _exe2);
+        char *_sl = strrchr(_db, '/');
+        if (_sl) { *_sl = 0;
+          char _mb[2400]; snprintf(_mb, sizeof _mb, "%s/modules/GNUInstallDirs.cmake", _db);
+          if (access(_mb, 0) == 0) { lua_pushstring(L, _db); lua_setglobal(L, "REPL_SHARE"); }
+        }
+      }
+    } }
   /* defines table */
   lua_newtable(L);
   for (int i = 0; i < ndefines; i++) {
@@ -385,44 +378,10 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   }
   if (prefix_override) { lua_pushstring(L, prefix_override); lua_setfield(L, -2, "CMAKE_INSTALL_PREFIX"); }
   lua_setglobal(L, "REPL_DEFINES");
-  /* locate and load eval.lua: bundled next to binary, else src/eval.lua in dev tree */
-  static char candidates_exe[2400]; candidates_exe[0] = 0;
-  const char *candidates[5];
-  static char c1[2400], c2[2400], c3[2400];
-  { static char _sharebuf[2048]; const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
-    snprintf(_sharebuf, sizeof _sharebuf, "%s", share); snprintf(g_share, sizeof g_share, "%s", _sharebuf); }
-  /* dev tree: exe at cmake-repl/cmake-repl, modules at cmake-repl/modules, eval at cmake-repl/src/eval.lua */
-  { const char *a0 = argv0 ? argv0 : ""; const char *sl = strrchr(a0, '/');
-    if (sl) { size_t dl = sl - a0; char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
-      if (access(dirb, 0) == 0) {
-        char mbuf[2400]; snprintf(mbuf, sizeof mbuf, "%s/modules", dirb);
-        if (access(mbuf, 0) == 0) { /* REPL_SHARE points at exe dir/share fallback; modules lookup also tries <exe>/modules via env below */ }
-      }
-    } }
-  snprintf(c1, sizeof c1, "%s/eval.lua", g_share);
-  { static char _exebuf3[2048]; resolve_exe_path(argv0, _exebuf3, sizeof _exebuf3);
-    const char *a0 = _exebuf3; const char *sl = strrchr(a0, '/');
-    if (sl) { size_t dl = sl - a0; char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
-      snprintf(candidates_exe, sizeof candidates_exe, "%s/src/eval.lua", dirb); } }
-  snprintf(c2, sizeof c2, "%s/src/eval.lua", ".");
-  /* dev fallback: <exe dir>/../share... already covered; also ./cmake-repl/src/eval.lua */
-  snprintf(c3, sizeof c3, "cmake-repl/src/eval.lua");
-  candidates[0] = c1; candidates[1] = candidates_exe[0] ? candidates_exe : c2; candidates[2] = c2; candidates[3] = c3; candidates[4] = NULL;
-  int loaded = 0;
-  for (int i = 0; candidates[i]; i++) {
-    if (access(candidates[i], 0) == 0) {
-      if (luaL_dofile(L, candidates[i]) != 0) {
-        fprintf(stderr, "cmake-repl: error in %s: %s\n", candidates[i], lua_tostring(L, -1));
-        lua_close(L); return 1;
-      }
-      loaded = 1; break;
-    }
-  }
-  if (!loaded) {
-    if (getenv("CMAKE_REPL_DEBUG_SHARE")) {
-      fprintf(stderr, "cmake-repl: share debug: c1=%s exe=%s c2=%s c3=%s argv0=%s\n", c1, candidates[1], c2, c3, argv0 ? argv0 : "(null)");
-    }
-    fprintf(stderr, "cmake-repl: error: eval.lua not found (looked in %s)\n", c1);
+  /* Load the embedded evaluator (bin2c source bytes). Source text,
+     not bytecode: LuaJIT rejects Lua 5.2 bytecode. */
+  if (luaL_loadbuffer(L, (const char *)cfake_eval_lua, cfake_eval_lua_len, "cfake-eval") != 0 || lua_pcall(L, 0, 0, 0) != 0) {
+    fprintf(stderr, "cfake: error in embedded eval.lua: %s\n", lua_tostring(L, -1));
     lua_close(L); return 1;
   }
   int rc = emit_all(L, tc, srcdir, builddir, list_mode, scriptfile);

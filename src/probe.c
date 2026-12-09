@@ -301,7 +301,7 @@ Toolchain *toolchain_from_env(const char *build_dir) {
     pc = cand ? cand : "pkg-config";
   }
   tc->pkg_config = xstrdup(pc);
-  tc->verbose = getenv("CMAKE_REPL_VERBOSE") != NULL;
+  tc->verbose = getenv("CFAKE_VERBOSE") != NULL;
   return tc;
 }
 void toolchain_free(Toolchain *tc) {
@@ -327,7 +327,7 @@ static int run_shell(const char *cmd, char **out, size_t outsz) {
   if (out) {
     /* capture via temp file + system(): no pipe/fd interaction with the
        host process (Lua, probes) at all. */
-    char tmpl[] = "/tmp/cmake-repl-cap-XXXXXX";
+    char tmpl[] = "/tmp/cfake-cap-XXXXXX";
     int fd = mkstemp(tmpl);
     if (fd < 0) return -1;
     char full[9216];
@@ -403,7 +403,7 @@ static int g_job_limit_locked = 0;
 int job_limit(void) {
   if (g_job_limit_cache >= 0) return g_job_limit_cache;
   int n = 0;
-  const char *e = getenv("CMAKE_REPL_JOBS");
+  const char *e = getenv("CFAKE_JOBS");
   if (!e || !*e) e = getenv("MAKE_THREADS");
   if (e && *e) n = atoi(e);
   if (n <= 0) {

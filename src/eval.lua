@@ -1,10 +1,10 @@
--- cmake-repl evaluator (Lua 5.2). Implements CMake language on top of repl.* C probes.
+-- cfake evaluator (Lua 5.2). Implements CMake language on top of repl.* C probes.
 -- State: S = { vars (cache), scopes, targets, installs, customs, tests, defines, tc }
 local S = {}
 local _prof_t0 = os.clock()
 S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0}
 local function prof(mark)
-  if os.getenv("CMAKE_REPL_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
+  if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
 end
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
@@ -90,18 +90,13 @@ S.truthy = truthy
 -- Download policy: OFF by default. The interactive knob is
 -- CFAKE_ALLOW_NETWORK: -DCFAKE_ALLOW_NETWORK=ON (cache var) or the
 -- CFAKE_ALLOW_NETWORK=1 environment variable turns downloads on.
--- The former spelling CMAKE_REPL_ALLOW_DOWNLOAD is still accepted as a
--- fallback. The new spelling wins when both are set.
+
 function repl_download_allowed()
   local v = nil
   -- cache_vars is in scope below; this function is only called after init.
   local ok, cv = pcall(function() return cache_vars end)
-  if ok and cv then
-    v = cv["CFAKE_ALLOW_NETWORK"]
-    if v == nil then v = cv["CMAKE_REPL_ALLOW_DOWNLOAD"] end
-  end
+  if ok and cv then v = cv["CFAKE_ALLOW_NETWORK"] end
   if v == nil then v = os.getenv("CFAKE_ALLOW_NETWORK") end
-  if v == nil then v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
   if v == nil or v == "" then return false end
   return truthy(v)
 end
@@ -271,7 +266,7 @@ local function get_target(name)
   if not t then lua_error_target(name) end
   return t
 end
-function lua_error_target(name) error("cmake-repl: target not found: " .. tostring(name), 3) end
+function lua_error_target(name) error("cfake: target not found: " .. tostring(name), 3) end
 local function append_unique(list, items)
   local seen = {}; for _, x in ipairs(list) do seen[x] = true end
   for _, x in ipairs(items) do if not seen[x] then list[#list+1] = x; seen[x] = true end end
@@ -475,7 +470,7 @@ local function expand_genex_in_string(s, ctx_target)
     if inner:sub(1, 1) == ":" then return "" end
     if not warned[inner] and inner:find("$<", 1, true) then
       warned[inner] = true
-      io.stderr:write("cmake-repl: warning: unsupported generator expression $<" .. inner .. "> dropped\n")
+      io.stderr:write("cfake: warning: unsupported generator expression $<" .. inner .. "> dropped\n")
       return ""
     end
     return inner
@@ -594,7 +589,7 @@ local commands = {}
 local functions = {} -- name(lower) -> {params, body_nodes, is_macro}
 local function reg(name, fn) commands[name:lower()] = fn end
 
-local function err(msg) error("cmake-repl: " .. msg, 2) end
+local function err(msg) error("cfake: " .. msg, 2) end
 local function fatal(msg) error("CMake Error: " .. msg, 2) end
 
 -- set(VAR values... [PARENT_SCOPE]) / set(VAR ... CACHE type doc [FORCE])
@@ -701,7 +696,7 @@ reg("cmake_dependent_option", function(args)
     end
     local _okc, _res = pcall(eval_condition, _cexpr, nil)
     if _okc then ok = _res and true or false else ok = false end
-    if os.getenv("CMAKE_REPL_DEBUG_DEPOPT") then io.stderr:write("DEPOPT name=" .. tostring(name) .. " cond=[" .. tostring(cond_list) .. "] toks=" .. #_cexpr .. " ok=" .. tostring(ok) .. " def=[" .. tostring(def) .. "] force=[" .. tostring(force_val) .. "] cache=[" .. tostring(cache_vars[name]) .. "]\n") end
+    if os.getenv("CFAKE_DEBUG_DEPOPT") then io.stderr:write("DEPOPT name=" .. tostring(name) .. " cond=[" .. tostring(cond_list) .. "] toks=" .. #_cexpr .. " ok=" .. tostring(ok) .. " def=[" .. tostring(def) .. "] force=[" .. tostring(force_val) .. "] cache=[" .. tostring(cache_vars[name]) .. "]\n") end
   end
   if cache_vars[name] == nil then
     if ok then cache_vars[name] = tostring(def) else cache_vars[name] = tostring(force_val) end
@@ -803,7 +798,7 @@ reg("cmake_parse_arguments", function(args, node)
       end
     end
   end
-  if os.getenv("CMAKE_REPL_DEBUG_CPAARG") and (prefix == "arg" or prefix == "ARG") then
+  if os.getenv("CFAKE_DEBUG_CPAARG") and (prefix == "arg" or prefix == "ARG") then
     io.stderr:write("DBG CPA arg values=[" .. table.concat(values, "|") .. "]\n")
   end
   local optstate, onestate, multistate = {}, {}, {}
@@ -917,10 +912,10 @@ reg("externalproject_add", function(args)
     -- With downloads allowed, fall back to the generic -P/custom-command
     -- path: register a no-op target so configure succeeds. Full
     -- ExternalProject emulation stays out of scope.
-    io.stderr:write("cmake-repl: warning: ExternalProject_Add with CFAKE_ALLOW_NETWORK=ON uses a no-op target (download not emulated)\n")
+    io.stderr:write("cfake: warning: ExternalProject_Add with CFAKE_ALLOW_NETWORK=ON uses a no-op target (download not emulated)\n")
     return
   end
-  fatal("ExternalProject_Add needs a build-time download; cmake-repl never downloads during build (set CFAKE_ALLOW_NETWORK=ON to permit configure)")
+  fatal("ExternalProject_Add needs a build-time download; cfake never downloads during build (set CFAKE_ALLOW_NETWORK=ON to permit configure)")
 end)
 reg("find_package_message", function(args)
   local name = tostring(args[1] or "")
@@ -1059,11 +1054,11 @@ reg("message", function(args)
   local parts = {}
   for i = start, #args do parts[#parts+1] = tostring(args[i]) end
   text = table.concat(parts, "")
-  local prefix = S.project_name or "cmake-repl"
+  local prefix = S.project_name or "cfake"
   local _indent = ""
   do local _il = list_of(get_var("CMAKE_MESSAGE_INDENT")); _indent = table.concat(_il, "") end
   if mode == "FATAL_ERROR" then
-    if os.getenv("CMAKE_REPL_DEBUG_TARGETS") and text:find("already defined", 1, true) then
+    if os.getenv("CFAKE_DEBUG_TARGETS") and text:find("already defined", 1, true) then
       for _, _vn in ipairs({"_cmake_targets_defined", "_cmake_expected_targets", "targets_defined", "expected_targets", "_targets_not_defined", "arg_TARGETS", "arg_NAMESPACE"}) do
         io.stderr:write("DBG " .. _vn .. "=[" .. tostring(get_var(_vn) or "<undef>") .. "]\n")
       end
@@ -1890,7 +1885,7 @@ reg("string", function(args)
         local hits = {}
         for _, alt in ipairs(alts) do
           local lp = ere_to_lua(alt)
-          if os.getenv("CMAKE_REPL_DEBUG_REGEX") then io.stderr:write("MATCHALL alt=[" .. tostring(alt) .. "] lua=[" .. tostring(lp) .. "]\n") end
+          if os.getenv("CFAKE_DEBUG_REGEX") then io.stderr:write("MATCHALL alt=[" .. tostring(alt) .. "] lua=[" .. tostring(lp) .. "]\n") end
           local pos = 1
           while pos <= #s do
             local a, b = s:find(lp, pos)
@@ -2326,7 +2321,7 @@ reg("string", function(args)
   elseif sub == "GENEX" then set_var(args[2], args[3] or "")
   else
     -- unknown string subcommand: warn
-    io.stderr:write("cmake-repl: warning: unsupported string(" .. sub .. ")\n")
+    io.stderr:write("cfake: warning: unsupported string(" .. sub .. ")\n")
   end
 end)
 
@@ -2875,7 +2870,7 @@ reg("file", function(args)
       end
       return
     end
-    fatal("file(DOWNLOAD ...) needs network; cmake-repl never downloads during build (set CFAKE_ALLOW_NETWORK=ON to allow networking)")
+    fatal("file(DOWNLOAD ...) needs network; cfake never downloads during build (set CFAKE_ALLOW_NETWORK=ON to allow networking)")
   elseif sub == "REMOVE" or sub == "REMOVE_RECURSE" then
     for i = 2, #args do local h = io.popen("rm -rf -- '" .. tostring(args[i]):gsub("'", "'\\''") .. "'"); if h then h:close() end end
   elseif sub == "RENAME" then
@@ -2887,7 +2882,7 @@ reg("file", function(args)
   elseif sub == "MD5" or sub == "SHA256" or sub == "SHA512" then
     set_var(args[3], "")
   else
-    io.stderr:write("cmake-repl: warning: unsupported file(" .. sub .. ")\n")
+    io.stderr:write("cfake: warning: unsupported file(" .. sub .. ")\n")
   end
 end)
 
@@ -2916,7 +2911,7 @@ local function get_path_component(path, mode)
 end
 reg("get_filename_component", function(args)
   local outvar, path, mode = args[1], args[2], args[3]
-  if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE gfc out=" .. tostring(outvar) .. " path=" .. tostring(path) .. " mode=" .. tostring(mode) .. " scopes=" .. tostring(#scopes) .. "\n") end
+  if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE gfc out=" .. tostring(outvar) .. " path=" .. tostring(path) .. " mode=" .. tostring(mode) .. " scopes=" .. tostring(#scopes) .. "\n") end
   -- ABSOLUTE BASE_DIR x
   if mode == "ABSOLUTE" then
     local base = nil
@@ -3525,12 +3520,12 @@ local function add_target(name, ttype, srcs, ctx)
           defs_priv = {}, defs_pub = {}, opts_priv = {}, opts_pub = {}, linkopts = {}, linkdirs = {},
           props = {}, dir_src = cur_dir().src, dir_bin = cur_dir().bin, lang = "C", _dir_rec = cur_dir(), _scoped_dup = true}
         scoped_targets[_key] = _st
-        if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE scoped duplicate target " .. name .. " in " .. cur_dir().src .. "\n") end
+        if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE scoped duplicate target " .. name .. " in " .. cur_dir().src .. "\n") end
         return _st
       end
       return scoped_targets[_key]
     end
-    if os.getenv("CMAKE_REPL_TRACE_TARGETS") then
+    if os.getenv("CFAKE_TRACE_TARGETS") then
       local _cn = S._cur_node
       io.stderr:write("TRACE duplicate target " .. name .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. " cmd=" .. tostring(_cn and _cn.orig) .. "\n")
       local _ot = targets[name]
@@ -3538,7 +3533,7 @@ local function add_target(name, ttype, srcs, ctx)
     end
     fatal("duplicate target: " .. name)
   end
-  if os.getenv("CMAKE_REPL_TRACE_TARGETS") and (name:find("mtmd") or os.getenv("CMAKE_REPL_TRACE_ALL_TARGETS")) then
+  if os.getenv("CFAKE_TRACE_TARGETS") and (name:find("mtmd") or os.getenv("CFAKE_TRACE_ALL_TARGETS")) then
     local _cn = S._cur_node
     io.stderr:write("TRACE create target " .. name .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. " cmd=" .. tostring(_cn and _cn.orig) .. "\n")
   end
@@ -4185,7 +4180,7 @@ local function substitute_config(text, at_only)
       if rest:match("^%s*$") then return "#define " .. name else return "#define " .. name .. rest end
     else return "/* #undef " .. name .. " */" end
   end)
-  text = text:gsub("@PACKAGE_INIT@", "# cmake-repl PACKAGE_INIT\nget_filename_component(PACKAGE_PREFIX_DIR \"\001LCDBG001/../../.." .. "\" ABSOLUTE)")
+  text = text:gsub("@PACKAGE_INIT@", "# cfake PACKAGE_INIT\nget_filename_component(PACKAGE_PREFIX_DIR \"\001LCDBG001/../../.." .. "\" ABSOLUTE)")
   if not at_only then text = expand_vars(text) end
   text = text:gsub("\001LCDBG001", "${CMAKE_CURRENT_LIST_DIR}")
   text = text:gsub("@([%w_]+)@", function(name) local v = get_var(name); if v == nil then return "" end; return tostring(v) end)
@@ -4514,7 +4509,7 @@ reg_check("check_library_exists", function(args)
     _defer_check(var, _queue_future(repl.probe_link_async(false, code, _all), "bool", var))
   else
     local ok = repl.probe_link(false, code, _all)
-    if os.getenv("CMAKE_REPL_DEBUG_TARGETS") then io.stderr:write("DBG check_library_exists lib=" .. tostring(lib) .. " func=" .. tostring(func) .. " var=" .. tostring(var) .. " ok=" .. tostring(ok) .. " extra=[" .. _extra .. "]\n") end
+    if os.getenv("CFAKE_DEBUG_TARGETS") then io.stderr:write("DBG check_library_exists lib=" .. tostring(lib) .. " func=" .. tostring(func) .. " var=" .. tostring(var) .. " ok=" .. tostring(ok) .. " extra=[" .. _extra .. "]\n") end
     set_check_result(var, ok and "1" or "")
   end
 end)
@@ -4544,7 +4539,7 @@ end)
 reg_check("check_c_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") and tostring(code):find("DIR") then io.stderr:write("DIRCHECK var=" .. tostring(var) .. " extra=[" .. req_extra() .. "]\ncode:\n" .. tostring(code) .. "\n---\n") end
+  if os.getenv("CFAKE_DEBUG_DIRCHECK") and tostring(code):find("DIR") then io.stderr:write("DIRCHECK var=" .. tostring(var) .. " extra=[" .. req_extra() .. "]\ncode:\n" .. tostring(code) .. "\n---\n") end
   _defer_check(var, _submit_link(false, tostring(code), req_extra()))
 end)
 reg_check("check_include_file_cxx", function(args)
@@ -4581,7 +4576,7 @@ reg_check("check_c_source_runs", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   _defer_check(var, _submit_compile(false, tostring(code), ""))
-  if not S.warned_runs then S.warned_runs = true; io.stderr:write("cmake-repl: warning: check_*_source_runs uses compile-only probe (cross-safe divergence)\n") end
+  if not S.warned_runs then S.warned_runs = true; io.stderr:write("cfake: warning: check_*_source_runs uses compile-only probe (cross-safe divergence)\n") end
 end)
 reg_check("check_cxx_source_runs", function(args)
   local code, var = args[1], args[2]
@@ -4675,7 +4670,7 @@ reg_check("check_type_size", function(args)
       end
     end
   end
-  if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE check_type_size typ=" .. tostring(typ) .. " var=" .. tostring(var) .. " found=" .. tostring(found) .. "\n") end
+  if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE check_type_size typ=" .. tostring(typ) .. " var=" .. tostring(var) .. " found=" .. tostring(found) .. "\n") end
   set_check_result(var, found and tostring(found) or "")
   set_check_result("HAVE_" .. tostring(var), found and "1" or "FALSE")
   set_check_result(var .. "_COMPILED", found and "TRUE" or "FALSE")
@@ -4698,13 +4693,13 @@ reg_check("check_type_exists", function(args)
   -- check_type_exists(<type> <headers...> <resultVar>) -- libarchive spelling.
   -- Last arg is the result var; everything between type and it is headers.
   local typ, var = args[1], args[#args]
-  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS-ENTRY nargs=" .. #args .. " typ=[" .. tostring(typ) .. "] var=[" .. tostring(var) .. "] pre=[" .. tostring(get_var(var)) .. "]\n") end
+  if os.getenv("CFAKE_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS-ENTRY nargs=" .. #args .. " typ=[" .. tostring(typ) .. "] var=[" .. tostring(var) .. "] pre=[" .. tostring(get_var(var)) .. "]\n") end
   if get_var(var) ~= nil then return end
   if #args < 3 then set_check_result(var, ""); return end
   local code = ""
   for i = 2, #args - 1 do code = code .. "#include <" .. tostring(args[i]) .. ">\n" end
   code = code .. "int main(void){ static " .. tostring(typ) .. " tmp; return (int)sizeof(tmp) == 0; }\n"
-  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS var=" .. tostring(var) .. " extra=[" .. req_extra() .. "] code=[" .. code .. "]\n") end
+  if os.getenv("CFAKE_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS var=" .. tostring(var) .. " extra=[" .. req_extra() .. "] code=[" .. code .. "]\n") end
   _defer_check(var, _submit_compile(false, code, req_extra()))
 end)
 reg_check("test_big_endian", function(args)
@@ -4912,7 +4907,7 @@ reg("try_run", function(args)
   end
   local tc = S.tc or {}
   local cc = tc.CC or "cc"
-  local tmpbin = REPL_BUILDDIR .. "/CMakeFiles/cmake-repl-tryrun-bin"
+  local tmpbin = REPL_BUILDDIR .. "/CMakeFiles/cfake-tryrun-bin"
   local extra_defs = ""
   local runargs = {}
   local mode = nil
@@ -4963,7 +4958,7 @@ end)
 local function parse_file(path)
   S._prof_counts.files_parsed = S._prof_counts.files_parsed + 1
   local data = read_all(path)
-  if data == nil then if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write(debug.traceback("TRACE parsefail " .. tostring(path) .. "\n")) end; fatal("cannot read script: " .. tostring(path)) end
+  if data == nil then if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write(debug.traceback("TRACE parsefail " .. tostring(path) .. "\n")) end; fatal("cannot read script: " .. tostring(path)) end
   local nodes = {}
   local i, n = 1, #data
   local line = 1
@@ -5175,7 +5170,7 @@ local function parse_file(path)
       end
     end
     nodes[#nodes+1] = {cmd = cmd:lower(), orig = cmd, args = args, qflags = qflags, line = start_line, file = path}
-    if os.getenv("CMAKE_REPL_DEBUG_PARSE") then local _s=""; for _k,_v in ipairs(args) do _s=_s.." <"..tostring(_v)..">" end; io.stderr:write("NODE " .. cmd .. " @" .. start_line .. " nargs=" .. #args .. _s .. "\n") end
+    if os.getenv("CFAKE_DEBUG_PARSE") then local _s=""; for _k,_v in ipairs(args) do _s=_s.." <"..tostring(_v)..">" end; io.stderr:write("NODE " .. cmd .. " @" .. start_line .. " nargs=" .. #args .. _s .. "\n") end
   end
   S._prof_counts.nodes = S._prof_counts.nodes + #nodes
   return nodes
@@ -5233,7 +5228,7 @@ local function do_execute_nodes(nodes, lo, hi)
         end
         j = j + 1
       end
-      if not endif_idx then error("cmake-repl: if without endif starting at " .. node.file .. ":" .. node.line) end
+      if not endif_idx then error("cfake: if without endif starting at " .. node.file .. ":" .. node.line) end
       for _, seg in ipairs(segs) do
         local take = false
         if seg.cond == "else" then take = true
@@ -5736,7 +5731,7 @@ local function do_execute_nodes(nodes, lo, hi)
             local _code = nil
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
-              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cmake-repl-eval.cmake"
+              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval.cmake"
               do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
               local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
               local _enodes = parse_file(_tmp)
@@ -5745,7 +5740,7 @@ local function do_execute_nodes(nodes, lo, hi)
             end
           end
         else
-          error("cmake-repl: unknown command '" .. node.orig .. "' at " .. node.file .. ":" .. node.line)
+          error("cfake: unknown command '" .. node.orig .. "' at " .. node.file .. ":" .. node.line)
         end
       end
       i = i + 1
@@ -5817,7 +5812,7 @@ local function do_include_file(path)
   S._include_stack = S._include_stack or {}
   S._policy_include_depth = (S._policy_include_depth or 0) + 1
   if _includer then S._include_stack[#S._include_stack + 1] = _includer end
-  if os.getenv("CMAKE_REPL_TRACE_TARGETS") then local _cn = S._cur_node; io.stderr:write("TRACE include path=" .. tostring(path) .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. "\n") end
+  if os.getenv("CFAKE_TRACE_TARGETS") then local _cn = S._cur_node; io.stderr:write("TRACE include path=" .. tostring(path) .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. "\n") end
   local _prev_list = cur_scope()["CMAKE_CURRENT_LIST_FILE"]
   local _prev_dir = cur_scope()["CMAKE_CURRENT_LIST_DIR"]
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = path
@@ -5986,7 +5981,7 @@ local function repl_find_fallback(pkg, up, version)
       tt.imported = true
       tt.props.INTERFACE_INCLUDE_DIRECTORIES = join_list(incs)
       tt.props.INTERFACE_LINK_LIBRARIES = join_list(linkflags)
-      tt.props.CMAKE_REPL_PKGCONFIG_MODULE = pcmod
+      tt.props.CFAKE_PKGCONFIG_MODULE = pcmod
     end
     alias_map[pkg .. "::" .. pkg] = alias_map[pkg .. "::" .. pkg] or tname
     alias_map[up .. "::" .. pkg] = alias_map[up .. "::" .. pkg] or tname
@@ -6032,7 +6027,7 @@ end
 repl_find_fallback_fwd = repl_find_fallback
 reg("find_package", function(args)
   local pkg = tostring(args[1] or "")
-  if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE find_package pkg=" .. pkg .. " nargs=" .. #args .. "\n") end
+  if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE find_package pkg=" .. pkg .. " nargs=" .. #args .. "\n") end
   local required = false; local quiet = false; local no_module = false; local search_paths = {}
   local version = nil; local components = {}
   local mode = nil
@@ -6107,7 +6102,7 @@ reg("find_package", function(args)
     set_var(up .. "_FOUND", fv or "FALSE"); cur_scope()[up .. "_FOUND"] = fv or "FALSE"
     return
   end
-  -- our own export descriptions: <set>Targets.cmake with cmake-repl-target lines.
+  -- our own export descriptions: <set>Targets.cmake with cfake-target lines.
   -- These carry no prefix paths; consuming them means $PKG_CONFIG first, then -l<name>.
   local function try_repl_export(pkg2, up2)
     local dirs2 = {}
@@ -6578,7 +6573,7 @@ local function init_state(tc, defines)
   root["CMAKE_MAJOR_VERSION"] = "3"
   root["CMAKE_MINOR_VERSION"] = "31"
   root["CMAKE_PATCH_VERSION"] = "8"
-  root["CMAKE_COMMAND"] = REPL_EXE_PATH or "cmake-repl"
+  root["CMAKE_COMMAND"] = REPL_EXE_PATH or "cfake"
   root["CMAKE_ROOT"] = cache_vars["CMAKE_ROOT"] or (REPL_SHARE or "")
   root["CMAKE_CTEST_COMMAND"] = "ctest"
   root["CMAKE_MAKE_PROGRAM"] = "make"
@@ -6613,7 +6608,7 @@ local function init_state(tc, defines)
   root["CMAKE_FIND_ROOT_PATH"] = cache_vars["CMAKE_FIND_ROOT_PATH"] or ""
   -- Platform identity (target vs host) comes from C probes of the compilers'
   -- own predefined macros (CC for target, HOSTCC for host). Never uname:
-  -- uname describes the machine running cmake-repl, which is the host even
+  -- uname describes the machine running cfake, which is the host even
   -- while cross-compiling, so it would give the wrong target answer.
   -- -DCMAKE_SYSTEM_NAME=.../-DCMAKE_SYSTEM_PROCESSOR=... on the command line
   -- win over the probe, exactly as a toolchain file wins in upstream cmake.
@@ -6699,7 +6694,6 @@ local function init_state(tc, defines)
   cache_note("CMAKE_VERBOSE_MAKEFILE", "BOOL", "Echo full compile lines by default (make V=1)", "builtin")
   cache_note("BUILD_TESTING", "BOOL", "Enable tests (enable_testing)", "builtin")
   cache_note("CFAKE_ALLOW_NETWORK", "BOOL", "Allow network downloads in file(DOWNLOAD) and add_custom_command -P scripts (default OFF)", "builtin")
-  cache_note("CMAKE_REPL_ALLOW_DOWNLOAD", "BOOL", "Alias of CFAKE_ALLOW_NETWORK", "builtin")
   dir_stack[#dir_stack+1] = {src = REPL_SRCDIR, bin = REPL_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
 end
 S.init_state = init_state
@@ -6765,9 +6759,9 @@ function repl_main(srcdir, builddir, tc)
     if tostring(res):find("__RETURN__", 1, true) then ok = true
     else error(res) end
   end
-  if S.send_error then error("cmake-repl: SEND_ERROR occurred") end
+  if S.send_error then error("cfake: SEND_ERROR occurred") end
   _materialize_all()
-  if os.getenv("CMAKE_REPL_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
+  if os.getenv("CFAKE_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
   prof("eval-done")
   -- expose results to C emitter via globals
   _G.REPL_RESULT = {
@@ -6806,14 +6800,12 @@ function repl_script(scriptfile, workdir, tc)
   end
   init_state(S.tc, REPL_DEFINES)
   -- -P scripts run from the generated Makefile. The knob arrives either
-  -- as -DCMAKE_REPL_ALLOW_DOWNLOAD=... at configure time (persisted in
+  -- as -DCFAKE_ALLOW_NETWORK=... at configure time (persisted in
   -- config.mak, exported by make) or through the environment at make time.
   do
     local _dl = cache_vars["CFAKE_ALLOW_NETWORK"]
-    if _dl == nil then _dl = cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] end
     if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
-    if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
-    if _dl ~= nil and _dl ~= "" then cache_vars["CFAKE_ALLOW_NETWORK"] = tostring(_dl); cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl); cur_scope()["CFAKE_ALLOW_NETWORK"] = tostring(_dl) end
+    if _dl ~= nil and _dl ~= "" then cache_vars["CFAKE_ALLOW_NETWORK"] = tostring(_dl); cur_scope()["CFAKE_ALLOW_NETWORK"] = tostring(_dl) end
   end
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = scriptfile
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(scriptfile)
@@ -6829,7 +6821,7 @@ function repl_script(scriptfile, workdir, tc)
     if tostring(res):find("__RETURN__", 1, true) then ok = true
     else error(res) end
   end
-  if S.send_error then error("cmake-repl: SEND_ERROR occurred") end
+  if S.send_error then error("cfake: SEND_ERROR occurred") end
   return 0
 end
 
@@ -6850,9 +6842,9 @@ end
 -- Q6 (install EXPORT): we emit a description, not hardcoded paths.
 --   install(EXPORT <set> DESTINATION <dir> [NAMESPACE ns] [FILE name])
 --   writes <dir>/<set>Targets.cmake containing, per target, one line:
---     # cmake-repl-target: <name> pkgconfig=<module> libs=-lfoo;-lm inc=-I<dir> depends=<...>
+--     # cfake-target: <name> pkgconfig=<module> libs=-lfoo;-lm inc=-I<dir> depends=<...>
 --   or, when no pkg-config module name is known for the target:
---     # cmake-repl-target: <name> libs=-l<outputname> inc=<prefix/include> depends=<...>
+--     # cfake-target: <name> libs=-l<outputname> inc=<prefix/include> depends=<...>
 --   Rationale: if the compiler is configured correctly (right -L in LDFLAGS,
 --   right -I in CPPFLAGS), "-lssl" just works wherever libssl lives, and
 --   pkg-config already describes the same thing. Baking an absolute
@@ -7027,7 +7019,7 @@ local function emit_imported_links(lt, lo, out, seen)
   local lname = lt.name
   if seen[lname] then return end
   seen[lname] = true
-  local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CMAKE_REPL_PKGCONFIG_MODULE or ""
+  local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CFAKE_PKGCONFIG_MODULE or ""
   if pcm ~= "" then
     local pc = pkg_try(pcm)
     if pc then
@@ -7283,7 +7275,7 @@ script_mode_command = function(cmd)
     if #cmd == 0 then return nil end
   end
   local first = tostring(cmd[1] or "")
-  if first ~= "cmake-repl" and first ~= "${CMAKE_COMMAND}" and not first:match("/cmake%-repl$") then return nil end
+  if first ~= "cfake" and first ~= "${CMAKE_COMMAND}" and not first:match("/cfake$") then return nil end
   if tostring(cmd[2] or "") == "-E" then
     local sub = tostring(cmd[3] or ""):lower()
     local rest = {}
@@ -7403,7 +7395,7 @@ script_mode_command = function(cmd)
     return (_sh:gsub("%$", "$$"))
   end
   -- llama.cpp download-models.cmake shape: file(DOWNLOAD ...) with EXPECTED_HASH.
-  -- cmake-repl never downloads during build: emit a clear failure shell command.
+  -- cfake never downloads during build: emit a clear failure shell command.
   if data:find("file%(DOWNLOAD", 1) and defs.DEST and defs.NAME then
     local _dest = expand_all(tostring(defs.DEST), nil)
     local _name = expand_all(tostring(defs.NAME), nil)
@@ -7414,7 +7406,7 @@ script_mode_command = function(cmd)
     local _url = expand_all(tostring(defs.URL or ""), nil)
     if _url == "" and _repo ~= "" then _url = "https://huggingface.co/" .. _repo .. "/resolve/main/" .. _name .. "?download=true" end
     local _allow = "0"
-    do local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD") end; if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; if truthy(_v) then _allow = "1" end end
+    do local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if truthy(_v) then _allow = "1" end end
     if _allow == "1" and _url ~= "" then
       local _dl = "mkdir -p " .. _dq(_dir) .. " && if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else curl -fsSL --connect-timeout 60 -o " .. _dq(_dest) .. " " .. _dq(_url) .. "; fi"
       if _hash ~= "" then
@@ -7422,14 +7414,14 @@ script_mode_command = function(cmd)
       end
       return _dl
     end
-    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cmake-repl: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CFAKE_ALLOW_NETWORK=ON to allow networking") .. " >&2; exit 1; fi; }"
+    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cfake: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CFAKE_ALLOW_NETWORK=ON to allow networking") .. " >&2; exit 1; fi; }"
   end
   -- llama.cpp ui-assets.cmake shape: provision dist (prebuilt in source dir, npm, or HF download)
-  -- and emit ui.cpp/ui.h embedding assets. cmake-repl never downloads: HF and npm paths fail with
+  -- and emit ui.cpp/ui.h embedding assets. cfake never downloads: HF and npm paths fail with
   -- a clear message. Prebuilt source dist and the empty-UI fallback are fully supported.
   if data:find("function%(emit_files", 1) and defs.UI_SOURCE_DIR and defs.UI_BINARY_DIR then
     local _uibin = expand_all(tostring(defs.UI_BINARY_DIR), nil)
-    local _helper = _uibin .. "/cmake-repl-ui-assets.py"
+    local _helper = _uibin .. "/cfake-ui-assets.py"
     local _py = [=[
 import os, sys, hashlib, gzip, re, shutil
 def truthy(v):
@@ -7508,9 +7500,9 @@ def main():
     if os.path.exists(os.path.join(src_dist,"index.html")):
         print("UI: using pre-built assets from "+src_dist); emit(src_dist); return
     if build_ui:
-        sys.stderr.write("UI: BUILD_UI=ON needs npm which cmake-repl does not run at build time; supply a prebuilt dist in ui/apps/chat/dist or set LLAMA_BUILD_UI=OFF\n"); sys.exit(1)
+        sys.stderr.write("UI: BUILD_UI=ON needs npm which cfake does not run at build time; supply a prebuilt dist in ui/apps/chat/dist or set LLAMA_BUILD_UI=OFF\n"); sys.exit(1)
     if hf_enabled and not os.path.exists(os.path.join(dist_dir,"index.html")):
-        if truthy(os.environ.get("CFAKE_ALLOW_NETWORK", os.environ.get("CMAKE_REPL_ALLOW_DOWNLOAD","OFF"))):
+        if truthy(os.environ.get("CFAKE_ALLOW_NETWORK","OFF")):
             import subprocess
             version = os.environ.get("HF_VERSION","") or os.environ.get("LLAMA_BUILD_NUMBER","")
             bucket = os.environ.get("HF_BUCKET","ggml-org/llama-ui")
@@ -7542,7 +7534,7 @@ def main():
             if not ok:
                 sys.stderr.write("UI: HF prebuilt download failed; set LLAMA_USE_PREBUILT_UI=OFF for an empty UI or supply ui/apps/chat/dist\n"); sys.exit(1)
             print("UI: using downloaded assets from "+dist_dir); emit(dist_dir); return
-        sys.stderr.write("UI: HF prebuilt download is disabled in cmake-repl (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CFAKE_ALLOW_NETWORK=ON to allow networking\n"); sys.exit(1)
+        sys.stderr.write("UI: HF prebuilt download is disabled in cfake (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CFAKE_ALLOW_NETWORK=ON to allow networking\n"); sys.exit(1)
     if not os.path.exists(os.path.join(dist_dir,"index.html")):
         print("UI: no assets available - building without embedded UI")
     emit(dist_dir)
@@ -7564,7 +7556,7 @@ main()
       .. " HF_BUCKET=" .. _shq(expand_all(tostring(defs.HF_BUCKET or "ggml-org/llama-ui"), nil))
       .. " HF_VERSION=" .. _shq(expand_all(tostring(defs.HF_VERSION or ""), nil))
       .. " LLAMA_BUILD_NUMBER=" .. _shq(expand_all(tostring(defs.LLAMA_BUILD_NUMBER or ""), nil))
-      .. " CFAKE_ALLOW_NETWORK=" .. _shq((function() local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD") end; if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; return tostring(_v or "OFF") end)())
+      .. " CFAKE_ALLOW_NETWORK=" .. _shq((function() local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; return tostring(_v or "OFF") end)())
     return "env " .. _env .. " python3 " .. _shq(_helper)
   end
   -- only handle the READ -> REPLACE* -> WRITE pattern (copy_csocket_cmd shape)
@@ -7646,10 +7638,10 @@ function repl_emit_files(srcdir, builddir)
   local tc = R.tc or repl.toolchain()
   local prefix = R.get_var("CMAKE_INSTALL_PREFIX") or ""
   local function gv(n) return R.get_var(n) end
-  if os.getenv("CMAKE_REPL_DEBUG_INSTALL") then for _i,_r in ipairs(R.installs or {}) do io.stderr:write("INSTALL kind="..tostring(_r.kind).." nfiles="..tostring(_r.files and #_r.files or 0).." ntgt="..tostring(_r.targets and #_r.targets or 0).." dest="..tostring(_r.destination).." export="..tostring(_r.export).."\n") end end
+  if os.getenv("CFAKE_DEBUG_INSTALL") then for _i,_r in ipairs(R.installs or {}) do io.stderr:write("INSTALL kind="..tostring(_r.kind).." nfiles="..tostring(_r.files and #_r.files or 0).." ntgt="..tostring(_r.targets and #_r.targets or 0).." dest="..tostring(_r.destination).." export="..tostring(_r.export).."\n") end end
   -- ---------- config.mak ----------
   local cm = assert(io.open(builddir .. "/config.mak", "w"))
-  cm:write("# generated by cmake-repl. Re-run cmake-repl to change settings.\n")
+  cm:write("# generated by cfake. Re-run cfake to change settings.\n")
   -- cache vars first (sorted for stability)
   local ckeys = {}
   for k in pairs(R.cache or {}) do ckeys[#ckeys+1] = k end
@@ -7696,20 +7688,18 @@ function repl_emit_files(srcdir, builddir)
   cm:write("PKG_CONFIG=" .. (tc.PKG_CONFIG or "pkg-config") .. "\n")
   local pcd = os.getenv("PKG_CONFIG_LIBDIR"); if pcd then cm:write("PKG_CONFIG_LIBDIR=" .. pcd .. "\n") end
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
-  cm:write("CMAKE_REPL_SRCDIR=" .. srcdir .. "\nCMAKE_REPL_BUILDDIR=" .. builddir .. "\n")
+  cm:write("CFAKE_SRCDIR=" .. srcdir .. "\nCFAKE_BUILDDIR=" .. builddir .. "\n")
   do
     local _dl = (R.cache or {})["CFAKE_ALLOW_NETWORK"]
-    if _dl == nil then _dl = (R.cache or {})["CMAKE_REPL_ALLOW_DOWNLOAD"] end
     if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
-    if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
-    if _dl ~= nil and _dl ~= "" then cm:write("export CFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\nCFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\nexport CMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\nCMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\n") end
+    if _dl ~= nil and _dl ~= "" then cm:write("export CFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\nCFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\n") end
   end
   if truthy((R.cache or {})["CMAKE_VERBOSE_MAKEFILE"]) then cm:write("VERBOSE=1\n") end
   cm:close()
 
   -- ---------- Makefile ----------
   local mk = assert(io.open(builddir .. "/Makefile", "w"))
-  mk:write("# generated by cmake-repl. Standalone build file; never calls cmake-repl.\n")
+  mk:write("# generated by cfake. Standalone build file; never calls cfake.\n")
   mk:write("include config.mak\n\n")
   mk:write("V ?=\nQ := @\nifeq ($(V),1)\nQ :=\nendif\nECHO := @echo\n\n")
   mk:write(".PHONY: all clean install test check\n\n")
@@ -8072,7 +8062,7 @@ function repl_emit_files(srcdir, builddir)
             segcmds[#segcmds+1] = sc
           else
             local parts = {}
-            if tostring(seg[2] or "") == "ARGS" and (tostring(seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(seg[1] or ""):match("/cmake%-repl$") or tostring(seg[1] or "") == "cmake-repl" or tostring(seg[1] or "") == "cmake") then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
+            if tostring(seg[2] or "") == "ARGS" and (tostring(seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(seg[1] or ""):match("/cfake$") or tostring(seg[1] or "") == "cfake" or tostring(seg[1] or "") == "cmake") then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
             local _first = true
             for _, a in ipairs(seg) do
               local _e = expand_all(tostring(a), nil)
@@ -8118,7 +8108,7 @@ function repl_emit_files(srcdir, builddir)
               mk:write("\t$(Q)" .. _twd .. recipe_escape(esc_dollars(_sc)) .. "\n")
             else
               local _parts = {}
-              if tostring(_seg[2] or "") == "ARGS" and (tostring(_seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(_seg[1] or ""):match("/cmake%-repl$") or tostring(_seg[1] or "") == "cmake-repl" or tostring(_seg[1] or "") == "cmake") then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
+              if tostring(_seg[2] or "") == "ARGS" and (tostring(_seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(_seg[1] or ""):match("/cfake$") or tostring(_seg[1] or "") == "cfake" or tostring(_seg[1] or "") == "cmake") then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
               local _first2 = true
               for _, _a in ipairs(_seg) do
                 local _e = expand_all(tostring(_a), nil)
@@ -8185,7 +8175,7 @@ function repl_emit_files(srcdir, builddir)
   local _obj_i = 0
   for _, t in ipairs(real_targets) do
     _obj_i = _obj_i + 1
-    if os.getenv("CMAKE_REPL_PROFILE") and (_obj_i % 200 == 0 or _obj_i == 1) then io.stderr:write("PROFILE objects " .. _obj_i .. "/" .. #real_targets .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. " cur=" .. t.name .. "\n") end
+    if os.getenv("CFAKE_PROFILE") and (_obj_i % 200 == 0 or _obj_i == 1) then io.stderr:write("PROFILE objects " .. _obj_i .. "/" .. #real_targets .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. " cur=" .. t.name .. "\n") end
     local host = host_of_target(t)
     local is_cxx_t = (t.lang == "CXX")
     if not is_cxx_t then
@@ -8356,7 +8346,7 @@ function repl_emit_files(srcdir, builddir)
           if _unity_abs:sub(1,1) ~= "/" then _unity_abs = REPL_BUILDDIR .. "/" .. _unity_abs end
           do local _mh = io.popen("mkdir -p -- '" .. dirname(_unity_abs):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
           local _uf = assert(io.open(_unity_abs, "w"))
-          _uf:write("// generated by cmake-repl AUTOMOC unity\n")
+          _uf:write("// generated by cfake AUTOMOC unity\n")
           for _, _l in ipairs(_unity_lines) do _uf:write(_l .. "\n") end
           _uf:close()
         end
@@ -8905,7 +8895,7 @@ function repl_emit_files(srcdir, builddir)
         iw("\t$(Q)" .. code:gsub("\n", "\n\t$(Q)") .. "\n")
       end
     elseif rec.kind == "SCRIPT" then
-      iw("\t$(Q)echo \"install(SCRIPT " .. tostring(rec.script) .. ") skipped by cmake-repl\" >&2\n")
+      iw("\t$(Q)echo \"install(SCRIPT " .. tostring(rec.script) .. ") skipped by cfake\" >&2\n")
     elseif rec.kind == "EXPORT_INSTALL" then
       local dest = rec.destination or "lib/cmake"
       local fname = rec.file or (rec.export .. "Targets.cmake")
@@ -8922,8 +8912,8 @@ function repl_emit_files(srcdir, builddir)
   local function pkg_module_for_target(t, tn)
     -- 1) explicit property, 2) the .pc file this project installs for it,
     -- 3) the target name itself mapped (libcjson project installs libcjson.pc)
-    if t.props.CMAKE_REPL_PKGCONFIG_MODULE and t.props.CMAKE_REPL_PKGCONFIG_MODULE ~= "" then
-      return t.props.CMAKE_REPL_PKGCONFIG_MODULE
+    if t.props.CFAKE_PKGCONFIG_MODULE and t.props.CFAKE_PKGCONFIG_MODULE ~= "" then
+      return t.props.CFAKE_PKGCONFIG_MODULE
     end
     local oname = t.props.OUTPUT_NAME or tn
     -- look for an install(FILES ...pc) record mentioning this target's pc
@@ -8942,9 +8932,9 @@ function repl_emit_files(srcdir, builddir)
     return nil
   end
   for _, ex in ipairs(R.build_exports or {}) do
-    local lines = { "# generated by cmake-repl (build-tree export). Description only.\n" }
+    local lines = { "# generated by cfake (build-tree export). Description only.\n" }
     for _, tn in ipairs(ex.targets or {}) do
-      lines[#lines+1] = "# cmake-repl-target: name=" .. tostring(tn) .. " type=UNKNOWN fallback=-l" .. tostring(tn) .. "\n"
+      lines[#lines+1] = "# cfake-target: name=" .. tostring(tn) .. " type=UNKNOWN fallback=-l" .. tostring(tn) .. "\n"
     end
     local f = assert(io.open(ex.file, "w")); f:write(table.concat(lines, "")); f:close()
   end
@@ -8959,7 +8949,7 @@ function repl_emit_files(srcdir, builddir)
     end
     if destdir then
       local lines = {}
-      lines[#lines+1] = "# generated by cmake-repl. Description only: ask $PKG_CONFIG first, then -l<name>.\n"
+      lines[#lines+1] = "# generated by cfake. Description only: ask $PKG_CONFIG first, then -l<name>.\n"
       lines[#lines+1] = "# Do not edit; the install prefix is deliberately not baked in here.\n"
       for _, tn in ipairs(ex.targets or {}) do
         local t = targets[resolve_target(tn)]
@@ -8996,7 +8986,7 @@ function repl_emit_files(srcdir, builddir)
             -- fallback description: plain -l<output> with headers under include
             bits[#bits+1] = "fallback=-l" .. oname
           end
-          lines[#lines+1] = "# cmake-repl-target: " .. table.concat(bits, " ") .. "\n"
+          lines[#lines+1] = "# cfake-target: " .. table.concat(bits, " ") .. "\n"
           -- also define the imported target so target_link_libraries(ns::x) works in-tree;
           -- its INTERFACE flags stay name-based (no prefix path).
           lines[#lines+1] = "add_library(" .. ns .. tn .. " " .. (t.type == "EXECUTABLE" and "EXECUTABLE" or t.type) .. " IMPORTED)\n"
@@ -9013,8 +9003,8 @@ function repl_emit_files(srcdir, builddir)
     end
     ::continue_export::
   end
-  io.stdout:write("-- cmake-repl: configured " .. (R.project_name or "project") .. " in " .. builddir .. "\n")
-  io.stdout:write("-- cmake-repl: build with: make -C " .. builddir .. "\n")
+  io.stdout:write("-- cfake: configured " .. (R.project_name or "project") .. " in " .. builddir .. "\n")
+  io.stdout:write("-- cfake: build with: make -C " .. builddir .. "\n")
 
 end
 

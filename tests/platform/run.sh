@@ -2,7 +2,7 @@
 # Platform identity tests: target must come from $CC predefined macros,
 # host from $HOSTCC, never from uname. Requires: gcc (and mingw if present).
 set -eu
-REPL=${1:-cmake-repl/cmake-repl}
+REPL=${1:-cmake-repl/cfake}
 case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
 T=$(mktemp -d)
 mkdir -p "$T/src" "$T/b1" "$T/b2" "$T/b3"

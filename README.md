@@ -1,26 +1,29 @@
-cmake-repl
-==========
+cfake
+=====
 
 Drop-in cmake replacement. C + Lua (vendored Lua 5.2.4 for development;
 the release build links system Lua, see Makefile USE_SYSTEM_LUA=1).
+The evaluator eval.lua is embedded into the binary at build time
+by a HOSTCC-built bin2c tool as source bytes. No file lookup and
+no /proc/self/exe tricks at run time.
 It evaluates CMakeLists.txt scripts and generates config.mak plus a
-standalone GNU Makefile. The generated Makefile never calls cmake-repl.
+standalone GNU Makefile. The generated Makefile never calls cfake.
 
 Build (plain GNU make, no network, no generated files):
-  make -C cmake-repl
-  make -C cmake-repl install PREFIX=/usr/local DESTDIR=/tmp/stage
+  make -C cfake
+  make -C cfake install PREFIX=/usr/local DESTDIR=/tmp/stage
 System-Lua build:
-  make -C cmake-repl USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
+  make -C cfake USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
 
 Use (recipe compatible; every -DCMAKE_WHATEVER is parsed):
-  cmake-repl [options] [source-dir]
-  cmake-repl -S <src> -B <build> -DNAME=value ...
-  cmake-repl --prefix=<dir> ...   (alias for -DCMAKE_INSTALL_PREFIX)
+  cfake [options] [source-dir]
+  cfake -S <src> -B <build> -DNAME=value ...
+  cfake --prefix=<dir> ...   (alias for -DCMAKE_INSTALL_PREFIX)
 Options -Wno-dev, -G <gen>, --trace etc. are accepted and ignored.
 
 Knob listing (ccmake-like):
-  cmake-repl --list-vars [-DNAME=value ...] [source-dir]
-  cmake-repl -L ...            (alias; --list-cache also accepted)
+  cfake --list-vars [-DNAME=value ...] [source-dir]
+  cfake -L ...            (alias; --list-cache also accepted)
 Evaluates the project exactly like a configure run (probes included),
 writes no build files, and prints one TSV line per knob:
   NAME<TAB>TYPE<TAB>VALUE<TAB>KIND<TAB>DOC
@@ -28,7 +31,7 @@ TYPE is BOOL/STRING/PATH/... VALUE is the effective value (your -D wins,
 then the project default). KIND is option (option()), dependent
 (cmake_dependent_option(), with "[if: <condition>]" appended to DOC),
 cache (set(... CACHE ...)), define (only from your -D), or builtin
-(cmake-repl's own CMAKE_* knobs).
+(cfake's own CMAKE_* knobs).
 Options with a known set of accepted values append " [a, b, ...]"
 to the DOC field. The set comes from set_property(CACHE .. PROPERTY
 STRINGS ..), from upstream hardcoded lists (CMAKE_BUILD_TYPE), from
@@ -87,7 +90,7 @@ PKG_CONFIG wins, then <triplet>-pkg-config, then pkg-config; honouring
 PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR), then a direct -l<name> link
 probe with the compiler as configured. install(EXPORT <set> DESTINATION
 <dir>) therefore writes a description only, one line per target:
-  # cmake-repl-target: name=X type=SHARED pkgconfig=demofoo libs=-lm
+  # cfake-target: name=X type=SHARED pkgconfig=demofoo libs=-lm
 No absolute library path and no install prefix is baked into that file,
 so cross builds and DESTDIR stay correct. Consumer side find_package
 reads the description, asks $PKG_CONFIG for the module, and falls back
@@ -95,10 +98,10 @@ to plain -l<name> plus the consumer's own CPPFLAGS/LDFLAGS. The format
 can grow a field whenever a real consumer needs one (see
 tests/demo-export/run.sh).
 
-cmake-repl specific extensions
+cfake specific extensions
 ------------------------------
 These are the repl-only knobs. Upstream cmake has no equivalent; recipes
-that use them need cmake-repl (or a one-line patch where noted).
+that use them need cfake (or a one-line patch where noted).
 
 HOST_TOOLS / HOST_COMPILER (target property, Q4):
   set_target_properties(gen PROPERTIES HOST_TOOLS ON)
@@ -110,13 +113,12 @@ INTERFACE_PKGCONFIG_MODULE (imported-target property):
   Tells the link closure to add $PKG_CONFIG --libs demofoo tokens.
   Our EXPORT files set this from the pkgconfig= field of the description.
 
-CMAKE_REPL_PKGCONFIG_MODULE (target property, internal):
+CFAKE_PKGCONFIG_MODULE (target property, internal):
   Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
   find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
 
 CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
   -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The former
-  spelling CMAKE_REPL_ALLOW_DOWNLOAD works as a fallback. The knob
   gates file(DOWNLOAD ...) at configure time, ExternalProject_Add, and
   the build-time helper scripts for llama.cpp UI assets and test models.
   In all cases the download tool is curl. file(DOWNLOAD) honours STATUS
@@ -125,38 +127,38 @@ CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
   so a -P script sees the configure-time choice. Default OFF keeps the
   no-network-during-build policy of blog 5.
 
-CMAKE_REPL_VERBOSE=1 (environment):
+CFAKE_VERBOSE=1 (environment):
   Echoes every probe compile/link and pkg-config invocation on stderr.
   The generated Makefile printf debugging equivalent is "make V=1".
 
-CMAKE_REPL_SHARE=<dir> (environment):
-  Directory holding eval.lua and modules/*.cmake. Defaults to
-  <exe-dir>/../share/cmake-repl, or <exe-dir> itself in a dev tree
-  (when <exe-dir>/modules/GNUInstallDirs.cmake exists).
+CFAKE_SHARE=<dir> (environment):
+  Directory holding modules/*.cmake. Defaults to
+  <exe-dir>/../share/cfake. eval.lua is embedded, so no share
+  lookup is needed for it.
 
-CMAKE_REPL_DEBUG_PARSE / CMAKE_REPL_DEBUG_INSTALL (environment, debug):
+CFAKE_DEBUG_PARSE / CFAKE_DEBUG_INSTALL (environment, debug):
   Dump parsed command nodes / install records on stderr. For developing
-  cmake-repl itself; not part of the stable interface.
+  cfake itself; not part of the stable interface.
 
 The EXPORT description format (Q6), one line per installed target:
-  # cmake-repl-target: name=X type=SHARED pkgconfig=<module> libs=<...>
-  # cmake-repl-target: name=X type=STATIC fallback=-l<name> libs=<...>
+  # cfake-target: name=X type=SHARED pkgconfig=<module> libs=<...>
+  # cfake-target: name=X type=STATIC fallback=-l<name> libs=<...>
 Fields: name, type, pkgconfig (module for $PKG_CONFIG), libs (plain
 link tokens, ;-joined), inc (interface include dirs, ;-joined; build and
 source tree paths are never written), fallback (-l<name> when there is
-no pkg-config module). Consumers: find_package(<name>) in cmake-repl
+no pkg-config module). Consumers: find_package(<name>) in cfake
 searches <prefix>/lib/cmake/<name>/ (and CMAKE_PREFIX_PATH equivalents)
 for *Targets.cmake and understands these lines.
 
 Divergences from upstream cmake:
 - No network: FetchContent, ExternalProject_Add, file(DOWNLOAD) fail loudly.
 - check_*_source_runs and try_run use compile-only probes (cross-safe).
-- file(GLOB) results freeze at configure time; re-run cmake-repl after
+- file(GLOB) results freeze at configure time; re-run cfake after
   adding sources. No build-time reconfigure callback exists.
 - Per-config flags (CMAKE_C_FLAGS_DEBUG etc.) are empty by design.
 - GNUInstallDirs here always uses lib, never lib64, and probes nothing.
 
 Chroot test example (sabotage-native):
   CONFIG=/root/sabotage-root/config ./enter-chroot /bin/sh -c \
-    'cd /tmp && mkdir -p b && cd b && /src/cmake-repl/cmake-repl ...'
+    'cd /tmp && mkdir -p b && cd b && /src/cfake/cfake ...'
 Generated build: make -C <build> [-jN] [V=1]; make install DESTDIR=<stage>.

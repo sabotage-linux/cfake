@@ -1,4 +1,5 @@
-# cmake-repl: plain GNU make build. No generated files. No network.
+# cfake: plain GNU make build. No network. eval.lua is embedded
+# at build time by a HOSTCC-compiled bin2c tool (see below).
 # Dev build: vendored Lua 5.2.4 in lua52/. Release build: system Lua.
 #   make USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
 # LuaJIT build (fastest on a slow host; needs luajit headers + lib):
@@ -15,6 +16,11 @@ CFLAGS ?= -O3 -g
 CPPFLAGS ?=
 LDFLAGS ?=
 PREFIX ?= /usr/local
+# Host compiler for build-time tools (bin2c). Cross builds keep the
+# target CC for the product and HOSTCC for the tool.
+HOSTCC ?= cc
+HOSTCXX ?= c++
+BIN2C := tools/bin2c
 
 USE_SYSTEM_LUA ?=
 USE_LUAJIT ?=
@@ -27,17 +33,17 @@ LUA_OBJS := $(LUA_SRCS:.c=.o)
 SRCS := src/main.c src/probe.c src/engine.c src/emit.c
 OBJS := $(SRCS:.c=.o)
 
-all: cmake-repl
+all: cfake
 
 ifeq ($(USE_LUAJIT),1)
-cmake-repl: $(OBJS) .lua-flavour-record
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUAJIT_LIBS) -lm -ldl
+cfake: $(OBJS) src/eval_data.o .lua-flavour-record
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUAJIT_LIBS) -lm -ldl
 else ifeq ($(USE_SYSTEM_LUA),1)
-cmake-repl: $(OBJS) .lua-flavour-record
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_LIBS) -lm -ldl
+cfake: $(OBJS) src/eval_data.o .lua-flavour-record
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUA_LIBS) -lm -ldl
 else
-cmake-repl: $(OBJS) $(LUA_OBJS) .lua-flavour-record
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_OBJS) -lm -ldl
+cfake: $(OBJS) src/eval_data.o $(LUA_OBJS) .lua-flavour-record
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUA_OBJS) -lm -ldl
 endif
 
 ifeq ($(USE_LUAJIT),1)
@@ -50,6 +56,9 @@ endif
 
 src/%.o: src/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
+
+src/eval_data.o: src/eval_data.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(LUA_DIR)/%.o: $(LUA_DIR)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(LUA_DIR) -DLUA_USE_POSIX -c $< -o $@
@@ -68,15 +77,21 @@ endif
 	@printf '%s\n' '$(LUA_FLAVOUR)' > .lua-flavour.tmp && mv .lua-flavour.tmp .lua-flavour
 FORCE:
 
+# Embed eval.lua as a C array. Works for every Lua flavour: the bytes
+# stay source text, so LuaJIT and Lua 5.2 both read them. No bytecode.
+src/eval_data.c: src/eval.lua $(BIN2C)
+	$(BIN2C) src/eval.lua $@ cfake_eval_lua
+
+$(BIN2C): tools/bin2c.c
+	$(HOSTCC) $(CPPFLAGS) -O2 -o $@ $<
 
 install: all
-	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cmake-repl/modules
-	install -m 755 cmake-repl $(DESTDIR)$(PREFIX)/bin/cmake-repl
-	install -m 644 modules/*.cmake $(DESTDIR)$(PREFIX)/share/cmake-repl/modules/
-	install -m 644 src/eval.lua $(DESTDIR)$(PREFIX)/share/cmake-repl/
-	ln -sf cmake-repl $(DESTDIR)$(PREFIX)/bin/cmake
+	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules
+	install -m 755 cfake $(DESTDIR)$(PREFIX)/bin/cfake
+	install -m 644 modules/*.cmake $(DESTDIR)$(PREFIX)/share/cfake/modules/
+	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cmake
 
 clean:
-	rm -f $(OBJS) $(LUA_OBJS) cmake-repl .lua-flavour .lua-flavour.tmp
+	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) .lua-flavour .lua-flavour.tmp
 
 .PHONY: all install clean

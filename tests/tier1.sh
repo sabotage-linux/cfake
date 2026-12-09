@@ -1,11 +1,11 @@
 #!/bin/sh
 # Tier-1 bring-up harness. Usage (host or chroot):
 #   sh tests/tier1.sh <pkg> [extra -D...]
-# Configures with cmake-repl, builds (-j4), installs to a stage dir.
-# Env: REPL=/path/to/cmake-repl, SRCDIR=/path/to/sources, WORK=/tmp/..
+# Configures with cfake, builds (-j4), installs to a stage dir.
+# Env: REPL=/path/to/cfake, SRCDIR=/path/to/sources, WORK=/tmp/..
 set -eu
 PKG=$1; shift
-REPL=${REPL:-cmake-repl/cmake-repl}
+REPL=${REPL:-cfake/cfake}
 case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
 SRCDIR=${SRCDIR:?set SRCDIR}
 WORK=${WORK:-/tmp/tier1-$PKG}

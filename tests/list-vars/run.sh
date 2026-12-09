@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-REPL=${1:-cmake-repl/cmake-repl}
+REPL=${1:-cmake-repl/cfake}
 case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
 T=$(mktemp -d)
 mkdir -p "$T/src" "$T/b"
