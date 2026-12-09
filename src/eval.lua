@@ -7447,7 +7447,7 @@ def main():
             etag=hashlib.sha256(raw).hexdigest()
             byts="".join("0x%02x,"%b for b in raw)
             arrays+=f"static const unsigned char asset_{idx}[] = {{{byts}}};\n"
-            table+=f'    {{ "{rel}", asset_{idx}, sizeof(asset_{idx}), "\"{etag}\"", "{mime(rel)}" }},\n'
+            table+=f'    {{ "{rel}", asset_{idx}, sizeof(asset_{idx}), "\\"{etag}\\"", "{mime(rel)}" }},\n'
         has=1 if assets else 0
         def subst(tmpl, outpath):
             txt=open(tmpl).read()
