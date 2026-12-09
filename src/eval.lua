@@ -7697,6 +7697,9 @@ function repl_emit_files(srcdir, builddir)
       if _c.kind == "target" then for _, _o in ipairs(_c.byproducts or {}) do local _oo = tostring(_o); if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end; _gen[_oo] = true end end
     end
     if _gen[c2] or _gen[s] then return c2 end
+    -- byproduct sources: c2 relative to builddir may match a byproduct
+    -- recorded as absolute or builddir-relative. Check basename pool too.
+    for _g in pairs(_gen) do if basename(_g) == basename(s) and _g:sub(1, #builddir) == builddir then return builddir .. "/" .. s:gsub("^%.%/", "") end end
     if file_exists(c1) then return c1 end
     if file_exists(c2) then return c2 end
     -- generated or not-yet-created: prefer build dir if under binary pattern, else source
@@ -8570,13 +8573,22 @@ function repl_emit_files(srcdir, builddir)
             if _lst then for _, _g in ipairs(_lst) do if not _own_genouts[_g] then gdeps = gdeps .. " " .. _g end end end
           end
           for _g in pairs(_tsrc_gen) do
-            if generated[_g] and not _own_genouts[_g] and _g:sub(1, #rel_or_abs(builddir, t.dir_bin)) == rel_or_abs(builddir, t.dir_bin) then gdeps = gdeps .. " " .. _g end
+            if generated[_g] and not _own_genouts[_g] then gdeps = gdeps .. " " .. _g end
           end
         end
         local _odeps = deps_on_str(t)
         local _amoc = ""
         if t._automoc_out then _amoc = " " .. table.concat(t._automoc_out, " ") end
-        mk:write(obj .. ": " .. sp .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
+        -- Generated sources: emit the builddir-relative spelling too, so
+        -- make finds the byproduct rule (absolute = relative when run in
+        -- the build dir). Both spellings name the same file.
+        local _sp_rel = rel_or_abs(builddir, sp)
+        local _sp_disp = sp
+        if _sp_rel ~= sp and generated[_sp_rel] then
+          -- keep absolute for -c, add relative as order-only dep below via gdeps
+        end
+        local _sp_first = generated[_sp_rel] and _sp_rel or sp
+        mk:write(obj .. ": " .. _sp_first .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
         mk:write("\t$(Q)mkdir -p " .. odir .. "\n")
         local _src_std = (cls == "CXX") and _cxx_stdflag or ((cls == "C") and _c_stdflag or "")
         local _tag = (cls == "CXX") and "CXX" or ((cls == "C") and "CC" or "ASM")
