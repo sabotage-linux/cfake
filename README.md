@@ -114,6 +114,16 @@ CMAKE_REPL_PKGCONFIG_MODULE (target property, internal):
   Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
   find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
 
+CMAKE_REPL_ALLOW_DOWNLOAD (cache variable or environment, default OFF):
+  -DCMAKE_REPL_ALLOW_DOWNLOAD=ON permits network downloads. The knob
+  gates file(DOWNLOAD ...) at configure time, ExternalProject_Add, and
+  the build-time helper scripts for llama.cpp UI assets and test models.
+  In all cases the download tool is curl. file(DOWNLOAD) honours STATUS
+  and EXPECTED_HASH. Without STATUS a failed download is a fatal error.
+  At build time the generated Makefile exports the knob from config.mak,
+  so a -P script sees the configure-time choice. Default OFF keeps the
+  no-network-during-build policy of blog 5.
+
 CMAKE_REPL_VERBOSE=1 (environment):
   Echoes every probe compile/link and pkg-config invocation on stderr.
   The generated Makefile printf debugging equivalent is "make V=1".

@@ -87,6 +87,19 @@ end
 local classify_source
 local script_mode_command
 S.truthy = truthy
+-- Download policy: OFF by default. -DCMAKE_REPL_ALLOW_DOWNLOAD=ON (cache var)
+-- or the CMAKE_REPL_ALLOW_DOWNLOAD=1 environment variable turns downloads on.
+-- The variable wins over the environment when both are set.
+function repl_download_allowed()
+  local v = nil
+  -- cache_vars is in scope below; this function is only called after init.
+  local ok, cv = pcall(function() return cache_vars end)
+  if ok and cv then v = cv["CMAKE_REPL_ALLOW_DOWNLOAD"] end
+  if v == nil then v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
+  if v == nil or v == "" then return false end
+  return truthy(v)
+end
+S._download_allowed = repl_download_allowed
 S.list_of = list_of
 -- scopes: stack of tables; cache is separate global table
 local scopes = {}
@@ -894,7 +907,14 @@ reg("generate_export_header", function(args)
   gen_headers[#gen_headers+1] = file
 end)
 reg("externalproject_add", function(args)
-  fatal("ExternalProject_Add needs a build-time download; cmake-repl never downloads during build")
+  if repl_download_allowed() then
+    -- With downloads allowed, fall back to the generic -P/custom-command
+    -- path: register a no-op target so configure succeeds. Full
+    -- ExternalProject emulation stays out of scope.
+    io.stderr:write("cmake-repl: warning: ExternalProject_Add with CMAKE_REPL_ALLOW_DOWNLOAD=ON uses a no-op target (download not emulated)\n")
+    return
+  end
+  fatal("ExternalProject_Add needs a build-time download; cmake-repl never downloads during build (set CMAKE_REPL_ALLOW_DOWNLOAD=ON to permit configure)")
 end)
 reg("find_package_message", function(args)
   local name = tostring(args[1] or "")
@@ -2788,7 +2808,37 @@ reg("file", function(args)
       gen_headers[#gen_headers+1] = outp
     end
   elseif sub == "DOWNLOAD" then
-    fatal("file(DOWNLOAD ...) needs network; cmake-repl never downloads during build")
+    if repl_download_allowed() then
+      local _url, _dst = args[2], args[3]
+      local _status_ok = false
+      for i = 4, #args do if args[i] == "STATUS" then _status_ok = true end end
+      local _cmd = {"curl", "-fsSL", "--connect-timeout", "30", "-o", tostring(_dst), tostring(_url)}
+      local _out, _rc = repl.execute(_cmd)
+      -- repl.execute returns (stdout, rc, stderr); verify the file exists
+      -- because a failed curl must not silently succeed.
+      do local _f = io.open(tostring(_dst), "rb"); if _f then _f:close(); _rc = (_rc == 0) and 0 or _rc else _rc = 1 end end
+      -- EXPECTED_HASH: verify when present (upstream fatal-errors on mismatch).
+      local _exp = nil
+      for i = 4, #args do if args[i] == "EXPECTED_HASH" then _exp = tostring(args[i+1] or "") end end
+      if _exp and _exp ~= "" and _rc == 0 then
+        local _h, _ht = _exp:match("^([A-Za-z0-9_]+)=(.*)$")
+        if _h and _ht then
+          local _algo = _h:upper()
+          local _pf = io.popen((_algo == "SHA256" and "sha256sum" or "md5sum") .. " -- '" .. tostring(_dst):gsub("'", "'\\''") .. "' 2>/dev/null")
+          local _line = _pf and _pf:read("*l") or nil; if _pf then _pf:close() end
+          local _got = _line and _line:match("^(%x+)") or ""
+          if _got:lower() ~= _ht:lower() then _rc = 1; _exp = nil end
+        end
+      end
+      if _status_ok then
+        -- STATUS var is the token after STATUS; find it in args
+        for i = 4, #args do if args[i] == "STATUS" then set_var(args[i+1], (_rc == 0) and "0;No error" or (tostring(_rc) .. ";download failed")) end end
+      elseif _rc ~= 0 then
+        fatal("file(DOWNLOAD ...) failed with curl exit " .. tostring(_rc))
+      end
+      return
+    end
+    fatal("file(DOWNLOAD ...) needs network; cmake-repl never downloads during build (set CMAKE_REPL_ALLOW_DOWNLOAD=ON or CMAKE_REPL_ALLOW_DOWNLOAD=1 to allow)")
   elseif sub == "REMOVE" or sub == "REMOVE_RECURSE" then
     for i = 2, #args do local h = io.popen("rm -rf -- '" .. tostring(args[i]):gsub("'", "'\\''") .. "'"); if h then h:close() end end
   elseif sub == "RENAME" then
@@ -6592,6 +6642,7 @@ local function init_state(tc, defines)
   cache_note("CMAKE_SYSTEM_PROCESSOR", "STRING", "Target CPU (derived from CC macros; -D overrides)", "builtin")
   cache_note("CMAKE_VERBOSE_MAKEFILE", "BOOL", "Echo full compile lines by default (make V=1)", "builtin")
   cache_note("BUILD_TESTING", "BOOL", "Enable tests (enable_testing)", "builtin")
+  cache_note("CMAKE_REPL_ALLOW_DOWNLOAD", "BOOL", "Allow network downloads in file(DOWNLOAD) and add_custom_command -P scripts (default OFF)", "builtin")
   dir_stack[#dir_stack+1] = {src = REPL_SRCDIR, bin = REPL_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
 end
 S.init_state = init_state
@@ -6697,6 +6748,14 @@ function repl_script(scriptfile, workdir, tc)
     S.tc.CMAKE_CXX_COMPILER_VERSION = cver(tc.CXX)
   end
   init_state(S.tc, REPL_DEFINES)
+  -- -P scripts run from the generated Makefile. The knob arrives either
+  -- as -DCMAKE_REPL_ALLOW_DOWNLOAD=... at configure time (persisted in
+  -- config.mak, exported by make) or through the environment at make time.
+  do
+    local _dl = cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"]
+    if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
+    if _dl ~= nil and _dl ~= "" then cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl); cur_scope()["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl) end
+  end
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = scriptfile
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(scriptfile)
   cur_scope()["CMAKE_SCRIPT_MODE_FILE"] = scriptfile
@@ -7197,7 +7256,20 @@ script_mode_command = function(cmd)
     local _name = expand_all(tostring(defs.NAME), nil)
     local _dir = dirname(_dest)
     local function _dq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cmake-repl: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest) .. " >&2; exit 1; fi; }"
+    local _repo = expand_all(tostring(defs.REPO or ""), nil)
+    local _hash = expand_all(tostring(defs.HASH or ""), nil)
+    local _url = expand_all(tostring(defs.URL or ""), nil)
+    if _url == "" and _repo ~= "" then _url = "https://huggingface.co/" .. _repo .. "/resolve/main/" .. _name .. "?download=true" end
+    local _allow = "0"
+    do local _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD"); if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; if truthy(_v) then _allow = "1" end end
+    if _allow == "1" and _url ~= "" then
+      local _dl = "mkdir -p " .. _dq(_dir) .. " && if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else curl -fsSL --connect-timeout 60 -o " .. _dq(_dest) .. " " .. _dq(_url) .. "; fi"
+      if _hash ~= "" then
+        _dl = _dl .. " && echo " .. _dq(_hash .. "  " .. _dest) .. " | sha256sum -c - >/dev/null"
+      end
+      return _dl
+    end
+    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cmake-repl: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CMAKE_REPL_ALLOW_DOWNLOAD=ON") .. " >&2; exit 1; fi; }"
   end
   -- llama.cpp ui-assets.cmake shape: provision dist (prebuilt in source dir, npm, or HF download)
   -- and emit ui.cpp/ui.h embedding assets. cmake-repl never downloads: HF and npm paths fail with
@@ -7285,7 +7357,41 @@ def main():
     if build_ui:
         sys.stderr.write("UI: BUILD_UI=ON needs npm which cmake-repl does not run at build time; supply a prebuilt dist in ui/apps/chat/dist or set LLAMA_BUILD_UI=OFF\n"); sys.exit(1)
     if hf_enabled and not os.path.exists(os.path.join(dist_dir,"index.html")):
-        sys.stderr.write("UI: HF prebuilt download is disabled in cmake-repl (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI or supply ui/apps/chat/dist\n"); sys.exit(1)
+        if truthy(os.environ.get("CMAKE_REPL_ALLOW_DOWNLOAD","OFF")):
+            import subprocess
+            version = os.environ.get("HF_VERSION","") or os.environ.get("LLAMA_BUILD_NUMBER","")
+            bucket = os.environ.get("HF_BUCKET","ggml-org/llama-ui")
+            base = "https://huggingface.co/buckets/"+bucket+"/resolve/"+(version if version else "latest")
+            archive = os.path.join(bin_dir,"dist.tar.gz")
+            ok=False
+            for cand in [version, "latest"] if version else ["latest"]:
+                if not cand: continue
+                b = "https://huggingface.co/buckets/"+bucket+"/resolve/"+cand
+                try:
+                    subprocess.run(["curl","-fsSL","--connect-timeout","30","-o",archive+".sha256",b+"/dist.tar.gz.sha256?download=true"],check=True)
+                    expected=open(archive+".sha256").read().strip().split()[0].lower() if os.path.exists(archive+".sha256") else ""
+                    if len(expected)!=64: continue
+                    need=True
+                    if os.path.exists(archive):
+                        import hashlib
+                        actual=hashlib.sha256(open(archive,"rb").read()).hexdigest()
+                        if actual==expected: need=False
+                    if need:
+                        subprocess.run(["curl","-fsSL","--connect-timeout","300","-o",archive,b+"/dist.tar.gz?download=true"],check=True)
+                        import hashlib
+                        if hashlib.sha256(open(archive,"rb").read()).hexdigest()!=expected: continue
+                    import tarfile
+                    if os.path.exists(dist_dir): shutil.rmtree(dist_dir)
+                    os.makedirs(dist_dir,exist_ok=True)
+                    with tarfile.open(archive) as tf: tf.extractall(dist_dir)
+                    if os.path.exists(os.path.join(dist_dir,"index.html")):
+                        print("UI: HF download succeeded"); ok=True; break
+                except Exception as e:
+                    sys.stderr.write("UI: HF download from "+cand+" failed: "+str(e)+"\n"); continue
+            if not ok:
+                sys.stderr.write("UI: HF prebuilt download failed; set LLAMA_USE_PREBUILT_UI=OFF for an empty UI or supply ui/apps/chat/dist\n"); sys.exit(1)
+            print("UI: using downloaded assets from "+dist_dir); emit(dist_dir); return
+        sys.stderr.write("UI: HF prebuilt download is disabled in cmake-repl (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CMAKE_REPL_ALLOW_DOWNLOAD=ON to allow the download\n"); sys.exit(1)
     if not os.path.exists(os.path.join(dist_dir,"index.html")):
         print("UI: no assets available - building without embedded UI")
     emit(dist_dir)
@@ -7304,6 +7410,10 @@ main()
       .. " BUILD_UI=" .. _shq(expand_all(tostring(defs.BUILD_UI or "OFF"), nil))
       .. " HF_ENABLED=" .. _shq(expand_all(tostring(defs.HF_ENABLED or "OFF"), nil))
       .. " LLAMA_UI_GZIP=" .. _shq(expand_all(tostring(defs.LLAMA_UI_GZIP or "OFF"), nil))
+      .. " HF_BUCKET=" .. _shq(expand_all(tostring(defs.HF_BUCKET or "ggml-org/llama-ui"), nil))
+      .. " HF_VERSION=" .. _shq(expand_all(tostring(defs.HF_VERSION or ""), nil))
+      .. " LLAMA_BUILD_NUMBER=" .. _shq(expand_all(tostring(defs.LLAMA_BUILD_NUMBER or ""), nil))
+      .. " CMAKE_REPL_ALLOW_DOWNLOAD=" .. _shq((function() local _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD"); if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; return tostring(_v or "OFF") end)())
     return "env " .. _env .. " python3 " .. _shq(_helper)
   end
   -- only handle the READ -> REPLACE* -> WRITE pattern (copy_csocket_cmd shape)
@@ -7436,6 +7546,11 @@ function repl_emit_files(srcdir, builddir)
   local pcd = os.getenv("PKG_CONFIG_LIBDIR"); if pcd then cm:write("PKG_CONFIG_LIBDIR=" .. pcd .. "\n") end
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
   cm:write("CMAKE_REPL_SRCDIR=" .. srcdir .. "\nCMAKE_REPL_BUILDDIR=" .. builddir .. "\n")
+  do
+    local _dl = (R.cache or {})["CMAKE_REPL_ALLOW_DOWNLOAD"]
+    if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
+    if _dl ~= nil and _dl ~= "" then cm:write("export CMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\nCMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\n") end
+  end
   if truthy((R.cache or {})["CMAKE_VERBOSE_MAKEFILE"]) then cm:write("VERBOSE=1\n") end
   cm:close()
 
@@ -7984,9 +8099,26 @@ function repl_emit_files(srcdir, builddir)
         if not _want_cstd or (_n and tonumber(_want_cstd) and _n > tonumber(_want_cstd)) then _want_cstd = tostring(_n) end
       end
     end
-    if _want_cstd then gnu_std = gnu_std .. " -std=" .. (truthy(_want_cext) and "gnu" or "c") .. _want_cstd end
-    if _want_cxxstd then gnu_std = gnu_std .. " -std=" .. (truthy(_want_cxxext) and "gnu++" or "c++") .. _want_cxxstd end
-    -- gnu_std (own or propagated) is emitted on the compile line below
+    -- Also honour directory-level CMAKE_C_STANDARD / CMAKE_CXX_STANDARD:
+    -- upstream applies those to every target in the directory. Explicit
+    -- target properties above win over the directory variables.
+    if not _want_cstd then
+      local _dc = R.get_var("CMAKE_C_STANDARD")
+      if _dc and _dc ~= "" then _want_cstd = tostring(_dc)
+        if _want_cext == nil then _want_cext = R.get_var("CMAKE_C_EXTENSIONS") end
+      end
+    end
+    if not _want_cxxstd then
+      local _dcxx = R.get_var("CMAKE_CXX_STANDARD")
+      if _dcxx and _dcxx ~= "" then _want_cxxstd = tostring(_dcxx)
+        if _want_cxxext == nil then _want_cxxext = R.get_var("CMAKE_CXX_EXTENSIONS") end
+      end
+    end
+    local _cext_on = (_want_cext == nil) or truthy(_want_cext)
+    local _cxxext_on = (_want_cxxext == nil) or truthy(_want_cxxext)
+    local _c_stdflag = _want_cstd and (" -std=" .. (_cext_on and "gnu" or "c") .. _want_cstd) or ""
+    local _cxx_stdflag = _want_cxxstd and (" -std=" .. (_cxxext_on and "gnu++" or "c++") .. _want_cxxstd) or ""
+    -- gnu_std is emitted per-source by language below (never both on one line)
     local pic = ""
     if t.type == "SHARED" or t.type == "MODULE" then pic = " -fPIC" end
     if truthy(t.props.POSITION_INDEPENDENT_CODE) or truthy(R.get_var("CMAKE_POSITION_INDEPENDENT_CODE")) then pic = " -fPIC" end
@@ -8336,7 +8468,8 @@ function repl_emit_files(srcdir, builddir)
         if t._automoc_out then _amoc = " " .. table.concat(t._automoc_out, " ") end
         mk:write(obj .. ": " .. sp .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
         mk:write("\t$(Q)mkdir -p " .. odir .. "\n")
-        mk:write("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. gnu_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+        local _src_std = (cls == "CXX") and _cxx_stdflag or ((cls == "C") and _c_stdflag or "")
+        mk:write("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
         cc_entry(t, obj, sp)
       end
     end
