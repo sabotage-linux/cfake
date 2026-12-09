@@ -1,6 +1,10 @@
 -- cmake-repl evaluator (Lua 5.2). Implements CMake language on top of repl.* C probes.
 -- State: S = { vars (cache), scopes, targets, installs, customs, tests, defines, tc }
 local S = {}
+local _prof_t0 = os.clock()
+local function prof(mark)
+  if os.getenv("CMAKE_REPL_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
+end
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
   seen = seen or {}; if seen[v] then return seen[v] end
@@ -673,7 +677,7 @@ reg("cmake_parse_arguments", function(args, node)
       end
     end
   end
-  if os.getenv("CMAKE_REPL_DEBUG_TARGETS") and prefix == "arg" then
+  if os.getenv("CMAKE_REPL_DEBUG_CPAARG") and (prefix == "arg" or prefix == "ARG") then
     io.stderr:write("DBG CPA arg values=[" .. table.concat(values, "|") .. "]\n")
   end
   local optstate, onestate, multistate = {}, {}, {}
@@ -1206,12 +1210,12 @@ local function eval_condition(args, qflags)
       local n = tostring(nextarg())
       return target_visible_from(n, (cur_dir() and cur_dir().src) or "")
     elseif up == "EXISTS" then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
-    elseif up == "IS_DIRECTORY" then local p = tostring(nextarg()); local ok = false; local h = io.popen("test -d '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o:find("y") ~= nil
+    elseif up == "IS_DIRECTORY" then local p = tostring(nextarg()); if repl.is_dir then return repl.is_dir(p) end; local h = io.popen("test -d '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o:find("y") ~= nil
     elseif up == "IS_ABSOLUTE" then local p = tostring(nextarg()); local v2 = get_var(p) or p; return tostring(v2):sub(1,1) == "/"
-    elseif up == "IS_SYMLINK" then local p = tostring(nextarg()); local h = io.popen("test -L '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_READABLE" then local p = tostring(nextarg()); local h = io.popen("test -r '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_WRITABLE" then local p = tostring(nextarg()); local h = io.popen("test -w '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_EXECUTABLE" then local p = tostring(nextarg()); local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_SYMLINK" then local p = tostring(nextarg()); if repl.is_symlink then return repl.is_symlink(p) end; local h = io.popen("test -L '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_READABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "r") end; local h = io.popen("test -r '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_WRITABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "w") end; local h = io.popen("test -w '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_EXECUTABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "x") end; local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "POLICY" then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
     elseif up == "BOOL" then local v = nextarg(); return truthy(v)
     elseif up == "TEST" and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
@@ -2289,25 +2293,40 @@ end)
 
 -- file()
 local function ls_glob(pattern)
-  -- use shell glob via io.popen with ls? Avoid: use find via popen "ls -d pattern 2>/dev/null"
+  local out = {}
+  if repl.glob then
+    local tab = repl.glob(pattern)
+    if tab then for i = 1, #tab do out[i] = (tostring(tab[i]):gsub("/%./", "/"):gsub("/%.$", "")) end end
+    return out
+  end
   local q = pattern:gsub("'", "'\\''")
   local h = io.popen("ls -d -- " .. q .. " 2>/dev/null")
-  local out = {}
   if h then for line in h:lines() do out[#out+1] = (line:gsub("/%./", "/"):gsub("/%.$", "")) end; h:close() end
   return out
 end
-file_exists = function(p) local f = io.open(p, "r"); if not f then return false end; local ok = f:read(0); f:close(); return ok ~= nil end
+file_exists = function(p) if repl.file_exists then return repl.file_exists(p) end local f = io.open(p, "r"); if not f then return false end; local ok = f:read(0); f:close(); return ok ~= nil end
 local function is_dir(p)
+  if repl.is_dir then return repl.is_dir(p) end
   local h = io.popen("test -d '" .. tostring(p):gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
 end
+local _mkdir_done = {}
 local function mkdir_p2(p)
-  local q = tostring(p):gsub("'", "'\\''")
+  p = tostring(p)
+  if _mkdir_done[p] then return end
+  _mkdir_done[p] = true
+  if repl.mkdir_p then repl.mkdir_p(p); return end
+  local q = p:gsub("'", "'\\''")
   local h = io.popen("mkdir -p -- '" .. q .. "'"); if h then h:close() end
 end
+local _read_cache = {}
 read_all = function(p)
-  local f = io.open(p, "r"); if not f then return nil end; local s = f:read("*a"); f:close(); return s
+  local _c = _read_cache[p]
+  if _c ~= nil then if _c == false then return nil else return _c end end
+  local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close(); _read_cache[p] = s; return s
 end
+local function read_cache_invalidate(p) _read_cache[p] = nil end
 local function write_all(p, s)
+  read_cache_invalidate(p)
   local d = dirname(p); if d ~= "." then mkdir_p2(d) end
   local f = io.open(p, "w"); if f then f:write(s); f:close(); return true end; return false
 end
@@ -2462,11 +2481,11 @@ reg("file", function(args)
   elseif sub == "WRITE" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
     write_all(path, (table.concat(parts, ""):gsub("\001", ";")))
-    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then gen_headers[#gen_headers+1] = tostring(path) end
+    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "APPEND" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    local f = io.open(path, "a"); if f then f:write((table.concat(parts, ""):gsub("\001", ";"))); f:close() end
-    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then gen_headers[#gen_headers+1] = tostring(path) end
+    local f = io.open(path, "a"); if f then f:write((table.concat(parts, ""):gsub("\001", ";"))); f:close() end; read_cache_invalidate(path)
+    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "READ" then
     local path, outvar = args[2], args[3]
     local data = read_all(path) or ""
@@ -4109,6 +4128,7 @@ reg_check("check_library_exists", function(args)
   end
   local _extra = req_extra()
   local ok = repl.probe_link(false, code, libs .. (_extra ~= "" and (" " .. _extra) or ""))
+  if os.getenv("CMAKE_REPL_DEBUG_TARGETS") then io.stderr:write("DBG check_library_exists lib=" .. tostring(lib) .. " func=" .. tostring(func) .. " var=" .. tostring(var) .. " ok=" .. tostring(ok) .. " extra=[" .. _extra .. "]\n") end
   set_check_result(var, ok and "1" or "")
 end)
 reg_check("check_variable_exists", function(args)
@@ -5294,8 +5314,12 @@ local function find_module_file(name)
   do
     local _croot = get_var("CMAKE_ROOT")
     if _croot and _croot ~= "" then dirs[#dirs+1] = tostring(_croot) .. "/Modules" end
-    local _h = io.popen("ls -d /opt/cmake/share/cmake-*/Modules /usr/share/cmake-*/Modules /usr/local/share/cmake-*/Modules 2>/dev/null | sort")
-    if _h then for _ln in _h:lines() do if _ln ~= "" then dirs[#dirs+1] = _ln end end; _h:close() end
+    if not S._sys_module_dirs then
+      S._sys_module_dirs = {}
+      local _h = io.popen("ls -d /opt/cmake/share/cmake-*/Modules /usr/share/cmake-*/Modules /usr/local/share/cmake-*/Modules 2>/dev/null | sort")
+      if _h then for _ln in _h:lines() do if _ln ~= "" then S._sys_module_dirs[#S._sys_module_dirs+1] = _ln end end; _h:close() end
+    end
+    for _, _ln in ipairs(S._sys_module_dirs) do dirs[#dirs+1] = _ln end
   end
   if name:find("/", 1, true) then
     -- relative include like cmake/GNUInstallDirs.cmake or ./Foo.cmake : try cwd src then as-is
@@ -5808,9 +5832,16 @@ local function find_kind(args, kind)
     for _, n in ipairs(names) do
       local code = "#include <" .. tostring(n) .. ">\nint main(void){return 0;}\n"
       if repl.probe_compile(false, code, "") then
-        set_var(var, ""); cur_scope()[var] = ""
-        -- find_path sets the dir; empty means "found via default search" — use "." sentinel handled by emitter (skip -I)
+        local _stem = tostring(n):gsub("%.h$", "")
+        local _found_dir = nil
+        for _, _pkg in ipairs({_stem, "lib" .. _stem, tostring(var):lower():gsub("_include.*$", ""):gsub("_path$", ""), tostring(var):lower()}) do
+          local _pc = pkg_try(_pkg)
+          if _pc then for _tok in _pc:gmatch("%S+") do if _tok:sub(1,2) == "-I" and file_exists(_tok:sub(3) .. "/" .. tostring(n)) then _found_dir = _tok:sub(3); break end end end
+          if _found_dir then break end
+        end
+        if _found_dir then set_var(var, _found_dir); cur_scope()[var] = _found_dir; return end
         set_var(var, ".")
+        cur_scope()[var] = "."
         return
       end
     end
@@ -6113,6 +6144,8 @@ local function init_state(tc, defines)
   local _is_apple = (_sysname == "Darwin")
   local _is_win = (_sysname == "Windows" or _sysname == "CYGWIN" or _sysname == "MSYS")
   local _is_unix = not (_sysname == "Windows" or _sysname == "DOS" or _sysname == "OS2")
+  root["CMAKE_HOST_UNIX"] = (root["CMAKE_HOST_SYSTEM_NAME"] ~= "Windows" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "MSYS" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "CYGWIN") and "1" or "0"
+  root["CMAKE_HOST_WIN32"] = (root["CMAKE_HOST_SYSTEM_NAME"] == "Windows" or root["CMAKE_HOST_SYSTEM_NAME"] == "CYGWIN" or root["CMAKE_HOST_SYSTEM_NAME"] == "MSYS") and "1" or "0"
   root["UNIX"] = _is_unix and "TRUE" or "FALSE"
   root["APPLE"] = _is_apple and "TRUE" or "FALSE"
   root["WIN32"] = _is_win and "TRUE" or "FALSE"
@@ -6241,6 +6274,7 @@ function repl_main(srcdir, builddir, tc)
     else error(res) end
   end
   if S.send_error then error("cmake-repl: SEND_ERROR occurred") end
+  prof("eval-done")
   -- expose results to C emitter via globals
   _G.REPL_RESULT = {
     targets = targets, target_order = target_order, alias_map = alias_map,
@@ -6344,6 +6378,10 @@ function shell_quote(s)
   if #parts == 0 then return "''" end
   return table.concat(parts, "")
 end
+local function shell_quote_recipe(s)
+  local q = shell_quote(s)
+  return q:gsub("%$", "$$$$")
+end
 local function norm_slash_dot(s)
   s = tostring(s)
   while #s > 1 and s:sub(-2) == "/." do s = s:sub(1, -3) end
@@ -6383,7 +6421,9 @@ local function dedupe_list(t)
 end
 -- expand $<...> in a flags context for a given target: returns list of tokens
 -- Collect INTERFACE/PUBLIC includes/defines/opts propagated from linked targets.
+local _collect_cache = {}
 local function collect_link_interface(t)
+  if _collect_cache[t.name] then local _c = _collect_cache[t.name]; return _c[1], _c[2], _c[3], _c[4] end
   local incs, defs, opts, stds = {}, {}, {}, {}
   local seen = {}
   local function visit(lt)
@@ -6425,6 +6465,7 @@ local function collect_link_interface(t)
     local rt = targets[resolve_target(lo)]
     if rt then visit(rt) end
   end
+  _collect_cache[t.name] = {incs, defs, opts, stds}
   return incs, defs, opts, stds
 end
 local function deps_on_str(t)
@@ -6542,10 +6583,15 @@ local function link_closure(t, seen_targets, out, outdirs)
     local resolved = resolve_target(lo)
     local lt = targets[resolved]
     if lt and not lt.imported then
-      if not seen_targets[resolved] then
-        seen_targets[resolved] = true
+      local _prev = seen_targets[resolved]
+      if not _prev then
+        seen_targets[resolved] = 1
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
         link_closure(lt, seen_targets, out, outdirs)
+      elseif lt.type == "STATIC" then
+        seen_targets[resolved] = _prev + 1
+        out[#out+1] = "$(" .. resolved .. "_OUT)"
+        if _prev < 8 then link_closure(lt, seen_targets, out, outdirs) end
       end
     elseif lt and lt.imported then
       emit_imported_links(lt, lo, out, {})
@@ -6884,6 +6930,7 @@ main()
   return "sed " .. table.concat(sedargs, " ") .. " " .. shq(srcfile) .. " > " .. shq(dstfile)
 end
 function repl_emit_files(srcdir, builddir)
+  prof("emit-start")
   local R = REPL_RESULT
   local tc = R.tc or repl.toolchain()
   local prefix = R.get_var("CMAKE_INSTALL_PREFIX") or ""
@@ -7185,6 +7232,7 @@ function repl_emit_files(srcdir, builddir)
     end
   end
   mk:write("\n")
+  prof("emit-pre-customs")
   -- custom command OUTPUT rules first (so objects can depend on them)
   local generated = {} -- rel path -> true (custom outputs + configure_file outputs)
   for _, g in ipairs(R.gen_headers or {}) do generated[rel_or_abs(builddir, g)] = true end
@@ -7211,6 +7259,19 @@ function repl_emit_files(srcdir, builddir)
       end
     end
   end
+  -- header-scan indexes (built once): basename -> generated paths, unique generated dirs
+  local _gen_by_base = {}
+  local _gen_dirs_list = {}
+  local _gen_dirs_seen = {}
+  for _g in pairs(generated) do
+    local _b = basename(_g)
+    _gen_by_base[_b] = _gen_by_base[_b] or {}
+    _gen_by_base[_b][#_gen_by_base[_b]+1] = _g
+    local _gd = _g
+    if _gd:sub(1,1) ~= "/" then _gd = builddir .. "/" .. _gd end
+    _gd = dirname(_gd)
+    if not _gen_dirs_seen[_gd] then _gen_dirs_seen[_gd] = true; _gen_dirs_list[#_gen_dirs_list+1] = _gd end
+  end
   -- directory flags lookup: find dir record by src path
   local function dir_for(t)
     for _, d in ipairs(dir_stack) do end
@@ -7221,10 +7282,9 @@ function repl_emit_files(srcdir, builddir)
   -- Fallback: use scope-level CMAKE_C_FLAGS etc from tc; directory defines/includes are
   -- additionally captured via _dir_rec when add_* was called (see eval: t._dir_rec set below if present).
   local function recipe_escape(s)
-    -- $'...' segments from shell_quote must survive make expansion: $ -> $$
-    -- Raw newlines should no longer occur (shell_quote encodes them); keep continuation as safety.
-    return (tostring(s):gsub("%$'", "$$'")):gsub("\n", "\\\n")
+    return tostring(s):gsub("\n", "\\\n")
   end
+  local function esc_dollars(s) return tostring(s):gsub("%$", "$$$$") end
   local function map_command_first(e)
     local rt = targets[resolve_target(e)]
     if rt and not rt.imported and rt.type ~= "INTERFACE" then
@@ -7299,13 +7359,13 @@ function repl_emit_files(srcdir, builddir)
               if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then
                 parts[#parts+1] = _e
               else
-                parts[#parts+1] = shell_quote(_e)
+                parts[#parts+1] = shell_quote_recipe(_e)
               end
             end
             segcmds[#segcmds+1] = table.concat(parts, " ")
           end
         end
-        if #segcmds > 0 then mk:write("\t$(Q)" .. wd .. recipe_escape(table.concat(segcmds, " && ")) .. "\n") end
+        if #segcmds > 0 then mk:write("\t$(Q)" .. wd .. recipe_escape(esc_dollars(table.concat(segcmds, " && "))) .. "\n") end
       end
       mk:write("\n")
     elseif c.kind == "target" then
@@ -7334,7 +7394,7 @@ function repl_emit_files(srcdir, builddir)
           if #_seg > 0 then
             local _sc = script_mode_command(_seg)
             if _sc then
-              mk:write("\t$(Q)" .. _twd .. recipe_escape(_sc) .. "\n")
+              mk:write("\t$(Q)" .. _twd .. recipe_escape(esc_dollars(_sc)) .. "\n")
             else
               local _parts = {}
               if tostring(_seg[2] or "") == "ARGS" and (tostring(_seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(_seg[1] or ""):match("/cmake%-repl$") or tostring(_seg[1] or "") == "cmake-repl" or tostring(_seg[1] or "") == "cmake") then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
@@ -7343,7 +7403,7 @@ function repl_emit_files(srcdir, builddir)
                 local _e = expand_all(tostring(_a), nil)
                 if _first2 then _e = map_command_first(_e); _first2 = false end
                 if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then _parts[#_parts+1] = _e
-                else _parts[#_parts+1] = shell_quote(_e) end
+                else _parts[#_parts+1] = shell_quote_recipe(_e) end
               end
               mk:write("\t$(Q)" .. _twd .. recipe_escape(table.concat(_parts, " ")) .. "\n")
             end
@@ -7365,7 +7425,7 @@ function repl_emit_files(srcdir, builddir)
         for _, _seg4 in ipairs(_segs4) do
           local _sc = script_mode_command(_seg4)
           if _sc then
-            mk:write("\t$(Q)" .. _wd .. recipe_escape(_sc) .. "\n")
+            mk:write("\t$(Q)" .. _wd .. recipe_escape(esc_dollars(_sc)) .. "\n")
           elseif _seg4 and #_seg4 > 0 then
             local _parts4 = {}
             local _first4 = true
@@ -7373,7 +7433,7 @@ function repl_emit_files(srcdir, builddir)
               local _e4 = expand_all(tostring(_a4), nil)
               if _first4 then _e4 = map_command_first(_e4); _first4 = false end
               if _e4 == ">" or _e4 == ">>" or _e4 == "<" or _e4 == "&&" or _e4 == "||" or _e4 == "|" or _e4 == ";" or _e4:sub(1,1) == ">" or _e4:sub(1,1) == "<" then _parts4[#_parts4+1] = _e4
-              else _parts4[#_parts4+1] = shell_quote(_e4) end
+              else _parts4[#_parts4+1] = shell_quote_recipe(_e4) end
             end
             mk:write("\t$(Q)" .. _wd .. recipe_escape(table.concat(_parts4, " ")) .. "\n")
           end
@@ -7399,8 +7459,12 @@ function repl_emit_files(srcdir, builddir)
       mk:write(".PHONY: " .. t.name .. "\n\n")
     end
   end
+  prof("emit-pre-objects")
   -- object + link rules
+  local _obj_i = 0
   for _, t in ipairs(real_targets) do
+    _obj_i = _obj_i + 1
+    if os.getenv("CMAKE_REPL_PROFILE") and (_obj_i % 200 == 0 or _obj_i == 1) then io.stderr:write("PROFILE objects " .. _obj_i .. "/" .. #real_targets .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. " cur=" .. t.name .. "\n") end
     local host = host_of_target(t)
     local is_cxx_t = (t.lang == "CXX")
     if not is_cxx_t then
@@ -7600,14 +7664,18 @@ function repl_emit_files(srcdir, builddir)
         local odir = dirname(obj)
         local comp = host and (cls == "CXX" and "$(HOSTCXX)" or "$(HOSTCC)") or (cls == "CXX" and "$(CXX)" or "$(CC)")
         local uflags = cls == "CXX" and "$(CXXFLAGS)" or "$(CFLAGS)"
-        local incflags = ""
-        for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then incflags = incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
-        for _, d in ipairs(incs) do
-          if d == "" then -- skip empty (spurious -I with next arg eaten)
-          elseif d == "." then incflags = incflags .. " -I" .. (t.dir_src)
-          elseif norm_slash_dot(d) ~= d then incflags = incflags .. " -I" .. make_escape(norm_slash_dot(d))
-          elseif d:sub(1,1) == "/" or d:find("/", 1, true) then incflags = incflags .. " -I" .. make_escape(d)
-          else incflags = incflags .. " -I" .. make_escape(d) end
+        local incflags = t._incflags_cache
+        if incflags == nil then
+          incflags = ""
+          for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then incflags = incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
+          for _, d in ipairs(incs) do
+            if d == "" then -- skip empty (spurious -I with next arg eaten)
+            elseif d == "." then incflags = incflags .. " -I" .. (t.dir_src)
+            elseif norm_slash_dot(d) ~= d then incflags = incflags .. " -I" .. make_escape(norm_slash_dot(d))
+            elseif d:sub(1,1) == "/" or d:find("/", 1, true) then incflags = incflags .. " -I" .. make_escape(d)
+            else incflags = incflags .. " -I" .. make_escape(d) end
+          end
+          t._incflags_cache = incflags
         end
         local defflags = ""
         do
@@ -7702,21 +7770,25 @@ function repl_emit_files(srcdir, builddir)
           end
         end
         -- generated headers this source actually includes (header scan; blanket deps create generator cycles)
-        local _own_genouts = {}
-        for _, _c in ipairs(R.customs or {}) do
-          if _c.kind == "output" then
-            local _segs3 = _c.segments
-            if not _segs3 or #_segs3 == 0 then _segs3 = {_c.command} end
-            for _, _sg in ipairs(_segs3) do
-              if _sg and _sg[1] and resolve_target(expand_all(tostring(_sg[1]), nil)) == t.name then
-                for _, _o in ipairs(_c.outputs or {}) do
-                  local _oo = tostring(_o)
-                  if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end
-                  _own_genouts[rel_or_abs(builddir, _oo)] = true
+        local _own_genouts = t._own_genouts
+        if not _own_genouts then
+          _own_genouts = {}
+          for _, _c in ipairs(R.customs or {}) do
+            if _c.kind == "output" then
+              local _segs3 = _c.segments
+              if not _segs3 or #_segs3 == 0 then _segs3 = {_c.command} end
+              for _, _sg in ipairs(_segs3) do
+                if _sg and _sg[1] and resolve_target(expand_all(tostring(_sg[1]), nil)) == t.name then
+                  for _, _o in ipairs(_c.outputs or {}) do
+                    local _oo = tostring(_o)
+                    if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end
+                    _own_genouts[rel_or_abs(builddir, _oo)] = true
+                  end
                 end
               end
             end
           end
+          t._own_genouts = _own_genouts
         end
         local gdeps = ""
         do
@@ -7736,38 +7808,77 @@ function repl_emit_files(srcdir, builddir)
             if _tsa:sub(1,1) ~= "/" then _tsa = t.dir_bin .. "/" .. _tsa end
             _tsrc_gen[rel_or_abs(builddir, _tsa)] = true
           end
-          -- transitive local-header includes (bounded fixpoint)
+          _hdr_cache = _hdr_cache or {}
+          -- transitive local-header includes (bounded fixpoint, memoized per target+header)
           do
-            local _seen_hdr = {}
-            for _round = 1, 4 do
-              local _newnames = {}
-              for _inc in pairs(_incnames) do
-                if not _seen_hdr[_inc] then
-                  _seen_hdr[_inc] = true
-                  local _canddirs = {t.dir_src, t.dir_bin}
-                  for _, _d in ipairs(dir_incs) do _canddirs[#_canddirs+1] = tostring(_d) end
-                  for _g in pairs(generated) do local _gd = dirname(_g); if _gd:sub(1,1) ~= "/" then _gd = builddir .. "/" .. _gd end; _canddirs[#_canddirs+1] = _gd end
-                  for _, _d in ipairs(incs) do if tostring(_d):sub(1,1) == "/" then _canddirs[#_canddirs+1] = tostring(_d) end end
-                  for _, _canddir in ipairs(_canddirs) do
-                    local _hp = read_all(_canddir .. "/" .. _inc)
-                    if _hp then
-                      for _inc2 in _hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _newnames[_inc2] = true; _newnames[basename(_inc2)] = true end
-                      for _inc2 in _hp:gmatch("#%s*include%s*<([^>]+)>") do _newnames[_inc2] = true; _newnames[basename(_inc2)] = true end
-                      break
+            local _canddirs = {t.dir_src, t.dir_bin}
+            for _, _d in ipairs(dir_incs) do _canddirs[#_canddirs+1] = tostring(_d) end
+            for _, _gd in ipairs(_gen_dirs_list) do _canddirs[#_canddirs+1] = _gd end
+            for _, _d in ipairs(incs) do if tostring(_d):sub(1,1) == "/" then _canddirs[#_canddirs+1] = tostring(_d) end end
+            _hdr_direct = _hdr_direct or {}
+            _hdr_closure = _hdr_closure or {}
+            local _tcache = _hdr_closure[t.name]
+            if not _tcache then _tcache = {}; _hdr_closure[t.name] = _tcache end
+            local function _resolve(inc)
+              for _, _canddir in ipairs(_canddirs) do
+                local _hpath = _canddir .. "/" .. inc
+                local _hp = _hdr_cache[_hpath]
+                if _hp == nil then _hp = read_all(_hpath); _hdr_cache[_hpath] = _hp or false end
+                if _hp and _hp ~= false then return _hpath, _hp end
+              end
+              return nil
+            end
+            local function _direct_of(hpath, hp)
+              local _dn = _hdr_direct[hpath]
+              if not _dn then
+                _dn = {}
+                for _i2 in hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _dn[#_dn+1] = _i2 end
+                for _i2 in hp:gmatch("#%s*include%s*<([^>]+)>") do _dn[#_dn+1] = _i2 end
+                _hdr_direct[hpath] = _dn
+              end
+              return _dn
+            end
+            local function _closure_of(hpath, hp)
+              local _c = _tcache[hpath]
+              if _c then return _c end
+              _c = {}
+              local _stack = {}
+              for _, _i2 in ipairs(_direct_of(hpath, hp)) do _stack[#_stack+1] = _i2 end
+              local _vis = {}
+              while #_stack > 0 do
+                local _n = table.remove(_stack)
+                if not _vis[_n] then
+                  _vis[_n] = true
+                  _c[_n] = true; _c[basename(_n)] = true
+                  local _p2, _hp2 = _resolve(_n)
+                  if _p2 then
+                    local _sub = _tcache[_p2]
+                    if _sub then
+                      for _k in pairs(_sub) do _c[_k] = true end
+                    else
+                      for _, _i3 in ipairs(_direct_of(_p2, _hp2)) do if not _vis[_i3] then _stack[#_stack+1] = _i3 end end
                     end
                   end
                 end
               end
-              local _added = false
-              for _k in pairs(_newnames) do if not _incnames[_k] then _incnames[_k] = true; _added = true end end
-              if not _added then break end
+              _tcache[hpath] = _c
+              return _c
+            end
+            local _init = {}
+            for _k in pairs(_incnames) do _init[#_init+1] = _k end
+            for _, _inc in ipairs(_init) do
+              local _hpath, _hp = _resolve(_inc)
+              if _hpath then
+                for _k in pairs(_closure_of(_hpath, _hp)) do _incnames[_k] = true end
+              end
             end
           end
-          for g, _ in pairs(generated) do
-            if not _own_genouts[g] then
-              if _incnames[basename(g)] then gdeps = gdeps .. " " .. g
-              elseif _tsrc_gen[g] and g:sub(1, #rel_or_abs(builddir, t.dir_bin)) == rel_or_abs(builddir, t.dir_bin) then gdeps = gdeps .. " " .. g end
-            end
+          for _incn in pairs(_incnames) do
+            local _lst = _gen_by_base[basename(_incn)]
+            if _lst then for _, _g in ipairs(_lst) do if not _own_genouts[_g] then gdeps = gdeps .. " " .. _g end end end
+          end
+          for _g in pairs(_tsrc_gen) do
+            if generated[_g] and not _own_genouts[_g] and _g:sub(1, #rel_or_abs(builddir, t.dir_bin)) == rel_or_abs(builddir, t.dir_bin) then gdeps = gdeps .. " " .. _g end
           end
         end
         local _odeps = deps_on_str(t)
@@ -8049,7 +8160,9 @@ function repl_emit_files(srcdir, builddir)
   end
   iw("\n")
   if cc_json then cc_json:write("\n]\n"); cc_json:close() end
+  prof("emit-pre-close")
   mk:close()
+  prof("emit-done")
 
   -- ---------- EXPORT files (Q6): description only, no baked paths ----------
   local function pkg_module_for_target(t, tn)

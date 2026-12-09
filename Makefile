@@ -5,7 +5,7 @@
 # Makefile only needs CC, CFLAGS, CPPFLAGS, LDFLAGS from the environment.
 
 CC ?= cc
-CFLAGS ?= -O2 -g
+CFLAGS ?= -O3 -g
 CPPFLAGS ?=
 LDFLAGS ?=
 PREFIX ?= /usr/local

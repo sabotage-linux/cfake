@@ -7,6 +7,8 @@
 #include <libgen.h>
 #include <sys/wait.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <glob.h>
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -60,6 +62,57 @@ static int l_probe_flag(lua_State *L) {
   int is_cxx = lua_toboolean(L, 1);
   const char *flag = luaL_optstring(L, 2, "");
   lua_pushboolean(L, probe_flag_ok(tc, is_cxx, flag));
+  return 1;
+}
+static void mkdir_p_c(const char *path) {
+  if (!path || !*path) return;
+  char buf[4096]; size_t n = strlen(path); if (n >= sizeof buf) return;
+  memcpy(buf, path, n + 1);
+  for (size_t i = 1; i < n; i++) if (buf[i] == '/') { buf[i] = 0; mkdir(buf, 0755); buf[i] = '/'; }
+  mkdir(buf, 0755);
+}
+static int l_mkdir_p(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  mkdir_p_c(p);
+  return 0;
+}
+static int l_is_dir(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  struct stat st;
+  lua_pushboolean(L, stat(p, &st) == 0 && S_ISDIR(st.st_mode));
+  return 1;
+}
+static int l_file_exists(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  struct stat st;
+  lua_pushboolean(L, stat(p, &st) == 0 && !S_ISDIR(st.st_mode));
+  return 1;
+}
+static int l_is_symlink(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  struct stat st;
+  lua_pushboolean(L, lstat(p, &st) == 0 && S_ISLNK(st.st_mode));
+  return 1;
+}
+static int l_access(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  const char *m = luaL_optstring(L, 2, "r");
+  int mode = (m[0] == 'w') ? W_OK : (m[0] == 'x') ? X_OK : R_OK;
+  lua_pushboolean(L, access(p, mode) == 0);
+  return 1;
+}
+static int l_glob(lua_State *L) {
+  /* repl.glob(pattern) -> table of matches via glob(3) */
+  const char *pat = luaL_optstring(L, 1, "");
+  glob_t g; memset(&g, 0, sizeof g);
+  lua_newtable(L);
+  if (glob(pat, 0, NULL, &g) == 0) {
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+      lua_pushstring(L, g.gl_pathv[i]);
+      lua_rawseti(L, -2, (lua_Integer)i + 1);
+    }
+  }
+  globfree(&g);
   return 1;
 }
 static int l_pkg_config(lua_State *L) {
@@ -182,6 +235,12 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_probe_compile); lua_setfield(L, -2, "probe_compile");
   lua_pushcfunction(L, l_probe_link); lua_setfield(L, -2, "probe_link");
   lua_pushcfunction(L, l_probe_flag); lua_setfield(L, -2, "probe_flag");
+  lua_pushcfunction(L, l_mkdir_p); lua_setfield(L, -2, "mkdir_p");
+  lua_pushcfunction(L, l_is_dir); lua_setfield(L, -2, "is_dir");
+  lua_pushcfunction(L, l_file_exists); lua_setfield(L, -2, "file_exists");
+  lua_pushcfunction(L, l_glob); lua_setfield(L, -2, "glob");
+  lua_pushcfunction(L, l_is_symlink); lua_setfield(L, -2, "is_symlink");
+  lua_pushcfunction(L, l_access); lua_setfield(L, -2, "access");
   lua_pushcfunction(L, l_pkg_config); lua_setfield(L, -2, "pkg_config");
   lua_pushcfunction(L, l_toolchain); lua_setfield(L, -2, "toolchain");
   lua_pushcfunction(L, l_execute); lua_setfield(L, -2, "execute");
