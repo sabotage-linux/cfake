@@ -5419,7 +5419,10 @@ local function do_execute_nodes(nodes, lo, hi)
       else
         for k = 2, #node.args do
           local v = restore_protected(expand_vars(tostring(node.args[k])))
-          if v:find(";", 1, true) and not node.args[k]:find("\001", 1, true) then
+          local _quoted = node.qflags and node.qflags[k]
+          if _quoted then
+            items[#items+1] = {v}
+          elseif v:find(";", 1, true) and not node.args[k]:find("\001", 1, true) then
             for item in v:gmatch("[^;]+") do items[#items+1] = {item} end
           elseif v ~= "" then items[#items+1] = {v} end
         end
