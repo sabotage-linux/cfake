@@ -24,11 +24,11 @@ done
 echo "$out" | grep KNOB_ALPHA | grep -q 'BOOL' || { echo "FAIL alpha" >&2; exit 1; }
 echo "$out" | grep KNOB_GAMMA | grep -q 'if: KNOB_ALPHA' || { echo "FAIL gamma" >&2; exit 1; }
 echo "$out" | grep KNOB_DIR | grep -q '/opt/knob' || { echo "FAIL dir" >&2; exit 1; }
-echo "$out" | grep KNOB_ENUM | grep -q 'one of: one, two' || { echo "FAIL enum one-of" >&2; exit 1; }
+echo "$out" | grep KNOB_ENUM | grep -q '\[one, two\]' || { echo "FAIL enum values" >&2; exit 1; }
 test ! -e Makefile && test ! -e config.mak || { echo "FAIL wrote build files" >&2; exit 1; }
 out2=$("$REPL" --list-vars -DKNOB_ALPHA=OFF -DKNOB_EXTRA=hello ../src 2>/dev/null)
 echo "$out2" | grep KNOB_ALPHA | grep -q 'OFF' || { echo "FAIL -D override" >&2; exit 1; }
 echo "$out2" | grep KNOB_EXTRA | grep -q 'hello' || { echo "FAIL -D-only" >&2; exit 1; }
-echo "$out" | grep CMAKE_BUILD_TYPE | grep -q 'one of: Debug, Release, MinSizeRel, RelWithDebInfo' || { echo "FAIL build-type one-of" >&2; exit 1; }
-echo "$out" | grep KNOB_ALPHA | grep -q 'one of: ON, OFF' || { echo "FAIL bool one-of" >&2; exit 1; }
+echo "$out" | grep CMAKE_BUILD_TYPE | grep -q '\[Debug, Release, MinSizeRel, RelWithDebInfo\]' || { echo "FAIL build-type values" >&2; exit 1; }
+echo "$out" | grep KNOB_ALPHA | grep -q '\[ON, OFF\]' || { echo "FAIL bool values" >&2; exit 1; }
 echo "list-vars tests OK ($T)"

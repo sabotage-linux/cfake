@@ -8742,9 +8742,9 @@ function repl_list_vars()
       doc = doc .. " [if: " .. tostring(m.cond) .. "]"
     end
     if m.strings and #m.strings > 0 then
-      doc = doc .. " [one of: " .. table.concat(m.strings, ", ") .. "]"
+      doc = doc .. " [" .. table.concat(m.strings, ", ") .. "]"
     elseif ctype == "BOOL" then
-      doc = doc .. " [one of: ON, OFF]"
+      doc = doc .. " [ON, OFF]"
     end
     io.stdout:write(tostring(name) .. "\t" .. ctype .. "\t" .. val .. "\t" .. tostring(m.kind or "define") .. "\t" .. doc .. "\n")
     seen_alias[name] = true

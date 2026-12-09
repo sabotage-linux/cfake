@@ -29,7 +29,7 @@ then the project default). KIND is option (option()), dependent
 (cmake_dependent_option(), with "[if: <condition>]" appended to DOC),
 cache (set(... CACHE ...)), define (only from your -D), or builtin
 (cmake-repl's own CMAKE_* knobs).
-Options with a known set of accepted values append " [one of: a, b, ...]"
+Options with a known set of accepted values append " [a, b, ...]"
 to the DOC field. The set comes from set_property(CACHE .. PROPERTY
 STRINGS ..), from upstream hardcoded lists (CMAKE_BUILD_TYPE), from
 STREQUAL comparisons against literals seen during evaluation, and

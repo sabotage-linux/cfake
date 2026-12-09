@@ -30,13 +30,13 @@ OBJS := $(SRCS:.c=.o)
 all: cmake-repl
 
 ifeq ($(USE_LUAJIT),1)
-cmake-repl: $(OBJS)
+cmake-repl: $(OBJS) .lua-flavour-record
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUAJIT_LIBS) -lm -ldl
 else ifeq ($(USE_SYSTEM_LUA),1)
-cmake-repl: $(OBJS)
+cmake-repl: $(OBJS) .lua-flavour-record
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_LIBS) -lm -ldl
 else
-cmake-repl: $(OBJS) $(LUA_OBJS)
+cmake-repl: $(OBJS) $(LUA_OBJS) .lua-flavour-record
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_OBJS) -lm -ldl
 endif
 
@@ -54,6 +54,21 @@ src/%.o: src/%.c
 $(LUA_DIR)/%.o: $(LUA_DIR)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(LUA_DIR) -DLUA_USE_POSIX -c $< -o $@
 
+# Object files do not record the Lua flavour. A plain make after a
+# USE_LUAJIT=1 build reuses LuaJIT objects and then misses the Lua
+# library. Record the flavour in .lua-flavour; when it changes, rebuild
+# every object against the new headers.
+LUA_FLAVOUR := $(if $(USE_LUAJIT),luajit,$(if $(USE_SYSTEM_LUA),system,vendored))
+_STORED_FLAVOUR := $(shell cat .lua-flavour 2>/dev/null)
+ifneq ($(_STORED_FLAVOUR),$(LUA_FLAVOUR))
+$(OBJS): FORCE
+endif
+.PHONY: .lua-flavour-record
+.lua-flavour-record: FORCE
+	@printf '%s\n' '$(LUA_FLAVOUR)' > .lua-flavour.tmp && mv .lua-flavour.tmp .lua-flavour
+FORCE:
+
+
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cmake-repl/modules
 	install -m 755 cmake-repl $(DESTDIR)$(PREFIX)/bin/cmake-repl
@@ -62,6 +77,6 @@ install: all
 	ln -sf cmake-repl $(DESTDIR)$(PREFIX)/bin/cmake
 
 clean:
-	rm -f $(OBJS) $(LUA_OBJS) cmake-repl
+	rm -f $(OBJS) $(LUA_OBJS) cmake-repl .lua-flavour .lua-flavour.tmp
 
 .PHONY: all install clean

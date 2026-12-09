@@ -1,2 +1,4 @@
 *.o
 cmake-repl
+.lua-flavour
+.lua-flavour.tmp
