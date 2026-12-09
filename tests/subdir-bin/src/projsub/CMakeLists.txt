@@ -1,0 +1,2 @@
+message(STATUS "PROJSUB_BIN=${CMAKE_CURRENT_BINARY_DIR}")
+add_library(ps STATIC p.c)

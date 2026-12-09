@@ -5848,7 +5848,14 @@ local function enter_subdir(src_sub, bin_rel)
   local parent = cur_dir()
   local src_dir = src_sub
   if src_dir:sub(1,1) ~= "/" then src_dir = parent.src .. "/" .. src_dir end
-  local bin_dir = bin_rel and (parent.bin .. "/" .. bin_rel) or (parent.bin .. "/" .. (src_sub:gsub("^%.%/", "")))
+  -- Absolute binary dir argument wins as-is (upstream semantics).
+  -- Relative binary dir is relative to the current binary dir.
+  local bin_dir
+  if bin_rel then
+    if bin_rel:sub(1,1) == "/" then bin_dir = bin_rel else bin_dir = parent.bin .. "/" .. bin_rel end
+  else
+    bin_dir = parent.bin .. "/" .. (src_sub:gsub("^%.%/", ""))
+  end
   -- normalize bin_dir: collapse ../ etc crudely via realpath-ish: use shell? do simple normalization
   local function norm(p)
     local parts = {}; for comp in p:gmatch("[^/]+") do
@@ -7082,7 +7089,10 @@ local function _static_cycle_nodes(root)
     end
     return es
   end
+  local _sc_depth = 0
   local function strongconnect(v)
+    _sc_depth = _sc_depth + 1
+    if _sc_depth > 4000 then return end
     index[v.name] = counter; low[v.name] = counter; counter = counter + 1
     stk[#stk+1] = v; onstk[v.name] = true
     for _, w in ipairs(edges(v)) do
