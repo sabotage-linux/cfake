@@ -1,6 +1,12 @@
 # cmake-repl: plain GNU make build. No generated files. No network.
 # Dev build: vendored Lua 5.2.4 in lua52/. Release build: system Lua.
 #   make USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
+# LuaJIT build (fastest on a slow host; needs luajit headers + lib):
+#   make USE_LUAJIT=1 LUAJIT_CFLAGS="-I/usr/include/luajit-2.1" LUAJIT_LIBS="-lluajit-5.1"
+#   sabotage chroot: LUAJIT_CFLAGS="-I/include/luajit-2.1" LUAJIT_LIBS="-lluajit-5.1"
+# LuaJIT is 5.1 + 5.2 extensions. eval.lua runs on it unchanged except the
+# bit32 shim (LuaJIT bit is signed; the shim normalizes to unsigned).
+# Set LUAJIT_DISABLE_JIT=1 in the environment to run the interpreter only.
 # Any -D<name>=<value> CMake flag is accepted by the tool itself; this
 # Makefile only needs CC, CFLAGS, CPPFLAGS, LDFLAGS from the environment.
 
@@ -11,6 +17,9 @@ LDFLAGS ?=
 PREFIX ?= /usr/local
 
 USE_SYSTEM_LUA ?=
+USE_LUAJIT ?=
+LUAJIT_CFLAGS ?=
+LUAJIT_LIBS ?=
 LUA_DIR := lua52
 LUA_SRCS := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c $(LUA_DIR)/print.c,$(wildcard $(LUA_DIR)/*.c))
 LUA_OBJS := $(LUA_SRCS:.c=.o)
@@ -20,11 +29,27 @@ OBJS := $(SRCS:.c=.o)
 
 all: cmake-repl
 
-cmake-repl: $(OBJS) $(if $(USE_SYSTEM_LUA),,$(LUA_OBJS))
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(if $(USE_SYSTEM_LUA),$(LUA_LIBS),$(LUA_OBJS)) -lm -ldl
+ifeq ($(USE_LUAJIT),1)
+cmake-repl: $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUAJIT_LIBS) -lm -ldl
+else ifeq ($(USE_SYSTEM_LUA),1)
+cmake-repl: $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_LIBS) -lm -ldl
+else
+cmake-repl: $(OBJS) $(LUA_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LUA_OBJS) -lm -ldl
+endif
+
+ifeq ($(USE_LUAJIT),1)
+LUA_INCS := $(LUAJIT_CFLAGS)
+else ifeq ($(USE_SYSTEM_LUA),1)
+LUA_INCS := $(LUA_CFLAGS)
+else
+LUA_INCS := -I$(LUA_DIR)
+endif
 
 src/%.o: src/%.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(if $(USE_SYSTEM_LUA),$(LUA_CFLAGS),-I$(LUA_DIR)) -Isrc -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
 
 $(LUA_DIR)/%.o: $(LUA_DIR)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(LUA_DIR) -DLUA_USE_POSIX -c $< -o $@

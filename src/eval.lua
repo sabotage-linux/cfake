@@ -2138,9 +2138,21 @@ reg("string", function(args)
   end
 end)
 
-local function _band(a, b) return bit32.band(math.floor(a), math.floor(b)) end
-local function _bor(a, b) return bit32.bor(math.floor(a), math.floor(b)) end
-local function _bxor(a, b) return bit32.bxor(math.floor(a), math.floor(b)) end
+-- bit ops: LuaJIT has bit (signed 32-bit), Lua 5.2 has bit32 (unsigned).
+-- Normalize to unsigned 32-bit on both so math(EXPR) matches CMake.
+local _bit
+if bit32 then _bit = bit32
+elseif bit then
+  _bit = {}
+  local function u(x) x = math.floor(x) % 4294967296; if x < 0 then x = x + 4294967296 end; return x end
+  _bit.band = function(a, b) return u(bit.band(u(a), u(b))) end
+  _bit.bor = function(a, b) return u(bit.bor(u(a), u(b))) end
+  _bit.bxor = function(a, b) return u(bit.bxor(u(a), u(b))) end
+  _bit.bnot = function(a) return u(bit.bnot(u(a))) end
+else _bit = bit32 end
+local function _band(a, b) return _bit.band(math.floor(a), math.floor(b)) end
+local function _bor(a, b) return _bit.bor(math.floor(a), math.floor(b)) end
+local function _bxor(a, b) return _bit.bxor(math.floor(a), math.floor(b)) end
 reg("math", function(args, node)
   local function math_error(msg)
     local _cn = node or S._cur_node
@@ -2216,7 +2228,7 @@ reg("math", function(args, node)
   local function parse_unary()
     if peekop() == "-" then tp = tp + 1; return -parse_unary() end
     if peekop() == "+" then tp = tp + 1; return parse_unary() end
-    if peekop() == "~" then tp = tp + 1; return bit32.bnot(parse_unary()) end
+    if peekop() == "~" then tp = tp + 1; return _bit.bnot(parse_unary()) end
     return parse_primary()
   end
   local function parse_mul()
@@ -6576,13 +6588,28 @@ end
 local function link_closure(t, seen_targets, out, outdirs)
   -- seen_targets is the per-link-line emitted set (never cleared): first
   -- occurrence wins. Without this, dense DAGs (LLVM) blow up exponentially.
+  -- Whole-archive mode: inside -Wl,--whole-archive .. -Wl,--no-whole-archive
+  -- a static archive must be emitted exactly once (deduped). The linker then
+  -- pulls whole archives; repeats cause multiple-definition errors because
+  -- the whole archive content is loaded on every occurrence.
   seen_targets = seen_targets or {}
+  local _whole = seen_targets.__whole or false
   for _, lib in ipairs(t.link_libs or {}) do
     local s = tostring(lib)
+    if s == "-Wl,--whole-archive" then _whole = true; seen_targets.__whole = true
+    elseif s == "-Wl,--no-whole-archive" then _whole = false; seen_targets.__whole = false end
+    local loop_whole = _whole
     local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
     local resolved = resolve_target(lo)
     local lt = targets[resolved]
     if lt and not lt.imported then
+      if loop_whole and lt.type == "STATIC" then
+        if not seen_targets[resolved] then
+          seen_targets[resolved] = 1
+          out[#out+1] = "$(" .. resolved .. "_OUT)"
+          link_closure(lt, seen_targets, out, outdirs)
+        end
+      else
       local _prev = seen_targets[resolved]
       if not _prev then
         seen_targets[resolved] = 1
@@ -6592,6 +6619,7 @@ local function link_closure(t, seen_targets, out, outdirs)
         seen_targets[resolved] = _prev + 1
         out[#out+1] = "$(" .. resolved .. "_OUT)"
         if _prev < 8 then link_closure(lt, seen_targets, out, outdirs) end
+      end
       end
     elseif lt and lt.imported then
       emit_imported_links(lt, lo, out, {})

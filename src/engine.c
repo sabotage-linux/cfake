@@ -157,7 +157,11 @@ static int l_execute(lua_State *L) {
   char *cmd = malloc(cap);
   if (!cmd) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
   cmd[0] = 0;
+#if LUA_VERSION_NUM >= 502
   int n = (int)lua_rawlen(L, 1);
+#else
+  int n = (int)lua_objlen(L, 1);
+#endif
   for (int i = 1; i <= n; i++) {
     lua_rawgeti(L, 1, i);
     const char *a = lua_tostring(L, -1);
