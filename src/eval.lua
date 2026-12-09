@@ -7455,12 +7455,10 @@ def main():
                     if len(expected)!=64: continue
                     need=True
                     if os.path.exists(archive):
-                        import hashlib
                         actual=hashlib.sha256(open(archive,"rb").read()).hexdigest()
                         if actual==expected: need=False
                     if need:
                         subprocess.run(["curl","-fsSL","--connect-timeout","300","-o",archive,b+"/dist.tar.gz?download=true"],check=True)
-                        import hashlib
                         if hashlib.sha256(open(archive,"rb").read()).hexdigest()!=expected: continue
                     import tarfile
                     if os.path.exists(dist_dir): shutil.rmtree(dist_dir)
