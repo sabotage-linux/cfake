@@ -21,6 +21,8 @@ int main(int argc, char **argv) {
   char *defines[512]; int ndef = 0;
   const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
   const char *script_arg = NULL;
+  const char *install_dir = NULL;
+  const char *component_arg = NULL;
   int list_mode = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
@@ -35,6 +37,14 @@ int main(int argc, char **argv) {
     else if (strcmp(a, "--list-vars") == 0 || strcmp(a, "--list-cache") == 0 || strcmp(a, "-L") == 0) {
       /* ccmake-like knob listing: evaluate, print NAME TYPE VALUE KIND DOC, write nothing */
       list_mode = 1;
+    } else if (strcmp(a, "--install") == 0 && i + 1 < argc) {
+      install_dir = argv[++i];
+    } else if (strncmp(a, "--install=", 10) == 0) {
+      install_dir = a + 10;
+    } else if (strcmp(a, "--component") == 0 && i + 1 < argc) {
+      component_arg = argv[++i];
+    } else if (strcmp(a, "--config") == 0 && i + 1 < argc) {
+      i++;
     } else if (strcmp(a, "-P") == 0 && i + 1 < argc) {
       script_arg = argv[++i];
     } else if (strncmp(a, "-P", 2) == 0 && a[2]) {
@@ -69,6 +79,17 @@ int main(int argc, char **argv) {
     } else {
       fprintf(stderr, "cmake-repl: warning: ignoring extra argument '%s'\n", a);
     }
+  }
+  if (install_dir) {
+    char icmd[8192];
+    char ibuf[4096];
+    const char *idir = abspath(install_dir, ibuf, sizeof ibuf);
+    if (prefix_arg && component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 REPL_COMPONENT='%s' prefix='%s'", idir, component_arg, prefix_arg);
+    else if (prefix_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 prefix='%s'", idir, prefix_arg);
+    else if (component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 REPL_COMPONENT='%s'", idir, component_arg);
+    else snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1", idir);
+    int irc = system(icmd);
+    return irc == 0 ? 0 : 1;
   }
   const char *srcdir = abspath(srcdir_arg ? srcdir_arg : ".", buf_a, sizeof buf_a);
   char bbuf[4096];

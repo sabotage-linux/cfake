@@ -1,0 +1,47 @@
+# Internal CheckLinkerFlag for cmake-repl. Provides check_linker_flag(LANG flag var [OUTPUT_VARIABLE out]).
+# Real CMake ships this as Modules/Internal/CheckLinkerFlag.cmake; include(CheckLinkerFlag) resolves via our native registry.
+if(DEFINED _CMAKE_REPL_CHECKLINKERFLAG_INCLUDED)
+  return()
+endif()
+set(_CMAKE_REPL_CHECKLINKERFLAG_INCLUDED 1)
+function(check_linker_flag _lang _flag _var)
+  set(_opts "")
+  set(_one OUTPUT_VARIABLE)
+  set(_multi "")
+  cmake_parse_arguments(PARSE_ARGV 3 _CK "" "OUTPUT_VARIABLE" "")
+  set(CHECK_LINKER_FLAG_OUTPUT_VARIABLE "${_CK_OUTPUT_VARIABLE}")
+  if("${_lang}" STREQUAL "ISPC")
+    message(SEND_ERROR "check_linker_flag: ${_lang}: unsupported language.")
+    return()
+  endif()
+  if("${_lang}" STREQUAL "C")
+    set(_src "int main(void) { return 0; }")
+  elseif("${_lang}" STREQUAL "CXX")
+    set(_src "int main() { return 0; }")
+  else()
+    message(SEND_ERROR "check_linker_flag: ${_lang}: unknown language.")
+    return()
+  endif()
+  set(CMAKE_REQUIRED_LINK_OPTIONS "${_flag}")
+  # Probe: compile+link tiny program with the flag. Link flags must reach the linker:
+  # honor CMAKE_REQUIRED_LINK_OPTIONS by passing through CMAKE_REQUIRED_FLAGS at probe level.
+  # Our link probe takes libs/extra string appended after source; put flag there.
+  # Implement via check_c_source_compiles-style direct probe is native; emulate with try_compile file semantics:
+  # Simplest faithful-enough: link probe using repl via check_function style is unavailable in module language,
+  # so use CMAKE_REQUIRED_FLAGS carry: save, set, probe, restore.
+  set(_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+  if(CMAKE_REQUIRED_FLAGS)
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} ${_flag}")
+  else()
+    set(CMAKE_REQUIRED_FLAGS "${_flag}")
+  endif()
+  if("${_lang}" STREQUAL "CXX")
+    check_cxx_source_compiles("${_src}" "${_var}")
+  else()
+    check_c_source_compiles("${_src}" "${_var}")
+  endif()
+  set(CMAKE_REQUIRED_FLAGS "${_saved_flags}")
+  if(CHECK_LINKER_FLAG_OUTPUT_VARIABLE)
+    set(${CHECK_LINKER_FLAG_OUTPUT_VARIABLE} "" PARENT_SCOPE)
+  endif()
+endfunction()

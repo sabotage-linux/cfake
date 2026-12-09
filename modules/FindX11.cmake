@@ -36,3 +36,19 @@ if(_XI_PC_FOUND)
   set(X11_Xinput_INCLUDE_PATH "${_XI_PC_INCLUDE_DIRS}")
 endif()
 find_package_handle_standard_args(X11 REQUIRED_VARS X11_LIBRARIES)
+if(X11_FOUND AND NOT TARGET X11::X11)
+  add_library(X11::X11 UNKNOWN IMPORTED)
+  set_target_properties(X11::X11 PROPERTIES
+    IMPORTED_LIBNAME "-lX11"
+    INTERFACE_INCLUDE_DIRECTORIES "${X11_INCLUDE_DIRS}")
+endif()
+if(X11_Xrandr_FOUND AND NOT TARGET X11::Xrandr)
+  add_library(X11::Xrandr UNKNOWN IMPORTED)
+  set_target_properties(X11::Xrandr PROPERTIES IMPORTED_LIBNAME "-lXrandr")
+endif()
+if(X11_Xinput_FOUND AND NOT TARGET X11::Xinput)
+  add_library(X11::Xinput UNKNOWN IMPORTED)
+  set_target_properties(X11::Xinput PROPERTIES
+    IMPORTED_LIBNAME "-lXi"
+    INTERFACE_INCLUDE_DIRECTORIES "${X11_Xinput_INCLUDE_PATH}")
+endif()

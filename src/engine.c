@@ -112,7 +112,12 @@ static int l_execute(lua_State *L) {
       size_t need = strlen(a) * 5 + 8;
       if (len + need + 1 > cap) { while (len + need + 1 > cap) cap *= 2; char *nc = realloc(cmd, cap); if (!nc) { free(cmd); lua_pop(L, 1); lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; } cmd = nc; }
       if (i > 1) { cmd[len++] = ' '; cmd[len] = 0; }
-      if (strchr(a, ' ') || strchr(a, '\'') || strchr(a, '"')) {
+      int _safe = a[0] != 0;
+      for (const char *pp = a; *pp && _safe; pp++) {
+        char c = *pp;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c=='_' || c=='@' || c=='%' || c=='+' || c=='=' || c==',' || c==':' || c=='.' || c=='/' || c=='-')) _safe = 0;
+      }
+      if (!_safe) {
         cmd[len++] = '\'';
         for (const char *pp = a; *pp; pp++) {
           if (*pp == '\'') { memcpy(cmd + len, "'\\''", 4); len += 4; }
@@ -203,6 +208,9 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     char name[1024]; const char *val;
     if (eq) { size_t ln = eq - d; if (ln >= sizeof name) ln = sizeof name - 1; memcpy(name, d, ln); name[ln] = 0; val = eq + 1; }
     else { snprintf(name, sizeof name, "%s", d); val = "ON"; }
+    /* -DNAME="a;b" quoted values keep their quotes in argv? shell strips them; cmake -D values from add_custom_command retain quotes as part of value in upstream? Real cmake strips surrounding quotes from -D value? LLVM passes "-DNAMES=\"LLVM;CLANG\"" intending value LLVM;CLANG. Strip one surrounding quote pair if present. */
+    static char qbuf[2048];
+    if (val[0] == '"' && strlen(val) >= 2 && val[strlen(val)-1] == '"') { snprintf(qbuf, sizeof qbuf, "%s", val+1); qbuf[strlen(qbuf)-1] = 0; val = qbuf; }
     /* strip :TYPE suffix from value if present: name=val:BOOL -> val */
     static char vbuf[2048]; snprintf(vbuf, sizeof vbuf, "%s", val);
     char *colon = strrchr(vbuf, ':');
