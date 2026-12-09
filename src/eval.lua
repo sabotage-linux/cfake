@@ -7131,6 +7131,7 @@ local function link_closure(t, seen_targets, out, outdirs)
   -- a static archive must be emitted exactly once (deduped). The linker then
   -- pulls whole archives; repeats cause multiple-definition errors because
   -- the whole archive content is loaded on every occurrence.
+  local _is_top_entry = (seen_targets == nil) or (next(seen_targets) == nil)
   seen_targets = seen_targets or {}
   local _whole = seen_targets.__whole or false
   -- Shared targets already emitted on this line outside whole-archive:
@@ -7141,6 +7142,14 @@ local function link_closure(t, seen_targets, out, outdirs)
   end
   if seen_targets.__in_cycle == nil then
     seen_targets.__in_cycle = _static_cycle_nodes(t)
+    -- A dependent of a cycle can still need the cycle again after it
+    -- (mysys_ssl -> mysys in MySQL, undeclared). Repeat the whole cycle
+    -- segment there: record member tokens in first-emission order. The
+    -- top-level caller appends this segment again at the end.
+    seen_targets.__cycle_segment = {}
+    seen_targets.__cycle_seen = {}
+    seen_targets.__segment = {}
+    seen_targets.__segment_seen = {}
   end
   local _libs = {}
   for _, lib in ipairs(t.link_libs or {}) do
@@ -7173,14 +7182,18 @@ local function link_closure(t, seen_targets, out, outdirs)
       if not _prev then
         seen_targets[resolved] = 1
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
+        if lt.type == "STATIC" and not seen_targets.__cycle_seen[resolved] then
+          seen_targets.__cycle_seen[resolved] = true
+          seen_targets.__cycle_segment[#seen_targets.__cycle_segment+1] = "$(" .. resolved .. "_OUT)"
+        end
+        if lt.type == "STATIC" and not seen_targets.__segment_seen[resolved] then
+          seen_targets.__segment_seen[resolved] = true
+          seen_targets.__segment[#seen_targets.__segment+1] = "$(" .. resolved .. "_OUT)"
+        end
         if lt.type == "SHARED" or lt.type == "MODULE" then
           local _m = _whole_archive_members(lt)
           for _mn in pairs(_m) do seen_targets.__dylib_members[_mn] = true end
         end
-        link_closure(lt, seen_targets, out, outdirs)
-      elseif lt.type == "STATIC" and seen_targets.__in_cycle and seen_targets.__in_cycle[resolved] and _prev < 2 then
-        seen_targets[resolved] = _prev + 1
-        out[#out+1] = "$(" .. resolved .. "_OUT)"
         link_closure(lt, seen_targets, out, outdirs)
       end
       end
@@ -7194,6 +7207,21 @@ local function link_closure(t, seen_targets, out, outdirs)
         else out[#out+1] = "-l" .. e end
       end
     end
+  end
+  local _has_cycle = false
+  if seen_targets.__in_cycle then for _k in pairs(seen_targets.__in_cycle) do _has_cycle = true; break end end
+  if _is_top_entry and _has_cycle and seen_targets.__cycle_segment and #seen_targets.__cycle_segment > 0 then
+    -- Second pass over the cycle segment, after all dependents. This
+    -- satisfies undeclared back-edges (upstream cmake repeats the whole
+    -- SCC) without symbol scanning.
+    for _, tok in ipairs(seen_targets.__cycle_segment) do out[#out+1] = tok end
+  end
+  if _is_top_entry and seen_targets.__segment and #seen_targets.__segment > 0 then
+    -- No declared cycle, but a later library can still need an earlier
+    -- one (test-chat -> server-context -> llama-common in llama.cpp).
+    -- Repeat every static token once, in first-emission order. Shared
+    -- libraries and plain flags stay single.
+    for _, tok in ipairs(seen_targets.__segment) do out[#out+1] = tok end
   end
   return out
 end

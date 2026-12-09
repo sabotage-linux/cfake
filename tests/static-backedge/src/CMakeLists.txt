@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(staticbackedge LANGUAGES CXX)
+add_library(libcommon STATIC common.cpp)
+add_library(libwrap STATIC wrap.cpp)
+add_executable(app main.cpp)
+target_link_libraries(libwrap PUBLIC libcommon)
+target_link_libraries(app PRIVATE libcommon libwrap)
