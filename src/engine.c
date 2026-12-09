@@ -22,12 +22,37 @@ static const char *G_srcdir, *G_builddir;
 static char g_share[2048];
 static char g_argv0[2048];
 
+static void resolve_exe_path(const char *argv0, char *out, size_t outsz) {
+  out[0] = 0;
+  /* /proc/self/exe is reliable for a directly exec'd binary. */
+  char exebuf[2048];
+  ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
+  if (el > 0) { exebuf[el] = 0;
+    if (!strstr(exebuf, "busybox") && !strstr(exebuf, "/sh") && access(exebuf, X_OK) == 0) { snprintf(out, outsz, "%s", exebuf); return; }
+  }
+  const char *a0 = argv0 ? argv0 : "";
+  if (a0[0] == '/') { snprintf(out, outsz, "%s", a0); return; }
+  if (strchr(a0, '/')) { snprintf(out, outsz, "%s", a0); return; }
+  /* Bare name: search PATH. */
+  const char *path = getenv("PATH");
+  if (path) {
+    char pbuf[4096]; snprintf(pbuf, sizeof pbuf, "%s", path);
+    for (char *tok = strtok(pbuf, ":"); tok; tok = strtok(NULL, ":")) {
+      char cand[2048]; snprintf(cand, sizeof cand, "%s/%s", tok, a0);
+      if (access(cand, X_OK) == 0) { snprintf(out, outsz, "%s", cand); return; }
+    }
+  }
+  snprintf(out, outsz, "%s", a0);
+}
 const char *repl_share_dir(const char *argv0) {
   snprintf(g_argv0, sizeof g_argv0, "%s", argv0 ? argv0 : "");
   const char *env = getenv("CMAKE_REPL_SHARE");
   if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
+  static char exebuf[2048];
+  resolve_exe_path(argv0, exebuf, sizeof exebuf);
+  const char *exe = exebuf;
   /* <prefix>/bin/cmake-repl -> <prefix>/share/cmake-repl */
-  char buf[2048]; snprintf(buf, sizeof buf, "%s", argv0 ? argv0 : "cmake-repl");
+  char buf[2048]; snprintf(buf, sizeof buf, "%s", exe ? exe : "cmake-repl");
   char *slash = strrchr(buf, '/');
   if (slash) {
     *slash = 0;
@@ -334,7 +359,8 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   { const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
     lua_pushstring(L, share); lua_setglobal(L, "REPL_SHARE");
     /* dev-tree convenience: <exe-dir>/modules when present */
-    const char *a0 = argv0 ? argv0 : ""; const char *sl = strrchr(a0, '/');
+    static char _exebuf2[2048]; resolve_exe_path(argv0, _exebuf2, sizeof _exebuf2);
+    const char *a0 = _exebuf2; const char *sl = strrchr(a0, '/');
     if (sl) { size_t dl = (size_t)(sl - a0); char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
       char mbuf[2400]; snprintf(mbuf, sizeof mbuf, "%s/modules/GNUInstallDirs.cmake", dirb);
       if (access(mbuf, 0) == 0) { lua_pushstring(L, dirb); lua_setglobal(L, "REPL_SHARE"); } } }
@@ -363,8 +389,8 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   static char candidates_exe[2400]; candidates_exe[0] = 0;
   const char *candidates[5];
   static char c1[2400], c2[2400], c3[2400];
-  { const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
-    snprintf(g_share, sizeof g_share, "%s", share); }
+  { static char _sharebuf[2048]; const char *share = repl_share_dir(argv0 ? argv0 : "cmake-repl");
+    snprintf(_sharebuf, sizeof _sharebuf, "%s", share); snprintf(g_share, sizeof g_share, "%s", _sharebuf); }
   /* dev tree: exe at cmake-repl/cmake-repl, modules at cmake-repl/modules, eval at cmake-repl/src/eval.lua */
   { const char *a0 = argv0 ? argv0 : ""; const char *sl = strrchr(a0, '/');
     if (sl) { size_t dl = sl - a0; char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
@@ -374,13 +400,14 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
       }
     } }
   snprintf(c1, sizeof c1, "%s/eval.lua", g_share);
-  { const char *a0 = argv0 ? argv0 : ""; const char *sl = strrchr(a0, '/');
+  { static char _exebuf3[2048]; resolve_exe_path(argv0, _exebuf3, sizeof _exebuf3);
+    const char *a0 = _exebuf3; const char *sl = strrchr(a0, '/');
     if (sl) { size_t dl = sl - a0; char dirb[2048]; if (dl >= sizeof dirb) dl = sizeof dirb - 1; memcpy(dirb, a0, dl); dirb[dl] = 0;
       snprintf(candidates_exe, sizeof candidates_exe, "%s/src/eval.lua", dirb); } }
   snprintf(c2, sizeof c2, "%s/src/eval.lua", ".");
   /* dev fallback: <exe dir>/../share... already covered; also ./cmake-repl/src/eval.lua */
   snprintf(c3, sizeof c3, "cmake-repl/src/eval.lua");
-  candidates[0] = candidates_exe[0] ? candidates_exe : c2; candidates[1] = c1; candidates[2] = c2; candidates[3] = c3; candidates[4] = NULL;
+  candidates[0] = c1; candidates[1] = candidates_exe[0] ? candidates_exe : c2; candidates[2] = c2; candidates[3] = c3; candidates[4] = NULL;
   int loaded = 0;
   for (int i = 0; candidates[i]; i++) {
     if (access(candidates[i], 0) == 0) {
@@ -392,6 +419,9 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     }
   }
   if (!loaded) {
+    if (getenv("CMAKE_REPL_DEBUG_SHARE")) {
+      fprintf(stderr, "cmake-repl: share debug: c1=%s exe=%s c2=%s c3=%s argv0=%s\n", c1, candidates[1], c2, c3, argv0 ? argv0 : "(null)");
+    }
     fprintf(stderr, "cmake-repl: error: eval.lua not found (looked in %s)\n", c1);
     lua_close(L); return 1;
   }
