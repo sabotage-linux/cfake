@@ -87,14 +87,20 @@ end
 local classify_source
 local script_mode_command
 S.truthy = truthy
--- Download policy: OFF by default. -DCMAKE_REPL_ALLOW_DOWNLOAD=ON (cache var)
--- or the CMAKE_REPL_ALLOW_DOWNLOAD=1 environment variable turns downloads on.
--- The variable wins over the environment when both are set.
+-- Download policy: OFF by default. The interactive knob is
+-- CFAKE_ALLOW_NETWORK: -DCFAKE_ALLOW_NETWORK=ON (cache var) or the
+-- CFAKE_ALLOW_NETWORK=1 environment variable turns downloads on.
+-- The former spelling CMAKE_REPL_ALLOW_DOWNLOAD is still accepted as a
+-- fallback. The new spelling wins when both are set.
 function repl_download_allowed()
   local v = nil
   -- cache_vars is in scope below; this function is only called after init.
   local ok, cv = pcall(function() return cache_vars end)
-  if ok and cv then v = cv["CMAKE_REPL_ALLOW_DOWNLOAD"] end
+  if ok and cv then
+    v = cv["CFAKE_ALLOW_NETWORK"]
+    if v == nil then v = cv["CMAKE_REPL_ALLOW_DOWNLOAD"] end
+  end
+  if v == nil then v = os.getenv("CFAKE_ALLOW_NETWORK") end
   if v == nil then v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
   if v == nil or v == "" then return false end
   return truthy(v)
@@ -911,10 +917,10 @@ reg("externalproject_add", function(args)
     -- With downloads allowed, fall back to the generic -P/custom-command
     -- path: register a no-op target so configure succeeds. Full
     -- ExternalProject emulation stays out of scope.
-    io.stderr:write("cmake-repl: warning: ExternalProject_Add with CMAKE_REPL_ALLOW_DOWNLOAD=ON uses a no-op target (download not emulated)\n")
+    io.stderr:write("cmake-repl: warning: ExternalProject_Add with CFAKE_ALLOW_NETWORK=ON uses a no-op target (download not emulated)\n")
     return
   end
-  fatal("ExternalProject_Add needs a build-time download; cmake-repl never downloads during build (set CMAKE_REPL_ALLOW_DOWNLOAD=ON to permit configure)")
+  fatal("ExternalProject_Add needs a build-time download; cmake-repl never downloads during build (set CFAKE_ALLOW_NETWORK=ON to permit configure)")
 end)
 reg("find_package_message", function(args)
   local name = tostring(args[1] or "")
@@ -2838,7 +2844,7 @@ reg("file", function(args)
       end
       return
     end
-    fatal("file(DOWNLOAD ...) needs network; cmake-repl never downloads during build (set CMAKE_REPL_ALLOW_DOWNLOAD=ON or CMAKE_REPL_ALLOW_DOWNLOAD=1 to allow)")
+    fatal("file(DOWNLOAD ...) needs network; cmake-repl never downloads during build (set CFAKE_ALLOW_NETWORK=ON to allow networking)")
   elseif sub == "REMOVE" or sub == "REMOVE_RECURSE" then
     for i = 2, #args do local h = io.popen("rm -rf -- '" .. tostring(args[i]):gsub("'", "'\\''") .. "'"); if h then h:close() end end
   elseif sub == "RENAME" then
@@ -6642,7 +6648,8 @@ local function init_state(tc, defines)
   cache_note("CMAKE_SYSTEM_PROCESSOR", "STRING", "Target CPU (derived from CC macros; -D overrides)", "builtin")
   cache_note("CMAKE_VERBOSE_MAKEFILE", "BOOL", "Echo full compile lines by default (make V=1)", "builtin")
   cache_note("BUILD_TESTING", "BOOL", "Enable tests (enable_testing)", "builtin")
-  cache_note("CMAKE_REPL_ALLOW_DOWNLOAD", "BOOL", "Allow network downloads in file(DOWNLOAD) and add_custom_command -P scripts (default OFF)", "builtin")
+  cache_note("CFAKE_ALLOW_NETWORK", "BOOL", "Allow network downloads in file(DOWNLOAD) and add_custom_command -P scripts (default OFF)", "builtin")
+  cache_note("CMAKE_REPL_ALLOW_DOWNLOAD", "BOOL", "Alias of CFAKE_ALLOW_NETWORK", "builtin")
   dir_stack[#dir_stack+1] = {src = REPL_SRCDIR, bin = REPL_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
 end
 S.init_state = init_state
@@ -6752,9 +6759,11 @@ function repl_script(scriptfile, workdir, tc)
   -- as -DCMAKE_REPL_ALLOW_DOWNLOAD=... at configure time (persisted in
   -- config.mak, exported by make) or through the environment at make time.
   do
-    local _dl = cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"]
+    local _dl = cache_vars["CFAKE_ALLOW_NETWORK"]
+    if _dl == nil then _dl = cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] end
+    if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
     if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
-    if _dl ~= nil and _dl ~= "" then cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl); cur_scope()["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl) end
+    if _dl ~= nil and _dl ~= "" then cache_vars["CFAKE_ALLOW_NETWORK"] = tostring(_dl); cache_vars["CMAKE_REPL_ALLOW_DOWNLOAD"] = tostring(_dl); cur_scope()["CFAKE_ALLOW_NETWORK"] = tostring(_dl) end
   end
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = scriptfile
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(scriptfile)
@@ -7045,6 +7054,66 @@ local function _whole_archive_members(shared_t)
   return members
 end
 local _whole_archive_members_cache = nil
+-- Static cycles (mysys <-> dbug): the linker scans left to right, so a
+-- library needed again later must repeat. Upstream cmake repeats each
+-- strongly connected component of static targets exactly twice and then
+-- stops. We do the same: the emitter precomputes, per top-level target,
+-- the set of static targets that sit on a cycle (in_cycle), and the walk
+-- below caps every static target at 2 emissions. Acyclic targets emit
+-- once, so dense DAGs (LLVM) stay linear instead of exponential.
+-- Whole-archive mode still emits exactly once (see below).
+local function _static_cycle_nodes(root)
+  -- root: target table. Returns set name->true for STATIC targets of the
+  -- reachable graph that lie on a directed cycle (Tarjan SCC, size>1 or
+  -- self-loop). Only follows non-imported STATIC/SHARED/INTERFACE edges.
+  local index = {}; local low = {}; local onstk = {}; local stk = {}
+  local counter = 0; local result = {}
+  local function edges(tt)
+    local es = {}
+    for _, lib in ipairs(tt.link_libs or {}) do
+      local s = tostring(lib)
+      if s == "-Wl,--whole-archive" or s == "-Wl,--no-whole-archive" then
+        -- whole-archive edges still create dependencies; skip markers
+      else
+        local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
+        local lt = targets[resolve_target(lo)]
+        if lt and not lt.imported and lt.type ~= "INTERFACE" then es[#es+1] = lt end
+      end
+    end
+    return es
+  end
+  local function strongconnect(v)
+    index[v.name] = counter; low[v.name] = counter; counter = counter + 1
+    stk[#stk+1] = v; onstk[v.name] = true
+    for _, w in ipairs(edges(v)) do
+      if index[w.name] == nil then
+        strongconnect(w)
+        low[v.name] = math.min(low[v.name], low[w.name])
+      elseif onstk[w.name] then
+        low[v.name] = math.min(low[v.name], index[w.name])
+      end
+    end
+    if low[v.name] == index[v.name] then
+      local comp = {}
+      while true do
+        local w = stk[#stk]; stk[#stk] = nil; onstk[w.name] = nil
+        comp[#comp+1] = w
+        if w == v then break end
+      end
+      if #comp > 1 then
+        for _, w in ipairs(comp) do if w.type == "STATIC" then result[w.name] = true end end
+      else
+        local w = comp[1]
+        for _, x in ipairs(edges(w)) do
+          if x == w and w.type == "STATIC" then result[w.name] = true end
+        end
+      end
+    end
+  end
+  if root then strongconnect(root) end
+  return result
+end
+
 local function link_closure(t, seen_targets, out, outdirs)
   -- seen_targets is the per-link-line emitted set (never cleared): first
   -- occurrence wins. Without this, dense DAGs (LLVM) blow up exponentially.
@@ -7059,6 +7128,9 @@ local function link_closure(t, seen_targets, out, outdirs)
   if not seen_targets.__dylib_members then
     seen_targets.__dylib_members = {}
     if not seen_targets.__top then seen_targets.__top = true end
+  end
+  if seen_targets.__in_cycle == nil then
+    seen_targets.__in_cycle = _static_cycle_nodes(t)
   end
   local _libs = {}
   for _, lib in ipairs(t.link_libs or {}) do
@@ -7096,10 +7168,10 @@ local function link_closure(t, seen_targets, out, outdirs)
           for _mn in pairs(_m) do seen_targets.__dylib_members[_mn] = true end
         end
         link_closure(lt, seen_targets, out, outdirs)
-      elseif lt.type == "STATIC" then
+      elseif lt.type == "STATIC" and seen_targets.__in_cycle and seen_targets.__in_cycle[resolved] and _prev < 2 then
         seen_targets[resolved] = _prev + 1
         out[#out+1] = "$(" .. resolved .. "_OUT)"
-        if _prev < 8 then link_closure(lt, seen_targets, out, outdirs) end
+        link_closure(lt, seen_targets, out, outdirs)
       end
       end
     elseif lt and lt.imported then
@@ -7261,7 +7333,7 @@ script_mode_command = function(cmd)
     local _url = expand_all(tostring(defs.URL or ""), nil)
     if _url == "" and _repo ~= "" then _url = "https://huggingface.co/" .. _repo .. "/resolve/main/" .. _name .. "?download=true" end
     local _allow = "0"
-    do local _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD"); if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; if truthy(_v) then _allow = "1" end end
+    do local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD") end; if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; if truthy(_v) then _allow = "1" end end
     if _allow == "1" and _url ~= "" then
       local _dl = "mkdir -p " .. _dq(_dir) .. " && if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else curl -fsSL --connect-timeout 60 -o " .. _dq(_dest) .. " " .. _dq(_url) .. "; fi"
       if _hash ~= "" then
@@ -7269,7 +7341,7 @@ script_mode_command = function(cmd)
       end
       return _dl
     end
-    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cmake-repl: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CMAKE_REPL_ALLOW_DOWNLOAD=ON") .. " >&2; exit 1; fi; }"
+    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cmake-repl: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CFAKE_ALLOW_NETWORK=ON to allow networking") .. " >&2; exit 1; fi; }"
   end
   -- llama.cpp ui-assets.cmake shape: provision dist (prebuilt in source dir, npm, or HF download)
   -- and emit ui.cpp/ui.h embedding assets. cmake-repl never downloads: HF and npm paths fail with
@@ -7357,7 +7429,7 @@ def main():
     if build_ui:
         sys.stderr.write("UI: BUILD_UI=ON needs npm which cmake-repl does not run at build time; supply a prebuilt dist in ui/apps/chat/dist or set LLAMA_BUILD_UI=OFF\n"); sys.exit(1)
     if hf_enabled and not os.path.exists(os.path.join(dist_dir,"index.html")):
-        if truthy(os.environ.get("CMAKE_REPL_ALLOW_DOWNLOAD","OFF")):
+        if truthy(os.environ.get("CFAKE_ALLOW_NETWORK", os.environ.get("CMAKE_REPL_ALLOW_DOWNLOAD","OFF"))):
             import subprocess
             version = os.environ.get("HF_VERSION","") or os.environ.get("LLAMA_BUILD_NUMBER","")
             bucket = os.environ.get("HF_BUCKET","ggml-org/llama-ui")
@@ -7391,7 +7463,7 @@ def main():
             if not ok:
                 sys.stderr.write("UI: HF prebuilt download failed; set LLAMA_USE_PREBUILT_UI=OFF for an empty UI or supply ui/apps/chat/dist\n"); sys.exit(1)
             print("UI: using downloaded assets from "+dist_dir); emit(dist_dir); return
-        sys.stderr.write("UI: HF prebuilt download is disabled in cmake-repl (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CMAKE_REPL_ALLOW_DOWNLOAD=ON to allow the download\n"); sys.exit(1)
+        sys.stderr.write("UI: HF prebuilt download is disabled in cmake-repl (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CFAKE_ALLOW_NETWORK=ON to allow networking\n"); sys.exit(1)
     if not os.path.exists(os.path.join(dist_dir,"index.html")):
         print("UI: no assets available - building without embedded UI")
     emit(dist_dir)
@@ -7413,7 +7485,7 @@ main()
       .. " HF_BUCKET=" .. _shq(expand_all(tostring(defs.HF_BUCKET or "ggml-org/llama-ui"), nil))
       .. " HF_VERSION=" .. _shq(expand_all(tostring(defs.HF_VERSION or ""), nil))
       .. " LLAMA_BUILD_NUMBER=" .. _shq(expand_all(tostring(defs.LLAMA_BUILD_NUMBER or ""), nil))
-      .. " CMAKE_REPL_ALLOW_DOWNLOAD=" .. _shq((function() local _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD"); if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; return tostring(_v or "OFF") end)())
+      .. " CFAKE_ALLOW_NETWORK=" .. _shq((function() local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = get_var("CMAKE_REPL_ALLOW_DOWNLOAD") end; if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if _v == nil then _v = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end; return tostring(_v or "OFF") end)())
     return "env " .. _env .. " python3 " .. _shq(_helper)
   end
   -- only handle the READ -> REPLACE* -> WRITE pattern (copy_csocket_cmd shape)
@@ -7547,9 +7619,11 @@ function repl_emit_files(srcdir, builddir)
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
   cm:write("CMAKE_REPL_SRCDIR=" .. srcdir .. "\nCMAKE_REPL_BUILDDIR=" .. builddir .. "\n")
   do
-    local _dl = (R.cache or {})["CMAKE_REPL_ALLOW_DOWNLOAD"]
+    local _dl = (R.cache or {})["CFAKE_ALLOW_NETWORK"]
+    if _dl == nil then _dl = (R.cache or {})["CMAKE_REPL_ALLOW_DOWNLOAD"] end
+    if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
     if _dl == nil then _dl = os.getenv("CMAKE_REPL_ALLOW_DOWNLOAD") end
-    if _dl ~= nil and _dl ~= "" then cm:write("export CMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\nCMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\n") end
+    if _dl ~= nil and _dl ~= "" then cm:write("export CFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\nCFAKE_ALLOW_NETWORK=" .. tostring(_dl) .. "\nexport CMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\nCMAKE_REPL_ALLOW_DOWNLOAD=" .. tostring(_dl) .. "\n") end
   end
   if truthy((R.cache or {})["CMAKE_VERBOSE_MAKEFILE"]) then cm:write("VERBOSE=1\n") end
   cm:close()
@@ -7558,7 +7632,7 @@ function repl_emit_files(srcdir, builddir)
   local mk = assert(io.open(builddir .. "/Makefile", "w"))
   mk:write("# generated by cmake-repl. Standalone build file; never calls cmake-repl.\n")
   mk:write("include config.mak\n\n")
-  mk:write("V ?=\nQ := @\nifeq ($(V),1)\nQ :=\nendif\n\n")
+  mk:write("V ?=\nQ := @\nifeq ($(V),1)\nQ :=\nendif\nECHO := @echo\n\n")
   mk:write(".PHONY: all clean install test check\n\n")
   -- exported compile commands (best effort)
   local cc_json = nil
@@ -8469,6 +8543,8 @@ function repl_emit_files(srcdir, builddir)
         mk:write(obj .. ": " .. sp .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
         mk:write("\t$(Q)mkdir -p " .. odir .. "\n")
         local _src_std = (cls == "CXX") and _cxx_stdflag or ((cls == "C") and _c_stdflag or "")
+        local _tag = (cls == "CXX") and "CXX" or ((cls == "C") and "CC" or "ASM")
+        mk:write("\t$(ECHO) [" .. _tag .. "] " .. obj .. "\n")
         mk:write("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
         cc_entry(t, obj, sp)
       end
@@ -8495,6 +8571,7 @@ function repl_emit_files(srcdir, builddir)
     local odir = dirname(out_rel)
     if t.type == "STATIC" then
       mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. deps_on_str(t) .. "\n")
+      mk:write("\t$(ECHO) [AR] " .. out_rel .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)rm -f " .. out_rel .. "\n")
       mk:write("\t$(Q)" .. ar_tool .. " rcs " .. out_rel .. " $(" .. t.name .. "_OBJS)\n")
@@ -8506,6 +8583,7 @@ function repl_emit_files(srcdir, builddir)
         if t.type == "SHARED" then soname_flag = " -Wl,-soname,$(" .. t.name .. "_SONAME)" end
       end
       mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
+      mk:write("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)" .. comp .. " -shared" .. soname_flag .. build_rpath_flag() .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
@@ -8522,10 +8600,12 @@ function repl_emit_files(srcdir, builddir)
     elseif t.type == "EXECUTABLE" then
       local comp = host and (is_cxx_t and "$(HOSTCXX)" or "$(HOSTCC)") or (is_cxx_t and "$(CXX)" or "$(CC)")
       mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
+      mk:write("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)" .. comp .. " $(LDFLAGS) " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
     elseif t.type == "OBJECT" then
       mk:write(out_rel .. ": $(" .. t.name .. "_OBJS) " .. deps_on_str(t) .. "\n")
+      mk:write("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mk:write("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mk:write("\t$(Q)ld -r -o " .. out_rel .. " $(" .. t.name .. "_OBJS)\n")
     end

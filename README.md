@@ -114,8 +114,9 @@ CMAKE_REPL_PKGCONFIG_MODULE (target property, internal):
   Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
   find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
 
-CMAKE_REPL_ALLOW_DOWNLOAD (cache variable or environment, default OFF):
-  -DCMAKE_REPL_ALLOW_DOWNLOAD=ON permits network downloads. The knob
+CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
+  -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The former
+  spelling CMAKE_REPL_ALLOW_DOWNLOAD works as a fallback. The knob
   gates file(DOWNLOAD ...) at configure time, ExternalProject_Add, and
   the build-time helper scripts for llama.cpp UI assets and test models.
   In all cases the download tool is curl. file(DOWNLOAD) honours STATUS
