@@ -373,6 +373,254 @@ static int do_probe(Toolchain *tc, int is_cxx, const char *code, const char *ext
   if (tc->verbose) fprintf(stderr, "[probe] %s\n", cmd);
   return run_shell(cmd, NULL, 0) == 0;
 }
+/* ---- parallel job pool ---- */
+#include <signal.h>
+#include <time.h>
+
+struct Job {
+  int id;
+  int kind;
+  pid_t pid;       /* 0 = not started yet */
+  int state;       /* 0 queued, 1 running, 2 done */
+  int rc;
+  int is_cxx;
+  int owned_by_ud; /* set by push_job; GC is the final free */
+  char *cmd;       /* shell line to run (probes: rewritten in worker) */
+  char *code;      /* probe source */
+  char *extra;     /* extra flags / libs / flag text */
+  char *workdir;   /* per-job probe dir */
+  char *outpath;   /* stdout capture file */
+  char *errpath;   /* stderr capture file */
+  Job *next;
+};
+
+Toolchain *g_job_tc = NULL;
+static Job *g_jobs_head = NULL, *g_jobs_tail = NULL;
+static int g_job_seq = 0;
+static int g_job_limit_cache = -1;
+static int g_job_limit_locked = 0;
+
+int job_limit(void) {
+  if (g_job_limit_cache >= 0) return g_job_limit_cache;
+  int n = 0;
+  const char *e = getenv("CMAKE_REPL_JOBS");
+  if (!e || !*e) e = getenv("MAKE_THREADS");
+  if (e && *e) n = atoi(e);
+  if (n <= 0) {
+#ifdef _SC_NPROCESSORS_ONLN
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    if (c > 0) n = (int)c;
+#endif
+  }
+  if (n <= 0) n = 1;
+  if (n > 16) n = 16;
+  g_job_limit_cache = n;
+  return n;
+}
+int job_id(Job *j) { return j ? j->id : 0; }
+void job_set_owned(Job *j) { if (j) j->owned_by_ud = 1; }
+int job_owned(Job *j) { return j ? j->owned_by_ud : 0; }
+int job_done(Job *j) { return j && j->state == 2; }
+int job_pending_count(void) {
+  int n = 0;
+  for (Job *j = g_jobs_head; j; j = j->next) if (j->state != 2) n++;
+  return n;
+}
+static void job_enqueue(Job *j) {
+  j->next = NULL;
+  if (g_jobs_tail) g_jobs_tail->next = j; else g_jobs_head = j;
+  g_jobs_tail = j;
+}
+static void job_unlink(Job *j) {
+  Job *prev = NULL, *cur = g_jobs_head;
+  while (cur) {
+    if (cur == j) {
+      if (prev) prev->next = cur->next; else g_jobs_head = cur->next;
+      if (g_jobs_tail == cur) g_jobs_tail = prev;
+      return;
+    }
+    prev = cur; cur = cur->next;
+  }
+}
+static int job_running_count(void) {
+  int n = 0;
+  for (Job *j = g_jobs_head; j; j = j->next) if (j->state == 1) n++;
+  return n;
+}
+static char *job_capture_path(Job *j, const char *suffix) {
+  char buf[1024];
+  snprintf(buf, sizeof buf, "%s/j%d%s", j->workdir ? j->workdir : ".", j->id, suffix);
+  return xstrdup(buf);
+}
+static void job_start(Job *j, Toolchain *tc) {
+  char src[1024], out[1024], cmd[8192];
+  if ((j->kind == JOB_PROBE_COMPILE || j->kind == JOB_PROBE_LINK || j->kind == JOB_PROBE_FLAG) && tc) {
+    mkdir_p(j->workdir);
+    /* write probe source into the per-job dir */
+    const char *sn = j->is_cxx ? "probe.cpp" : "probe.c";
+    snprintf(src, sizeof src, "%s/%s", j->workdir, sn);
+    FILE *f = fopen(src, "w");
+    if (f) { fputs(j->code ? j->code : "", f); fclose(f); }
+    const char *compiler = j->is_cxx ? tc->cxx : tc->cc;
+    const char *flags = j->is_cxx ? tc->cxxflags : tc->cflags;
+    const char *outname = (j->kind == JOB_PROBE_LINK) ? "probe_bin" : "probe.o";
+    snprintf(out, sizeof out, "%s/%s", j->workdir, outname);
+    if (j->kind == JOB_PROBE_LINK)
+      snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s 2>/dev/null",
+        compiler, tc->cppflags, flags, src, out, tc->ldflags, j->extra ? j->extra : "");
+    else
+      snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" 2>/dev/null",
+        compiler, tc->cppflags, flags, j->extra ? j->extra : "", src, out);
+    if (cmd[0]) { free(j->cmd); j->cmd = xstrdup(cmd); }
+  }
+  if (j->workdir) mkdir_p(j->workdir);
+  /* fork the worker: stdout -> outpath, stderr -> errpath */
+  pid_t pid = fork();
+  if (pid == 0) {
+    int ofd = open(j->outpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int efd = open(j->errpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (ofd >= 0) { dup2(ofd, 1); close(ofd); }
+    if (efd >= 0) { dup2(efd, 2); close(efd); }
+    execl("/bin/sh", "sh", "-c", j->cmd ? j->cmd : "true", (char *)0);
+    _exit(127);
+  }
+  j->pid = pid;
+  j->state = 1;
+}
+static void job_pump(Toolchain *tc) {
+  /* reap finished children, mark done. Non-blocking. Loop so a burst of
+     completions frees slots immediately. */
+  int st; pid_t p;
+  while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
+    for (Job *j = g_jobs_head; j; j = j->next) {
+      if (j->pid == p && j->state == 1) {
+        j->state = 2;
+        j->rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        break;
+      }
+    }
+  }
+  /* start queued jobs while slots are free */
+  int running = job_running_count();
+  Toolchain *eff = tc ? tc : g_job_tc;
+  for (Job *j = g_jobs_head; j && running < job_limit(); j = j->next) {
+    if (j->state == 0) {
+      int needs_tc = (j->kind == JOB_PROBE_COMPILE || j->kind == JOB_PROBE_LINK || j->kind == JOB_PROBE_FLAG);
+      if (needs_tc && !eff) { /* cannot start yet; leave queued */ }
+      else { job_start(j, eff); running++; }
+    }
+  }
+}
+static Job *job_new(Toolchain *tc, int kind) {
+  Job *j = calloc(1, sizeof *j);
+  j->id = ++g_job_seq;
+  j->kind = kind;
+  j->rc = -1;
+  char buf[1024];
+  snprintf(buf, sizeof buf, "%s/j%d", tc ? tc->probe_dir : ".", j->id);
+  j->workdir = xstrdup(buf);
+  j->outpath = job_capture_path(j, ".out");
+  j->errpath = job_capture_path(j, ".err");
+  job_enqueue(j);
+  return j;
+}
+Job *job_submit_probe_compile(Toolchain *tc, int is_cxx, const char *code, const char *extra) {
+  g_job_tc = tc;
+  Job *j = job_new(tc, JOB_PROBE_COMPILE);
+  j->is_cxx = is_cxx; j->code = xstrdup(code ? code : ""); j->extra = xstrdup(extra ? extra : "");
+  job_pump(tc);
+  return j;
+}
+Job *job_submit_probe_link(Toolchain *tc, int is_cxx, const char *code, const char *libs) {
+  g_job_tc = tc;
+  Job *j = job_new(tc, JOB_PROBE_LINK);
+  j->is_cxx = is_cxx; j->code = xstrdup(code ? code : ""); j->extra = xstrdup(libs ? libs : "");
+  job_pump(tc);
+  return j;
+}
+Job *job_submit_probe_flag(Toolchain *tc, int is_cxx, const char *flag) {
+  g_job_tc = tc;
+  Job *j = job_new(tc, JOB_PROBE_FLAG);
+  j->is_cxx = is_cxx;
+  j->code = xstrdup("int main(void){return 0;}\n");
+  j->extra = xstrdup(flag ? flag : "");
+  job_pump(tc);
+  return j;
+}
+Job *job_submit_pkgconfig(Toolchain *tc, const char *args) {
+  g_job_tc = tc;
+  Job *j = job_new(tc, JOB_PKGCONFIG);
+  char buf[8192];
+  snprintf(buf, sizeof buf, "%s %s", tc ? tc->pkg_config : "pkg-config", args ? args : "");
+  j->cmd = xstrdup(buf);
+  job_pump(tc);
+  return j;
+}
+Job *job_submit_command(const char *cmd) {
+  Job *j = job_new(g_job_tc, JOB_EXECUTE);
+  j->cmd = xstrdup(cmd ? cmd : "true");
+  job_pump(g_job_tc);
+  return j;
+}
+static char *read_capture(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) return xstrdup("");
+  size_t cap = 65536, len = 0;
+  char *buf = malloc(cap);
+  size_t n;
+  while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {
+    len += n;
+    if (len + 4096 >= cap) { cap *= 2; buf = realloc(buf, cap); }
+  }
+  fclose(f);
+  buf[len] = 0;
+  return buf;
+}
+char *job_wait(Job *j, int *rc_out, char **err_out) {
+  if (!j) { if (rc_out) *rc_out = -1; if (err_out) *err_out = xstrdup(""); return xstrdup(""); }
+  /* tc is gone by name here; job_start needs it only for probe kinds.
+     The toolchain is stashed in probe.c's static via job_pump's tc param.
+     We stored nothing, so keep a global set by submit. */
+  while (j->state != 2) {
+    job_pump(g_job_tc);
+    if (j->state != 2) {
+      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000; /* 2 ms */
+      nanosleep(&ts, NULL);
+    }
+  }
+  if (rc_out) *rc_out = j->rc;
+  if (err_out) *err_out = read_capture(j->errpath);
+  return read_capture(j->outpath);
+}
+void job_free(Job *j) {
+  if (!j) return;
+  job_unlink(j);
+  if (j->workdir) {
+    /* best-effort cleanup of capture files; probe sources stay for debug */
+    unlink(j->outpath); unlink(j->errpath);
+  }
+  free(j->cmd); free(j->code); free(j->extra); free(j->workdir); free(j->outpath); free(j->errpath);
+  free(j);
+}
+void job_drain_all(void) {
+  for (;;) {
+    int pending = 0;
+    for (Job *j = g_jobs_head; j; j = j->next) if (j->state != 2) { pending = 1; break; }
+    if (!pending) break;
+    job_pump(g_job_tc);
+    struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 5000000;
+    nanosleep(&ts, NULL);
+  }
+  /* Free only jobs with no userdata owner. Owned jobs stay allocated until
+     their userdata GC runs (job_gc), which is the single free for them. */
+  Job *j = g_jobs_head;
+  while (j) {
+    Job *nx = j->next;
+    if (!j->owned_by_ud) job_free(j);
+    j = nx;
+  }
+}
+
 int probe_compile(Toolchain *tc, int is_cxx, const char *code, const char *extra_flags) {
   return do_probe(tc, is_cxx, code, extra_flags, 0, NULL);
 }

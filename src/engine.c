@@ -148,26 +148,24 @@ static int l_toolchain(lua_State *L) {
   lua_pushstring(L, tc->host_macros); lua_setfield(L, -2, "HOST_MACROS");
   return 1;
 }
-static int l_execute(lua_State *L) {
-  /* repl_execute(table of argv) -> out, rc . Builds the shell command
-     dynamically: argument lists can exceed any fixed buffer (ar with
-     hundreds of objects). */
-  luaL_checktype(L, 1, LUA_TTABLE);
+static char *build_shell_cmd(lua_State *L, int idx) {
+  /* Build a shell-quoted command line from argv table at idx. */
+  luaL_checktype(L, idx, LUA_TTABLE);
   size_t cap = 4096, len = 0;
   char *cmd = malloc(cap);
-  if (!cmd) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
+  if (!cmd) return NULL;
   cmd[0] = 0;
 #if LUA_VERSION_NUM >= 502
-  int n = (int)lua_rawlen(L, 1);
+  int n = (int)lua_rawlen(L, idx);
 #else
-  int n = (int)lua_objlen(L, 1);
+  int n = (int)lua_objlen(L, idx);
 #endif
   for (int i = 1; i <= n; i++) {
-    lua_rawgeti(L, 1, i);
+    lua_rawgeti(L, idx, i);
     const char *a = lua_tostring(L, -1);
     if (a) {
       size_t need = strlen(a) * 5 + 8;
-      if (len + need + 1 > cap) { while (len + need + 1 > cap) cap *= 2; char *nc = realloc(cmd, cap); if (!nc) { free(cmd); lua_pop(L, 1); lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; } cmd = nc; }
+      if (len + need + 1 > cap) { while (len + need + 1 > cap) cap *= 2; char *nc = realloc(cmd, cap); if (!nc) { free(cmd); lua_pop(L, 1); return NULL; } cmd = nc; }
       if (i > 1) { cmd[len++] = ' '; cmd[len] = 0; }
       int _safe = a[0] != 0;
       for (const char *pp = a; *pp && _safe; pp++) {
@@ -189,43 +187,107 @@ static int l_execute(lua_State *L) {
     }
     lua_pop(L, 1);
   }
-  if (G_tc->verbose) fprintf(stderr, "[exec] %s\n", cmd);
-  static char outbuf[131072]; outbuf[0] = 0;
-  static char errbuf[131072]; errbuf[0] = 0;
-  int pipefd[2], epipefd[2];
-  if (pipe(pipefd)) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
-  if (pipe(epipefd)) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
-  pid_t pid = fork();
-  if (pid == 0) { dup2(pipefd[1], 1); dup2(epipefd[1], 2); execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127); }
-  close(pipefd[1]); close(epipefd[1]);
-  {
-    size_t tot = 0, etot = 0;
-    int out_open = 1, err_open = 1;
-    char tmp[4096];
-    while (out_open || err_open) {
-      fd_set rf; FD_ZERO(&rf);
-      int maxfd = 0;
-      if (out_open) { FD_SET(pipefd[0], &rf); if (pipefd[0] > maxfd) maxfd = pipefd[0]; }
-      if (err_open) { FD_SET(epipefd[0], &rf); if (epipefd[0] > maxfd) maxfd = epipefd[0]; }
-      int sr = select(maxfd + 1, &rf, NULL, NULL, NULL);
-      if (sr < 0) break;
-      if (out_open && FD_ISSET(pipefd[0], &rf)) {
-        ssize_t nr = read(pipefd[0], tmp, sizeof tmp);
-        if (nr > 0) { size_t room = sizeof outbuf - 1 - tot; if (room) { size_t take = (size_t)nr < room ? (size_t)nr : room; memcpy(outbuf + tot, tmp, take); tot += take; } }
-        else { close(pipefd[0]); out_open = 0; }
-      }
-      if (err_open && FD_ISSET(epipefd[0], &rf)) {
-        ssize_t ne = read(epipefd[0], tmp, sizeof tmp);
-        if (ne > 0) { size_t room = sizeof errbuf - 1 - etot; if (room) { size_t take = (size_t)ne < room ? (size_t)ne : room; memcpy(errbuf + etot, tmp, take); etot += take; } }
-        else { close(epipefd[0]); err_open = 0; }
-      }
-    }
-    outbuf[tot] = 0; errbuf[etot] = 0;
-  }
-  int st = 0; waitpid(pid, &st, 0);
-  free(cmd);
-  lua_pushstring(L, outbuf); lua_pushinteger(L, WIFEXITED(st) ? WEXITSTATUS(st) : -1); lua_pushstring(L, errbuf); return 3;
+  return cmd;
 }
+static void push_job_result(lua_State *L, Job *j) {
+  int rc = -1; char *err = NULL;
+  char *out = job_wait(j, &rc, &err);
+  job_free(j);
+  lua_pushstring(L, out ? out : ""); lua_pushinteger(L, rc); lua_pushstring(L, err ? err : "");
+  free(out); free(err);
+}
+static int l_execute(lua_State *L) {
+  char *cmd = build_shell_cmd(L, 1);
+  if (!cmd) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
+  if (G_tc->verbose) fprintf(stderr, "[exec] %s\n", cmd);
+  Job *j = job_submit_command(cmd);
+  free(cmd);
+  push_job_result(L, j);
+  return 3;
+}
+
+/* ---- async job bindings: submit returns job userdata, wait reaps it ---- */
+static int job_gc(lua_State *L) {
+  Job **pp = (Job **)luaL_checkudata(L, 1, "cmake-repl.job");
+  if (*pp) { job_free(*pp); *pp = NULL; }
+  return 0;
+}
+static Job *push_job(lua_State *L, Job *j) {
+  if (!j) { lua_pushnil(L); return NULL; }
+  Job **pp = (Job **)lua_newuserdata(L, sizeof(Job *));
+  *pp = j;
+  job_set_owned(j);
+  luaL_getmetatable(L, "cmake-repl.job");
+  lua_setmetatable(L, -2);
+  return j;
+}
+static Job *get_job(lua_State *L, int idx) {
+  Job **pp = (Job **)luaL_checkudata(L, idx, "cmake-repl.job");
+  if (!pp || !*pp) luaL_error(L, "job already reaped");
+  return *pp;
+}
+static int l_probe_compile_async(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  int is_cxx = lua_toboolean(L, 1);
+  const char *code = luaL_optstring(L, 2, "int main(void){return 0;}");
+  const char *extra = luaL_optstring(L, 3, "");
+  push_job(L, job_submit_probe_compile(tc, is_cxx, code, extra));
+  return 1;
+}
+static int l_probe_link_async(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  int is_cxx = lua_toboolean(L, 1);
+  const char *code = luaL_optstring(L, 2, "int main(void){return 0;}");
+  const char *libs = luaL_optstring(L, 3, "");
+  push_job(L, job_submit_probe_link(tc, is_cxx, code, libs));
+  return 1;
+}
+static int l_probe_flag_async(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  int is_cxx = lua_toboolean(L, 1);
+  const char *flag = luaL_optstring(L, 2, "");
+  push_job(L, job_submit_probe_flag(tc, is_cxx, flag));
+  return 1;
+}
+static int l_pkg_config_async(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  const char *args = luaL_optstring(L, 1, "");
+  push_job(L, job_submit_pkgconfig(tc, args));
+  return 1;
+}
+static int l_execute_async(lua_State *L) {
+  char *cmd = build_shell_cmd(L, 1);
+  if (!cmd) { lua_pushnil(L); return 1; }
+  if (G_tc->verbose) fprintf(stderr, "[exec] %s\n", cmd);
+  Job *j = job_submit_command(cmd);
+  free(cmd);
+  push_job(L, j);
+  return 1;
+}
+static int l_job_wait(lua_State *L) {
+  Job *j = get_job(L, 1);
+  int rc = -1; char *err = NULL;
+  char *out = job_wait(j, &rc, &err);
+  /* free the Job struct but keep userdata valid until GC */
+  Job **pp = (Job **)luaL_checkudata(L, 1, "cmake-repl.job");
+  job_free(j); *pp = NULL;
+  lua_pushstring(L, out ? out : ""); lua_pushinteger(L, rc); lua_pushstring(L, err ? err : "");
+  free(out); free(err);
+  return 3;
+}
+static int l_job_pending(lua_State *L) {
+  lua_pushinteger(L, job_pending_count());
+  return 1;
+}
+static int l_job_limit_fn(lua_State *L) {
+  lua_pushinteger(L, job_limit());
+  return 1;
+}
+static int l_job_drain(lua_State *L) {
+  job_drain_all();
+  return 0;
+}
+
 int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
               char **defines, int ndefines, const char *prefix_override, const char *argv0, int list_mode, const char *scriptfile) {
   G_tc = tc; G_srcdir = srcdir; G_builddir = builddir;
@@ -248,7 +310,19 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_pkg_config); lua_setfield(L, -2, "pkg_config");
   lua_pushcfunction(L, l_toolchain); lua_setfield(L, -2, "toolchain");
   lua_pushcfunction(L, l_execute); lua_setfield(L, -2, "execute");
+  lua_pushcfunction(L, l_probe_compile_async); lua_setfield(L, -2, "probe_compile_async");
+  lua_pushcfunction(L, l_probe_link_async); lua_setfield(L, -2, "probe_link_async");
+  lua_pushcfunction(L, l_probe_flag_async); lua_setfield(L, -2, "probe_flag_async");
+  lua_pushcfunction(L, l_pkg_config_async); lua_setfield(L, -2, "pkg_config_async");
+  lua_pushcfunction(L, l_execute_async); lua_setfield(L, -2, "execute_async");
+  lua_pushcfunction(L, l_job_wait); lua_setfield(L, -2, "job_wait");
+  lua_pushcfunction(L, l_job_pending); lua_setfield(L, -2, "job_pending");
+  lua_pushcfunction(L, l_job_limit_fn); lua_setfield(L, -2, "job_limit");
+  lua_pushcfunction(L, l_job_drain); lua_setfield(L, -2, "job_drain");
   lua_setglobal(L, "repl");
+  { luaL_newmetatable(L, "cmake-repl.job");
+    lua_pushcfunction(L, job_gc); lua_setfield(L, -2, "__gc");
+    lua_pop(L, 1); }
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
   lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");
   if (scriptfile) { lua_pushstring(L, scriptfile); lua_setglobal(L, "REPL_SCRIPT"); }
@@ -322,6 +396,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     lua_close(L); return 1;
   }
   int rc = emit_all(L, tc, srcdir, builddir, list_mode, scriptfile);
+  job_drain_all();
   lua_close(L);
   return rc;
 }

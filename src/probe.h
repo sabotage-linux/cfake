@@ -31,6 +31,31 @@ void toolchain_free(Toolchain *tc);
 int probe_compile(Toolchain *tc, int is_cxx, const char *code, const char *extra_flags);
 int probe_link(Toolchain *tc, int is_cxx, const char *code, const char *libs);
 int probe_flag_ok(Toolchain *tc, int is_cxx, const char *flag);
+
+/* Parallel job pool: the Lua thread queues work (probe compiles/links,
+   pkg-config calls, execute_process commands) and the C side runs at most
+   job_limit children at once. Each probe gets its own workdir under
+   probe_dir so concurrent probes cannot clobber each other. Results are
+   collected with job_wait/job_wait_any; stdout/stderr are captured to
+   per-job files, never through shared static buffers. */
+typedef struct Job Job;
+enum { JOB_PROBE_COMPILE = 1, JOB_PROBE_LINK = 2, JOB_PROBE_FLAG = 3, JOB_PKGCONFIG = 4, JOB_EXECUTE = 5 };
+int job_limit(void);
+Job *job_submit_probe_compile(Toolchain *tc, int is_cxx, const char *code, const char *extra);
+Job *job_submit_probe_link(Toolchain *tc, int is_cxx, const char *code, const char *libs);
+Job *job_submit_probe_flag(Toolchain *tc, int is_cxx, const char *flag);
+Job *job_submit_pkgconfig(Toolchain *tc, const char *args);
+Job *job_submit_command(const char *cmd);
+/* Block until this job finishes. Returns malloc'd stdout (caller frees),
+   sets *rc and optionally *err (malloc'd stderr, caller frees). */
+char *job_wait(Job *j, int *rc, char **err_out);
+int job_done(Job *j);
+int job_id(Job *j);
+void job_set_owned(Job *j);
+int job_owned(Job *j);
+void job_free(Job *j);
+int job_pending_count(void);
+void job_drain_all(void);
 char *probe_run(Toolchain *tc, const char *const *argv, int *rc);
 /* Run compiler -dM -E with user CPPFLAGS/CFLAGS (target) or without (host).
    Returns a malloc'd copy of stdout (macro dump), or NULL on failure. */

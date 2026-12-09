@@ -2,11 +2,13 @@
 -- State: S = { vars (cache), scopes, targets, installs, customs, tests, defines, tc }
 local S = {}
 local _prof_t0 = os.clock()
+S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0}
 local function prof(mark)
   if os.getenv("CMAKE_REPL_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
 end
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
+  if rawget(v, "__future") == true then return v end
   seen = seen or {}; if seen[v] then return seen[v] end
   local t = {}; seen[v] = t
   for k, x in pairs(v) do t[deepcopy(k, seen)] = deepcopy(x, seen) end
@@ -124,11 +126,19 @@ local function cache_note(name, ctype, doc, kind, cond)
   cache_meta[name] = m
 end
 local function cur_scope() return scopes[#scopes] end
+local _is_future, _materialize_future, _queue_future
+local eval_condition
 local function get_var(name)
   if name == nil or name == "" then return nil end
   local cs = cur_scope()
-  if cs and cs[name] ~= nil then return cs[name] end
-  return cache_vars[name]
+  if cs and cs[name] ~= nil then
+    local v = cs[name]
+    if _is_future(v) then local mv = _materialize_future(v); cs[name] = mv; return mv end
+    return v
+  end
+  local cv = cache_vars[name]
+  if _is_future(cv) then local mv = _materialize_future(cv); cache_vars[name] = mv; return mv end
+  return cv
 end
 local function set_var(name, value, parent)
   if name == nil or name == "" then return end
@@ -138,6 +148,41 @@ local function set_var(name, value, parent)
   else cur_scope()[name] = value end
 end
 local function is_defined(name) return get_var(name) ~= nil end
+-- Deferred probe results. check_* queues its probe and stores a future
+-- table {__future=true, job=ud, kind=..., var=...} in the result variable.
+-- The first get_var/expand read materializes it (write-through), so later
+-- reads see a plain string. deepcopy must NOT clone futures: a cloned
+-- future would wait twice on the same job userdata. deepcopy checks the
+-- __future flag and shares the table by reference instead.
+_is_future = function(v)
+  return type(v) == "table" and rawget(v, "__future") == true
+end
+_materialize_future = function(v)
+  if not _is_future(v) then return v end
+  if rawget(v, "__future_done") then return rawget(v, "__value") end
+  local out, rc = repl.job_wait(v.job)
+  local val = ""
+  if v.kind == "bool" then val = (rc == 0) and "1" or ""
+  elseif v.kind == "pkg" then
+    if rc == 0 and out and out:match("%S") then val = out else val = nil end
+  elseif v.kind == "chain2" then
+    local _o2, _rc2 = repl.job_wait(v.job2)
+    if rc == 0 then val = "1" else val = (_rc2 == 0) and "1" or "" end
+  elseif v.kind == "exec" then val = out or ""
+  else val = (rc == 0) and "1" or "" end
+  rawset(v, "__future_done", true)
+  rawset(v, "__value", val)
+  return val
+end
+_queue_future = function(job, kind, varname)
+  return {__future = true, job = job, kind = kind or "bool", var = varname}
+end
+-- C-side helpers: async submit wrappers returning futures, or sync fallback
+-- when async bindings are unavailable (old binary).
+S._probe_stats = {sync = 0, async = 0, wait = 0, pkg_sync = 0, pkg_async = 0}
+local function _async_enabled()
+  return repl.probe_compile_async ~= nil and repl.job_wait ~= nil
+end
 -- targets
 local alias_map = {}
 local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines_pc{}, defines_pub{}, opts_pc{}, opts_pub{}, linkopts{}, props{}, dir_src, dir_bin, alias_of, imported_loc}
@@ -338,6 +383,23 @@ local function expand_genex_in_string(s, ctx_target)
       if t then return target_output_path(t) end
       return ""
     end
+    if inner:match("^TARGET_NAME:") then
+      local tn = inner:match("^TARGET_NAME:(.*)$")
+      if tn and targets[resolve_target(tn)] then return resolve_target(tn) end
+      return ""
+    end
+    if inner:match("^TARGET_NAME_IF_EXISTS:") then
+      local tn = inner:match("^TARGET_NAME_IF_EXISTS:(.*)$")
+      -- Real name (with namespace as written) when the target exists, else
+      -- empty. Returned text goes through link emission like a target name.
+      if tn and targets[resolve_target(tn)] then return tostring(tn) end
+      return ""
+    end
+    if inner:match("^TARGET_EXISTS:") then
+      local tn = inner:match("^TARGET_EXISTS:(.*)$")
+      if tn and targets[resolve_target(tn)] then return "1" end
+      return ""
+    end
     if inner:match("^TARGET_FILE_DIR:") then
       local tn = inner:match("^TARGET_FILE_DIR:(.*)$")
       local t = targets[resolve_target(tn)]
@@ -447,6 +509,8 @@ function expand_vars(s)
           out[#out+1] = v == nil and "" or tostring(v)
         end
         i = j
+      elseif c == "\002" then
+        out[#out+1] = "$"; i = i + 1
       else
         out[#out+1] = s:sub(i, i)
         i = i + 1
@@ -572,10 +636,22 @@ reg("cmake_dependent_option", function(args)
   local cond_list = args[#args-1] or conds  -- second last is condition string, last is force value
   local force_val = args[#args]
   local ok = true
-  -- evaluate: all conds truthy and not false literals
-  for _, c in ipairs(list_of(cond_list)) do
-    local v = get_var(c)
-    if not truthy(v) then ok = false; break end
+  -- Condition is a full if() expression: "NOT X", "X AND Y", "X OR Y".
+  -- Evaluate it with the normal condition evaluator instead of a bare
+  -- variable truthiness loop (which misread "NOT CMAKE_USE_SYSTEM_LIBARCHIVE"
+  -- as a variable named "NOT ...").
+  do
+    local _ctoks = {}
+    for _ct in tostring(cond_list):gmatch("[^;%s]+") do _ctoks[#_ctoks+1] = _ct end
+    local _cexpr = {}
+    for i, _ct in ipairs(_ctoks) do
+      local _up = _ct:upper()
+      if _up == "NOT" or _up == "AND" or _up == "OR" or _ct == "(" or _ct == ")" then _cexpr[#_cexpr+1] = _ct
+      else _cexpr[#_cexpr+1] = _ct end
+    end
+    local _okc, _res = pcall(eval_condition, _cexpr, nil)
+    if _okc then ok = _res and true or false else ok = false end
+    if os.getenv("CMAKE_REPL_DEBUG_DEPOPT") then io.stderr:write("DEPOPT name=" .. tostring(name) .. " cond=[" .. tostring(cond_list) .. "] toks=" .. #_cexpr .. " ok=" .. tostring(ok) .. " def=[" .. tostring(def) .. "] force=[" .. tostring(force_val) .. "] cache=[" .. tostring(cache_vars[name]) .. "]\n") end
   end
   if cache_vars[name] == nil then
     if ok then cache_vars[name] = tostring(def) else cache_vars[name] = tostring(force_val) end
@@ -964,8 +1040,18 @@ local function ere_to_lua(pat)
       elseif n:match("[%(%)%.%+%-%*%?%[%]%^%$%%]") then out[#out+1] = "%" .. n
       else out[#out+1] = n end
       i = i + 2
+    elseif c == "%" then
+      out[#out+1] = "%%"; i = i + 1
     elseif c == "[" and not in_class then
       in_class = true; out[#out+1] = c; i = i + 1
+      -- Lua classes: ']' as first member is literal; '^' negates; '[.' '[='
+      -- collating classes pass through approximately. A '[' inside a class
+      -- is literal in ERE but opens a nested set in Lua patterns, so escape
+      -- inner '[' unless it starts a collating sequence.
+      if src:sub(i, i) == "^" then out[#out+1] = "^"; i = i + 1 end
+      if src:sub(i, i) == "]" then out[#out+1] = "%]"; i = i + 1 end
+    elseif c == "[" and in_class then
+      out[#out+1] = "%["; i = i + 1
     elseif c == "]" and in_class then
       in_class = false; out[#out+1] = c; i = i + 1
     elseif c == "-" and not in_class then
@@ -1162,7 +1248,7 @@ local function ere_replace_all(s, pat, repl)
 end
 S.ere_replace_all = ere_replace_all
 
-local function eval_condition(args, qflags)
+eval_condition = function(args, qflags)
   -- args already expanded strings (but genex not expanded except contexts)
   if #args == 0 then return false end
   local pos = 1
@@ -1666,7 +1752,7 @@ reg("string", function(args)
     local s = table.concat(parts, "")
     -- cmake REPLACE is literal, not pattern: escape lua magic
     if tostring(from) ~= "" then
-      local pat = tostring(from):gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
+      local pat = tostring(from):gsub("([%%%(%).%+%-%*%?%[%]%^%$])", "%%%1")
       s = s:gsub(pat, function() return tostring(to) end)
     end
     set_var(outvar, s)
@@ -1707,6 +1793,7 @@ reg("string", function(args)
         local hits = {}
         for _, alt in ipairs(alts) do
           local lp = ere_to_lua(alt)
+          if os.getenv("CMAKE_REPL_DEBUG_REGEX") then io.stderr:write("MATCHALL alt=[" .. tostring(alt) .. "] lua=[" .. tostring(lp) .. "]\n") end
           local pos = 1
           while pos <= #s do
             local a, b = s:find(lp, pos)
@@ -2305,6 +2392,7 @@ end)
 
 -- file()
 local function ls_glob(pattern)
+  S._prof_counts.globs = S._prof_counts.globs + 1
   local out = {}
   if repl.glob then
     local tab = repl.glob(pattern)
@@ -2332,6 +2420,7 @@ local function mkdir_p2(p)
 end
 local _read_cache = {}
 read_all = function(p)
+  S._prof_counts.reads = S._prof_counts.reads + 1
   local _c = _read_cache[p]
   if _c ~= nil then if _c == false then return nil else return _c end end
   local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close(); _read_cache[p] = s; return s
@@ -2492,14 +2581,20 @@ reg("file", function(args)
     set_var(outvar, join_list(results))
   elseif sub == "WRITE" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
+    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or REPL_BUILDDIR) .. "/" .. tostring(path) end
     write_all(path, (table.concat(parts, ""):gsub("\001", ";")))
     if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "APPEND" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
+    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or REPL_BUILDDIR) .. "/" .. tostring(path) end
     local f = io.open(path, "a"); if f then f:write((table.concat(parts, ""):gsub("\001", ";"))); f:close() end; read_cache_invalidate(path)
     if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "READ" then
     local path, outvar = args[2], args[3]
+    if path and tostring(path):sub(1,1) ~= "/" and not file_exists(tostring(path)) then
+      local cand = (cur_dir() and cur_dir().src or "") .. "/" .. tostring(path)
+      if file_exists(cand) then path = cand end
+    end
     local data = read_all(path) or ""
     local offset, limit = nil, nil
     for i = 4, #args do
@@ -3234,6 +3329,10 @@ reg("project", function(args)
   set_var(name .. "_VERSION_MAJOR", parts[1] or ""); set_var(name .. "_VERSION_MINOR", parts[2] or ""); set_var(name .. "_VERSION_PATCH", parts[3] or "")
   set_var("PROJECT_VERSION_MAJOR", parts[1] or ""); set_var("PROJECT_VERSION_MINOR", parts[2] or ""); set_var("PROJECT_VERSION_PATCH", parts[3] or "")
   S.languages = langs
+  for _, _lang in ipairs(langs) do
+    if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", S.tc.CMAKE_C_COMPILER_ID or "GNU")
+    elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", S.tc.CMAKE_CXX_COMPILER_ID or "GNU") end
+  end
   if not S.project_done then S.project_done = true end
 end)
 reg("enable_language", function(args)
@@ -3242,8 +3341,8 @@ reg("enable_language", function(args)
   local found = false; for _, l in ipairs(S.languages) do if l == lang then found = true end end
   if not found then S.languages[#S.languages+1] = lang end
   -- set compiler id vars
-  if lang == "C" then set_var("CMAKE_C_COMPILER_ID", S.tc.CMAKE_C_COMPILER_ID or "GNU")
-  elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", S.tc.CMAKE_CXX_COMPILER_ID or "GNU") end
+  if lang == "C" then set_var("CMAKE_C_COMPILER_ID", S.tc.CMAKE_C_COMPILER_ID or "GNU"); set_var("CMAKE_C_COMPILER_LOADED", "1")
+  elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", S.tc.CMAKE_CXX_COMPILER_ID or "GNU"); set_var("CMAKE_CXX_COMPILER_LOADED", "1") end
 end)
 reg("enable_testing", function(args)
   set_var("BUILD_TESTING", get_var("BUILD_TESTING") or "ON")
@@ -3951,7 +4050,7 @@ end)
 local function probe_header(tc, headers)
   -- headers: semicolon list or single; code includes each
   local incs = {}
-  for _, h in ipairs(list_of(headers)) do incs[#incs+1] = h end
+  for _, h in ipairs(list_of(headers)) do if h ~= "" then incs[#incs+1] = h end end
   local code = ""
   for _, h in ipairs(incs) do code = code .. "#include <" .. h .. ">\n" end
   code = code .. "int main(void){return 0;}\n"
@@ -3959,7 +4058,7 @@ local function probe_header(tc, headers)
 end
 local function probe_cxx_header(tc, headers)
   local code = ""
-  for _, h in ipairs(list_of(headers)) do code = code .. "#include <" .. h .. ">\n" end
+  for _, h in ipairs(list_of(headers)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
   code = code .. "int main(){return 0;}\n"
   return repl.probe_compile(true, code, "")
 end
@@ -3983,12 +4082,61 @@ local function shell_quote_early(s)
   return table.concat(parts, "")
 end
 shell_quote = shell_quote_early
+local _pkg_cache = {}
 local function pkg_try(pkg)
-  local out, rc = repl.pkg_config("--cflags --libs " .. shell_quote(pkg))
-  if rc == 0 and out and out:match("%S") then return out end
+  local key = "--cflags --libs " .. shell_quote(pkg)
+  local hit = _pkg_cache[key]
+  if hit ~= nil then
+    if hit == false then return nil end
+    if _is_future(hit) then
+      local v = _materialize_future(hit)
+      _pkg_cache[key] = v or false
+      return v
+    end
+    return hit
+  end
+  if _async_enabled() then
+    local f = _queue_future(repl.pkg_config_async(key), "pkg")
+    _pkg_cache[key] = f
+    local v = _materialize_future(f)
+    _pkg_cache[key] = v or false
+    return v
+  end
+  S._probe_stats.pkg_sync = (S._probe_stats.pkg_sync or 0) + 1
+  local out, rc = repl.pkg_config(key)
+  if rc == 0 and out and out:match("%S") then _pkg_cache[key] = out; return out end
+  _pkg_cache[key] = false
   return nil
 end
+-- Parallel variant: queue all names at once, wait in order. Used by
+-- find_package fallback where the four spellings are independent.
+local function pkg_try_all(names)
+  if not _async_enabled() then
+    for _, n in ipairs(names) do local v = pkg_try(n); if v then return v, n end end
+    return nil, nil
+  end
+  local jobs = {}
+  for i, n in ipairs(names) do
+    local key = "--cflags --libs " .. shell_quote(n)
+    local hit = _pkg_cache[key]
+    if hit ~= nil and not _is_future(hit) then jobs[i] = hit
+    else jobs[i] = repl.pkg_config_async(key) end
+  end
+  for i, n in ipairs(names) do
+    local v = jobs[i]
+    if type(v) == "string" then if v ~= false and v ~= "" then return v, n end
+    elseif v == false then -- cached miss
+    else
+      local out, rc = repl.job_wait(v)
+      local val = (rc == 0 and out and out:match("%S")) and out or nil
+      _pkg_cache["--cflags --libs " .. shell_quote(n)] = val or false
+      if val then return val, n end
+    end
+  end
+  return nil, nil
+end
 local function pkg_try_version(pkg, op, ver)
+  S._probe_stats.pkg_sync = (S._probe_stats.pkg_sync or 0) + 1
   local out, rc = repl.pkg_config("--cflags --libs '" .. pkg .. " " .. op .. " " .. ver .. "'")
   if rc == 0 and out and out:match("%S") then return out end
   return nil
@@ -4004,6 +4152,7 @@ S.list_of = list_of; S.join_list = join_list; S.truthy = truthy
 S.expand_vars = expand_vars; S.expand_all = expand_all; S.expand_args = expand_args
 
 reg("execute_process", function(args)
+  S._prof_counts.execs = S._prof_counts.execs + 1
   local command = {}; local outvar = nil; local errvar = nil; local rvvar = nil; local strip = false
   local workdir = nil; local echo = false
   local i = 1
@@ -4050,23 +4199,55 @@ local function set_check_result(var, value)
   set_var(var, value)
   if #scopes > 1 then scopes[#scopes-1][var] = value end
 end
+-- Async probe submission. Each helper submits a job and returns a future
+-- table; the caller stores it with set_check_result-style deferral.
+local function _submit_compile(is_cxx, code, extra)
+  if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; return _queue_future(repl.probe_compile_async(is_cxx, code, extra or ""), "bool") end
+  S._probe_stats.sync = S._probe_stats.sync + 1; return repl.probe_compile(is_cxx, code, extra or "")
+end
+local function _submit_link(is_cxx, code, libs)
+  if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; return _queue_future(repl.probe_link_async(is_cxx, code, libs or ""), "bool") end
+  S._probe_stats.sync = S._probe_stats.sync + 1; return repl.probe_link(is_cxx, code, libs or "")
+end
+local function _submit_flag(is_cxx, flag)
+  if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; return _queue_future(repl.probe_flag_async(is_cxx, flag), "bool") end
+  S._probe_stats.sync = S._probe_stats.sync + 1; return repl.probe_flag(is_cxx, flag)
+end
+local function _materialize_all()
+  local function sweep(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+      if _is_future(v) then tbl[k] = _materialize_future(v) end
+    end
+  end
+  sweep(cache_vars)
+  for _, sc in ipairs(scopes) do sweep(sc) end
+  if repl.job_pending and repl.job_pending() > 0 then repl.job_drain() end
+end
+local function _defer_check(var, fut)
+  -- fut is either a future table or a plain boolean (sync fallback path).
+  if type(fut) == "table" and rawget(fut, "__future") then
+    fut.var = var
+    set_var(var, fut)
+    if #scopes > 1 then scopes[#scopes-1][var] = fut end
+  else
+    set_check_result(var, fut and "1" or "")
+  end
+end
 reg_check("check_include_file", function(args)
   local header, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   local code = "#include <" .. tostring(header) .. ">\nint main(void){return 0;}\n"
-  local ok = repl.probe_compile(false, code, "")
-  set_check_result(var, ok and "1" or "")
-  cur_scope()[var] = ok and "1" or ""
+  _defer_check(var, _submit_compile(false, code, ""))
   -- cmake sets var to 1 or empty; also HAVE_ style handled by script
 end)
 reg_check("check_include_files", function(args)
   local headers, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   local code = ""
-  for _, h in ipairs(list_of(headers)) do code = code .. "#include <" .. h .. ">\n" end
+  for _, h in ipairs(list_of(headers)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
   code = code .. "int main(void){return 0;}\n"
-  local ok = repl.probe_compile(false, code, "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(false, code, ""))
 end)
 local function req_extra()
   local parts = {}
@@ -4107,8 +4288,7 @@ reg_check("check_function_exists", function(args)
   else
     code = code .. "extern char " .. tostring(func) .. "(void);\nint main(void){ char (*p)(void) = " .. tostring(func) .. "; return p == (char (*)(void))0; }\n"
   end
-  local ok = repl.probe_link(false, code, req_extra())
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_link(false, code, req_extra()))
 end)
 reg_check("check_symbol_exists", function(args)
   local sym, header, var = args[1], args[2], args[3]
@@ -4117,15 +4297,22 @@ reg_check("check_symbol_exists", function(args)
   local _tcflags = tostring(S.tc and S.tc.CFLAGS or "") .. " " .. tostring(S.tc and S.tc.CXXFLAGS or "") .. " " .. tostring(S.tc and S.tc.CPPFLAGS or "")
   if _tcflags:find("_GNU_SOURCE", 1, true) then code = code .. "#define _GNU_SOURCE 1\n" end
   if header and header ~= ""  then
-    for _, h in ipairs(list_of(header)) do code = code .. "#include <" .. h .. ">\n" end
+    for _, h in ipairs(list_of(header)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
   end
   code = code .. "int main(void){ return (int)(long)" .. tostring(sym) .. "; }\n"
-  local ok = repl.probe_link(false, code, req_extra())
-  if not ok then
-    local _code2 = code:gsub("int main%(void%)", "int main()")
-    ok = repl.probe_link(true, _code2, req_extra())
+  if _async_enabled() then
+    local _c2 = code:gsub("int main%(void%)", "int main()")
+    local _f = _queue_future(repl.probe_link_async(false, code, req_extra()), "chain2", var)
+    _f.job2 = repl.probe_link_async(true, _c2, req_extra())
+    _defer_check(var, _f)
+  else
+    local ok = repl.probe_link(false, code, req_extra())
+    if not ok then
+      local _code2 = code:gsub("int main%(void%)", "int main()")
+      ok = repl.probe_link(true, _code2, req_extra())
+    end
+    set_check_result(var, ok and "1" or "")
   end
-  set_check_result(var, ok and "1" or "")
 end)
 reg_check("check_library_exists", function(args)
   local lib, func, dirvar, var = args[1], args[2], args[3], args[4]
@@ -4139,96 +4326,90 @@ reg_check("check_library_exists", function(args)
     else libs = "-l" .. l end
   end
   local _extra = req_extra()
-  local ok = repl.probe_link(false, code, libs .. (_extra ~= "" and (" " .. _extra) or ""))
-  if os.getenv("CMAKE_REPL_DEBUG_TARGETS") then io.stderr:write("DBG check_library_exists lib=" .. tostring(lib) .. " func=" .. tostring(func) .. " var=" .. tostring(var) .. " ok=" .. tostring(ok) .. " extra=[" .. _extra .. "]\n") end
-  set_check_result(var, ok and "1" or "")
+  local _all = libs .. (_extra ~= "" and (" " .. _extra) or "")
+  if _async_enabled() then
+    _defer_check(var, _queue_future(repl.probe_link_async(false, code, _all), "bool", var))
+  else
+    local ok = repl.probe_link(false, code, _all)
+    if os.getenv("CMAKE_REPL_DEBUG_TARGETS") then io.stderr:write("DBG check_library_exists lib=" .. tostring(lib) .. " func=" .. tostring(func) .. " var=" .. tostring(var) .. " ok=" .. tostring(ok) .. " extra=[" .. _extra .. "]\n") end
+    set_check_result(var, ok and "1" or "")
+  end
 end)
 reg_check("check_variable_exists", function(args)
   -- check_variable_exists(<variable> <resultVar> [header files...])
   local var, resvar = args[1], args[2]
   if get_var(resvar) ~= nil then return end
   local code = "extern char " .. tostring(var) .. ";\nint main(void){ return (int)(long)&" .. tostring(var) .. "; }\n"
-  local ok = repl.probe_link(false, code, req_extra())
-  set_check_result(resvar, ok and "1" or "")
+  _defer_check(resvar, _submit_link(false, code, req_extra()))
 end)
 reg_check("check_c_compiler_flag", function(args)
   local flag, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_flag(false, tostring(flag))
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_flag(false, tostring(flag)))
 end)
 reg_check("check_cxx_compiler_flag", function(args)
   local flag, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_flag(true, tostring(flag))
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_flag(true, tostring(flag)))
 end)
 reg_check("check_compiler_flag", function(args)
   local lang, flag, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
   local is_cxx = (tostring(lang):upper():find("CXX") ~= nil)
-  local ok = repl.probe_flag(is_cxx, tostring(flag))
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_flag(is_cxx, tostring(flag)))
 end)
 reg_check("check_c_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_link(false, tostring(code), req_extra())
-  set_check_result(var, ok and "1" or "")
+  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") and tostring(code):find("DIR") then io.stderr:write("DIRCHECK var=" .. tostring(var) .. " extra=[" .. req_extra() .. "]\ncode:\n" .. tostring(code) .. "\n---\n") end
+  _defer_check(var, _submit_link(false, tostring(code), req_extra()))
 end)
 reg_check("check_include_file_cxx", function(args)
   local header, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   local code = "#include <" .. tostring(header) .. ">\nint main(){return 0;}\n"
-  local ok = repl.probe_compile(true, code, "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(true, code, ""))
 end)
 reg_check("check_include_files_cxx", function(args)
   local headers, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   local code = ""
-  for _, h in ipairs(list_of(headers)) do code = code .. "#include <" .. h .. ">\n" end
+  for _, h in ipairs(list_of(headers)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
   code = code .. "int main(){return 0;}\n"
-  local ok = repl.probe_compile(true, code, "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(true, code, ""))
 end)
 reg_check("check_cxx_symbol_exists", function(args)
   local sym, header, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
   local code = ""
   if header and header ~= ""  then
-    for _, h in ipairs(list_of(header)) do code = code .. "#include <" .. h .. ">\n" end
+    for _, h in ipairs(list_of(header)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
   end
   code = code .. "int main(int argc, char** argv){ return (int)(long)" .. tostring(sym) .. "; }\n"
-  local ok = repl.probe_link(true, code, req_extra())
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_link(true, code, req_extra()))
 end)
 reg_check("check_cxx_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_link(true, tostring(code), req_extra())
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_link(true, tostring(code), req_extra()))
 end)
 reg_check("check_c_source_runs", function(args)
   -- NEVER run target binary under cross; natively compile-only (documented divergence)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_compile(false, tostring(code), "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(false, tostring(code), ""))
   if not S.warned_runs then S.warned_runs = true; io.stderr:write("cmake-repl: warning: check_*_source_runs uses compile-only probe (cross-safe divergence)\n") end
 end)
 reg_check("check_cxx_source_runs", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  local ok = repl.probe_compile(true, tostring(code), "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(true, tostring(code), ""))
 end)
 reg_check("check_source_compiles", function(args)
   local lang, code, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
   local is_cxx = tostring(lang):upper():find("CXX") ~= nil
-  local ok = repl.probe_link(is_cxx, tostring(code), req_extra())
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_link(is_cxx, tostring(code), req_extra()))
 end)
 reg_check("check_type_size", function(args)
   -- check_type_size(type var [BUILTIN_TYPES_ONLY] [LANGUAGE lang])
@@ -4263,30 +4444,76 @@ reg_check("check_type_size", function(args)
     return repl.probe_compile(is_cxx, code, req_extra())
   end
   do
-    local lo, hi = 1, 2048
-    if _size_leq(hi) then
-      while lo < hi do
-        local mid = math.floor((lo + hi) / 2)
-        if _size_leq(mid) then hi = mid else lo = mid + 1 end
+    -- Parallel path: probe every plausible size at once, then pick the
+    -- smallest n with sizeof <= n. Falls back to the serial search when
+    -- async is unavailable or the type needs no headers (builtin).
+    local _cands = {1,2,4,8,16,32,64,128,256}
+    local _leq = {}
+    local _use_par = _async_enabled()
+    if _use_par then
+      local _jobs = {}
+      local _extra = req_extra()
+      for _, n in ipairs(_cands) do
+        local code = _hdr_prefix()
+        code = code .. "int arr[sizeof(" .. tostring(typ) .. ") <= " .. n .. " ? 1 : -1];\n"
+        code = code .. (is_cxx and "int main(){return 0;}\n" or "int main(void){return 0;}\n")
+        _jobs[n] = repl.probe_compile_async(is_cxx, code, _extra)
       end
-      if _size_eq(lo) then found = lo end
+      for _, n in ipairs(_cands) do
+        local _o, _rc = repl.job_wait(_jobs[n])
+        _leq[n] = (_rc == 0)
+      end
+      if _leq[256] then
+        -- exact size: smallest candidate that satisfies <=, verified by eq probe
+        for _, n in ipairs(_cands) do
+          if _leq[n] then
+            if _size_eq(n) then found = n end
+            break
+          end
+        end
+      end
+    else
+      local lo, hi = 1, 2048
+      if _size_leq(hi) then
+        while lo < hi do
+          local mid = math.floor((lo + hi) / 2)
+          if _size_leq(mid) then hi = mid else lo = mid + 1 end
+        end
+        if _size_eq(lo) then found = lo end
+      end
     end
   end
   if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE check_type_size typ=" .. tostring(typ) .. " var=" .. tostring(var) .. " found=" .. tostring(found) .. "\n") end
   set_check_result(var, found and tostring(found) or "")
   set_check_result("HAVE_" .. tostring(var), found and "1" or "")
   set_check_result(var .. "_COMPILED", found and "TRUE" or "FALSE")
+  -- Upstream CheckTypeSize also produces <var>_CODE (preprocessor block)
+  -- used by templates like curl_config.h.cmake via ${SIZEOF_X_CODE}.
+  if found then set_check_result(var .. "_CODE", "#define " .. tostring(var) .. " " .. tostring(found))
+  else set_check_result(var .. "_CODE", "/* #undef " .. tostring(var) .. " */") end
 end)
 reg_check("check_struct_has_member", function(args)
   local struct, member, header, var = args[1], args[2], args[3], args[4]
   if get_var(var) ~= nil then return end
   local code = ""
-  if header then for _, h in ipairs(list_of(header)) do code = code .. "#include <" .. h .. ">\n" end end
+  if header then for _, h in ipairs(list_of(header)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end end
   code = code .. "int main(void){ struct " .. tostring(struct) .. " s; (void)s." .. tostring(member) .. "; return 0; }\n"
   -- struct may be "struct foo" already; if contains space use as-is
   if tostring(struct):find(" ") then code = code:gsub("struct " .. tostring(struct), tostring(struct)) end
-  local ok = repl.probe_compile(false, code, "")
-  set_check_result(var, ok and "1" or "")
+  _defer_check(var, _submit_compile(false, code, ""))
+end)
+reg_check("check_type_exists", function(args)
+  -- check_type_exists(<type> <headers...> <resultVar>) -- libarchive spelling.
+  -- Last arg is the result var; everything between type and it is headers.
+  local typ, var = args[1], args[#args]
+  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS-ENTRY nargs=" .. #args .. " typ=[" .. tostring(typ) .. "] var=[" .. tostring(var) .. "] pre=[" .. tostring(get_var(var)) .. "]\n") end
+  if get_var(var) ~= nil then return end
+  if #args < 3 then set_check_result(var, ""); return end
+  local code = ""
+  for i = 2, #args - 1 do code = code .. "#include <" .. tostring(args[i]) .. ">\n" end
+  code = code .. "int main(void){ static " .. tostring(typ) .. " tmp; return (int)sizeof(tmp) == 0; }\n"
+  if os.getenv("CMAKE_REPL_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS var=" .. tostring(var) .. " extra=[" .. req_extra() .. "] code=[" .. code .. "]\n") end
+  _defer_check(var, _submit_compile(false, code, req_extra()))
 end)
 reg_check("test_big_endian", function(args)
   local var = args[1]
@@ -4334,33 +4561,29 @@ do
     reg_check("check_c_source_compiles", function(args)
       local code, var = args[1], args[2]
       if get_var(var) ~= nil then return end
-      local ok = repl.probe_compile(false, tostring(code), "")
-      set_check_result(var, ok and "1" or "")
+      _defer_check(var, _submit_compile(false, tostring(code), ""))
     end)
   end
   if not commands["check_c_source_runs"] then
     reg_check("check_c_source_runs", function(args)
       local code, var = args[1], args[2]
       if get_var(var) ~= nil then return end
-      local ok = repl.probe_compile(false, tostring(code), "")
-      set_check_result(var, ok and "1" or "")
+      _defer_check(var, _submit_compile(false, tostring(code), ""))
     end)
   end
   if not commands["check_include_file_cxx"] then
     reg_check("check_include_file_cxx", function(args)
       local header, var = args[1], args[2]
       if get_var(var) ~= nil then return end
-      local ok = repl.probe_compile(true, "#include <"..tostring(header)..">\nint main(){return 0;}\n", "")
-      set_check_result(var, ok and "1" or "")
+      _defer_check(var, _submit_compile(true, "#include <"..tostring(header)..">\nint main(){return 0;}\n", ""))
     end)
   end
   if not commands["check_include_files_cxx"] then
     reg_check("check_include_files_cxx", function(args)
       local headers, var = args[1], args[2]
       if get_var(var) ~= nil then return end
-      local code=""; for _,h in ipairs(list_of(headers)) do code=code.."#include <"..h..">\n" end; code=code.."int main(){return 0;}\n"
-      local ok = repl.probe_compile(true, code, "")
-      set_check_result(var, ok and "1" or "")
+      local code=""; for _,h in ipairs(list_of(headers)) do if h~="" then code=code.."#include <"..h..">\n" end end; code=code.."int main(){return 0;}\n"
+      _defer_check(var, _submit_compile(true, code, ""))
     end)
   end
   if not commands["check_cxx_symbol_exists"] then
@@ -4369,8 +4592,7 @@ do
       if get_var(var) ~= nil then return end
       local code=""; if header and header~="" then for _,h in ipairs(list_of(header)) do code=code.."#include <"..h..">\n" end end
       code=code.."int main(int argc, char** argv){ return (int)(long)"..tostring(sym).."; }\n"
-      local ok = repl.probe_link(true, code, req_extra())
-      set_check_result(var, ok and "1" or "")
+      _defer_check(var, _submit_link(true, code, req_extra()))
     end)
   end
 end
@@ -4465,6 +4687,7 @@ reg("try_compile", function(args)
           local isxx = f:match("%.cpp$") or f:match("%.cxx$")
           local fl = isxx and stdflag or (cstd and ("-std=c" .. cstd) or "")
           if fl ~= "" then extra = fl end
+          S._probe_stats.sync = S._probe_stats.sync + 1
           if not repl.probe_compile(isxx and true or false, src, extra) then ok = false end
         end
       end
@@ -4472,10 +4695,14 @@ reg("try_compile", function(args)
     end
     if not any then ok = false end
   else
-    ok = repl.probe_link(is_cxx, tostring(code), extra)
+    if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; local _o, _rc = repl.job_wait(repl.probe_link_async(is_cxx, tostring(code), extra)); ok = (_rc == 0)
+    else S._probe_stats.sync = S._probe_stats.sync + 1; ok = repl.probe_link(is_cxx, tostring(code), extra) end
   end
   set_var(outvar, ok and "TRUE" or "FALSE")
-  if outvar2 then set_var(outvar2, "") end
+  -- Oracle CMake: try_compile result variables are written to the calling
+  -- scope even inside function(). Mirror that with a parent-scope write.
+  if #scopes > 1 then set_var(outvar, ok and "TRUE" or "FALSE", true) end
+  if outvar2 then set_var(outvar2, ""); if #scopes > 1 then set_var(outvar2, "", true) end end
 end)
 reg("try_run", function(args)
   -- Native builds only: compile the single source file and run it.
@@ -4508,12 +4735,24 @@ reg("try_run", function(args)
     else runargs[#runargs+1] = a end
   end
   local function shq(s) return shell_quote(tostring(s)) end
-  local cmdline = shq(cc) .. " " .. shq(srcfile) .. " -o " .. shq(tmpbin) .. extra_defs .. " 2>/dev/null"
+  local _isxx = tostring(srcfile):match("%.[cC][xX][xX]$") or tostring(srcfile):match("%.cpp$") or tostring(srcfile):match("%.cc$") or tostring(srcfile):match("%.cxx$")
+  local _ccbin = _isxx and (tc.CXX or cc) or cc
+  local _stdflag = ""
+  do
+    local _rawstd = ""
+    for i = 5, #args do
+      local a = tostring(args[i])
+      if a:match("^-DCMAKE_CXX_STANDARD=") and _isxx then _rawstd = a:match("=(.*)$") or ""
+      elseif a:match("^-DCMAKE_C_STANDARD=") and not _isxx then _rawstd = a:match("=(.*)$") or "" end
+    end
+    if _rawstd ~= "" and _rawstd:match("^%d+$") then _stdflag = " -std=" .. (_isxx and "c++" or "c") .. _rawstd end
+  end
+  local cmdline = shq(_ccbin) .. _stdflag .. " " .. shq(srcfile) .. " -o " .. shq(tmpbin) .. extra_defs .. " 2>/dev/null"
   local h = io.popen(cmdline)
   local _ = h and h:read("*a")
   if h then h:close() end
   local compiled = file_exists(tmpbin)
-  if compile_var then set_var(compile_var, compiled and "TRUE" or "FALSE") end
+  if compile_var then set_var(compile_var, compiled and "TRUE" or "FALSE"); if #scopes > 1 then set_var(compile_var, compiled and "TRUE" or "FALSE", true) end end
   if not compiled then
     if run_var then set_var(run_var, "FAILED_TO_RUN") end
     return
@@ -4522,7 +4761,7 @@ reg("try_run", function(args)
   local out = rh and rh:read("*a") or "1"
   if rh then rh:close() end
   local rc = tonumber(tostring(out):match("^%s*(%d+)")) or 1
-  if run_var then set_var(run_var, tostring(rc)) end
+  if run_var then set_var(run_var, tostring(rc)); if #scopes > 1 then set_var(run_var, tostring(rc), true) end end
   local rh2 = io.popen("rm -f -- " .. shq(tmpbin)); if rh2 then rh2:close() end
 end)
 
@@ -4530,6 +4769,7 @@ end)
 -- Parse a CMake file into nodes: {cmd=lower, args={raw strings with quotes decoded}, line}
 -- Handles: # comments (outside quotes), bracket args [=[...]=], quoted args, escaped chars.
 local function parse_file(path)
+  S._prof_counts.files_parsed = S._prof_counts.files_parsed + 1
   local data = read_all(path)
   if data == nil then if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write(debug.traceback("TRACE parsefail " .. tostring(path) .. "\n")) end; fatal("cannot read script: " .. tostring(path)) end
   local nodes = {}
@@ -4589,6 +4829,7 @@ local function parse_file(path)
         elseif e == '"' then parts[#parts+1] = '"'; adv()
         elseif e == "\\" then parts[#parts+1] = "\\"; adv()
         elseif e == ";" then parts[#parts+1] = "\\;"; adv()
+        elseif e == "$" then parts[#parts+1] = "\002"; adv()
         else parts[#parts+1] = e; adv() end
       else parts[#parts+1] = adv() end
     end
@@ -4606,6 +4847,7 @@ local function parse_file(path)
         elseif e == "(" then parts[#parts+1] = "("; adv()
         elseif e == ")" then parts[#parts+1] = ")"; adv()
         elseif e == "\\" then parts[#parts+1] = "\\"; adv()
+        elseif e == "$" then parts[#parts+1] = "\002"; adv()
         else parts[#parts+1] = e; adv() end
       elseif c == '"' then
         -- embedded quoted segment inside unquoted arg (rare)
@@ -4693,6 +4935,7 @@ local function parse_file(path)
               elseif e == "t" then parts[#parts+1] = "\t"
               elseif e == "r" then parts[#parts+1] = "\r"
               elseif e == ";" then parts[#parts+1] = "\\;"
+              elseif e == "$" then parts[#parts+1] = "\002"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             else parts[#parts+1] = qc; p2 = p2 + 1 end
@@ -4721,6 +4964,7 @@ local function parse_file(path)
               elseif e == "\\" then parts[#parts+1] = "\\"
               elseif e == "(" then parts[#parts+1] = "("
               elseif e == ")" then parts[#parts+1] = ")"
+              elseif e == "$" then parts[#parts+1] = "\002"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             elseif cc == '"' then
@@ -4741,13 +4985,14 @@ local function parse_file(path)
     nodes[#nodes+1] = {cmd = cmd:lower(), orig = cmd, args = args, qflags = qflags, line = start_line, file = path}
     if os.getenv("CMAKE_REPL_DEBUG_PARSE") then local _s=""; for _k,_v in ipairs(args) do _s=_s.." <"..tostring(_v)..">" end; io.stderr:write("NODE " .. cmd .. " @" .. start_line .. " nargs=" .. #args .. _s .. "\n") end
   end
+  S._prof_counts.nodes = S._prof_counts.nodes + #nodes
   return nodes
 end
 S.parse_file = parse_file
 
 -- execution engine over nodes with control flow
 local function restore_protected(s)
-  if type(s) == "string" then return s:gsub("\\;", ";"):gsub("\001", ";") end
+  if type(s) == "string" then return s:gsub("\\;", ";"):gsub("\001", ";"):gsub("\002", "$") end
   return s
 end
 local function nesting_error(nd)
@@ -5167,7 +5412,7 @@ local function do_execute_nodes(nodes, lo, hi)
       for _ai, a in ipairs(node.args) do
         if (a ~= "(" and a ~= ")") or (node.qflags and node.qflags[_ai]) then
           if node.qflags and node.qflags[_ai] then
-            eargs[#eargs+1] = expand_vars(tostring(a))
+            eargs[#eargs+1] = restore_protected(expand_vars(tostring(a)))
           else
           local expanded = expand_vars(tostring(a))
           local depth, cur = 0, ""
@@ -5250,7 +5495,8 @@ local function do_execute_nodes(nodes, lo, hi)
         -- unknown command: try module-less fallback for common no-ops, else fatal with helpful message
         local noop = {cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
           define_property=1, get_cmake_property=1, get_directory_property=1, set_directory_properties=1,
-          variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1}
+          variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1,
+          include_regular_expression=1, include_guard=1, mark_as_advanced=1}
         if cmd == "configure_package_config_file" then
           -- minimal: input output [INSTALL_DESTINATION ...] [PATH_VARS ...] [@ONLY]
           local input, output = eargs[1], eargs[2]
@@ -5346,6 +5592,13 @@ local function find_module_file(name)
   if name == "CheckLinkerFlag" or name == "CheckCompilerFlag" or name == "CheckSourceCompiles" or name == "CheckSourceRuns" then
     local _c = REPL_SHARE .. "/modules/Internal/" .. name .. ".cmake"
     if file_exists(_c) then return _c end
+  end
+  do
+    local _cr = get_var("CMAKE_ROOT")
+    if _cr and _cr ~= "" then
+      dirs[#dirs+1] = tostring(_cr) .. "/Modules"
+      dirs[#dirs+1] = tostring(_cr)
+    end
   end
   for _, d in ipairs(dirs) do
     local cand = d .. "/" .. name .. ".cmake"
@@ -5485,6 +5738,10 @@ local function enter_subdir(src_sub, bin_rel)
     error(res)
   end
 end
+reg("subdirs", function(args)
+  -- legacy alias for add_subdirectory (one or more dirs)
+  for _, a in ipairs(args) do enter_subdir(tostring(a), nil) end
+end)
 reg("add_subdirectory", function(args)
   local src = args[1]; local bin = args[2]
   -- EXCLUDE_FROM_ALL / SYSTEM ignored
@@ -5497,11 +5754,12 @@ local function repl_find_fallback(pkg, up, version)
   --    else triplet-pkg-config, else pkg-config)  2) direct -l<name> link probe
   --    with the compiler as configured (-L/-I come from LDFLAGS/CPPFLAGS env).
   -- Nothing about where the library lives is hardcoded.
-  local pc = pkg_try(pkg)
-  local pcmod = pkg
-  if (not pc) and version then pc = pkg_try_version(pkg, ">=", version); pcmod = pkg end
-  if not pc then pc = pkg_try(pkg:lower()) end
-  if not pc then pc = pkg_try(pkg:lower():gsub("_", "-")) end
+  local _pnames = {pkg}
+  if version then _pnames[#_pnames+1] = pkg end
+  _pnames[#_pnames+1] = pkg:lower()
+  _pnames[#_pnames+1] = pkg:lower():gsub("_", "-")
+  local pc, pcmod = pkg_try_all(_pnames)
+  if (not pc) and version then pc = pkg_try_version(pkg, ">=", version); if pc then pcmod = pkg end end
   if pc then
     local incs, libs, incflags, linkflags = {}, {}, {}, {}
     for tok in pc:gmatch("%S+") do
@@ -5538,8 +5796,16 @@ local function repl_find_fallback(pkg, up, version)
   end
   local _cands, _seen = {}, {}
   for _, cand in ipairs({pkg:lower(), pkg, up, pkg:lower():gsub("_", "-")}) do if not _seen[cand] then _seen[cand] = true; _cands[#_cands+1] = cand end end
+  local _cand_jobs = nil
+  if _async_enabled() then
+    _cand_jobs = {}
+    for _, cand in ipairs(_cands) do _cand_jobs[cand] = repl.probe_link_async(false, "int main(void){return 0;}\n", "-l" .. cand) end
+  end
   for _, cand in ipairs(_cands) do
-    if repl.probe_link(false, "int main(void){return 0;}\n", "-l" .. cand) then
+    local _hit
+    if _cand_jobs then local _o, _rc = repl.job_wait(_cand_jobs[cand]); _hit = (_rc == 0)
+    else _hit = repl.probe_link(false, "int main(void){return 0;}\n", "-l" .. cand) end
+    if _hit then
       set_var(up .. "_LIBRARIES", "-l" .. cand)
       set_var(up .. "_LIBRARY", "-l" .. cand)
       set_var(up .. "_INCLUDE_DIRS", "")
@@ -5811,10 +6077,12 @@ local function find_kind(args, kind)
   elseif kind == "library" then
     for _, n in ipairs(names) do
       local code = "int main(void){return 0;}\n"
+      S._probe_stats.sync = S._probe_stats.sync + 1
       local ok = repl.probe_link(false, code, "-l" .. tostring(n))
       if ok then set_var(var, "-l" .. tostring(n)); return end
       -- full path name?
       if tostring(n):sub(1,1) == "/" then
+        S._probe_stats.sync = S._probe_stats.sync + 1
         local ok2 = repl.probe_link(false, code, '"' .. tostring(n) .. '"')
         if ok2 then set_var(var, tostring(n)); return end
       end
@@ -5843,6 +6111,7 @@ local function find_kind(args, kind)
     -- find_path(VAR header.h ...): probe compile #include <header>
     for _, n in ipairs(names) do
       local code = "#include <" .. tostring(n) .. ">\nint main(void){return 0;}\n"
+      S._probe_stats.sync = S._probe_stats.sync + 1
       if repl.probe_compile(false, code, "") then
         local _stem = tostring(n):gsub("%.h$", "")
         local _found_dir = nil
@@ -5950,8 +6219,14 @@ reg("pkg_check_modules", function(args)
   end
   local allfound = true
   local incs, libs, libdirs = {}, {}, {}
-  for _, p in ipairs(pkgs) do
-    local out, rc = repl.pkg_config("--cflags --libs " .. p)
+  local _pc_jobs = nil
+  if _async_enabled() then
+    _pc_jobs = {}
+    for _, p in ipairs(pkgs) do _pc_jobs[#_pc_jobs+1] = repl.pkg_config_async("--cflags --libs " .. p) end
+  end
+  for _pi, p in ipairs(pkgs) do
+    local out, rc
+    if _pc_jobs then out, rc = repl.job_wait(_pc_jobs[_pi]) else out, rc = repl.pkg_config("--cflags --libs " .. p) end
     if rc ~= 0 or not out or out == "" then allfound = false
     else
       for tok in out:gmatch("%S+") do
@@ -5968,7 +6243,9 @@ reg("pkg_check_modules", function(args)
   set_var(prefix .. "_LDFLAGS", join_list(libs))
   set_var(prefix .. "_CFLAGS", join_list(incs))
   do
-    local _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(pkgs, " "))
+    local _vout, _vrc
+    if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(pkgs, " ")))
+    else _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(pkgs, " ")) end
     if _vrc == 0 and _vout then
       local _vv = tostring(_vout):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
       local _parts = list_of(_vv)
@@ -6286,6 +6563,8 @@ function repl_main(srcdir, builddir, tc)
     else error(res) end
   end
   if S.send_error then error("cmake-repl: SEND_ERROR occurred") end
+  _materialize_all()
+  if os.getenv("CMAKE_REPL_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
   prof("eval-done")
   -- expose results to C emitter via globals
   _G.REPL_RESULT = {
@@ -6585,6 +6864,33 @@ local function emit_imported_links(lt, lo, out, seen)
   local base = tostring(lo or lname):gsub("^.*::", "")
   if base ~= "" then out[#out+1] = "-l" .. base end
 end
+local function _whole_archive_members(shared_t)
+  -- Set of STATIC target names inside the -Wl,--whole-archive segment of
+  -- shared_t's own link libraries. Cached per target name.
+  local key = "_wam_" .. shared_t.name
+  if _whole_archive_members_cache and _whole_archive_members_cache[key] then return _whole_archive_members_cache[key] end
+  _whole_archive_members_cache = _whole_archive_members_cache or {}
+  local members = {}
+  local in_whole = false
+  local function walk(tt, depth)
+    if depth > 64 then return end
+    for _, lib in ipairs(tt.link_libs or {}) do
+      local s = tostring(lib)
+      if s == "-Wl,--whole-archive" then in_whole = true
+      elseif s == "-Wl,--no-whole-archive" then in_whole = false
+      else
+        local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
+        local lt = targets[resolve_target(lo)]
+        if lt and lt.type == "STATIC" and in_whole then members[lt.name] = true end
+        if lt and lt.type == "STATIC" then walk(lt, depth + 1) end
+      end
+    end
+  end
+  walk(shared_t, 0)
+  _whole_archive_members_cache[key] = members
+  return members
+end
+local _whole_archive_members_cache = nil
 local function link_closure(t, seen_targets, out, outdirs)
   -- seen_targets is the per-link-line emitted set (never cleared): first
   -- occurrence wins. Without this, dense DAGs (LLVM) blow up exponentially.
@@ -6594,7 +6900,21 @@ local function link_closure(t, seen_targets, out, outdirs)
   -- the whole archive content is loaded on every occurrence.
   seen_targets = seen_targets or {}
   local _whole = seen_targets.__whole or false
+  -- Shared targets already emitted on this line outside whole-archive:
+  -- their whole-archive contents must not be emitted again (double init).
+  if not seen_targets.__dylib_members then
+    seen_targets.__dylib_members = {}
+    if not seen_targets.__top then seen_targets.__top = true end
+  end
+  local _libs = {}
   for _, lib in ipairs(t.link_libs or {}) do
+    local s0 = tostring(lib)
+    if s0:find("$<", 1, true) then
+      local e0 = expand_all(s0, t.name)
+      if e0 ~= "" then for _p in e0:gmatch("[^;]+") do _libs[#_libs+1] = _p end end
+    else _libs[#_libs+1] = s0 end
+  end
+  for _, lib in ipairs(_libs) do
     local s = tostring(lib)
     if s == "-Wl,--whole-archive" then _whole = true; seen_targets.__whole = true
     elseif s == "-Wl,--no-whole-archive" then _whole = false; seen_targets.__whole = false end
@@ -6604,7 +6924,10 @@ local function link_closure(t, seen_targets, out, outdirs)
     local lt = targets[resolved]
     if lt and not lt.imported then
       if loop_whole and lt.type == "STATIC" then
-        if not seen_targets[resolved] then
+        if seen_targets.__dylib_members[resolved] then
+          -- already inside the dylib linked above; emitting again double-
+          -- registers globals (LLVM CommandLine categories abort).
+        elseif not seen_targets[resolved] then
           seen_targets[resolved] = 1
           out[#out+1] = "$(" .. resolved .. "_OUT)"
           link_closure(lt, seen_targets, out, outdirs)
@@ -6614,6 +6937,10 @@ local function link_closure(t, seen_targets, out, outdirs)
       if not _prev then
         seen_targets[resolved] = 1
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
+        if lt.type == "SHARED" or lt.type == "MODULE" then
+          local _m = _whole_archive_members(lt)
+          for _mn in pairs(_m) do seen_targets.__dylib_members[_mn] = true end
+        end
         link_closure(lt, seen_targets, out, outdirs)
       elseif lt.type == "STATIC" then
         seen_targets[resolved] = _prev + 1
