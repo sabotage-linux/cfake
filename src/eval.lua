@@ -1482,6 +1482,17 @@ end
 reg("list", function(args)
   local sub = tostring(args[1] or ""):upper()
   local var = args[2]
+  local function list_error(msg)
+    local _cn = S._cur_node
+    local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+    io.stderr:write("CMake Error at " .. _loc .. " (list):\n  " .. msg .. "\n\n")
+    S.send_error = true
+  end
+  local function list_range_error(idx, n)
+    -- upstream: list index: IDX out of range (-(n), n-1); empty: (0, 0) with var
+    if n == 0 then list_error("list index: " .. tostring(var) .. ", " .. tostring(idx) .. " out of range (0, 0)")
+    else list_error("list index: " .. tostring(math.floor(idx)) .. " out of range (" .. tostring(-n) .. ", " .. tostring(n - 1) .. ")") end
+  end
   if sub == "APPEND" then
     local cur = list_of(get_var(var))
     for i = 3, #args do cur[#cur+1] = tostring(args[i]) end
@@ -1493,7 +1504,11 @@ reg("list", function(args)
     set_var(var, join_list(pre))
   elseif sub == "GET" then
     local lst = list_of(get_var(var)); local idx = tonumber(args[3]); local outvar = args[4]
-    if idx then set_var(outvar, lst[idx+1] or "") end
+    if idx == nil then list_range_error(0, #lst); set_var(outvar, ""); return end
+    local _orig = idx
+    if idx < 0 then idx = #lst + idx end
+    if idx < 0 or idx >= #lst then list_range_error(_orig, #lst); set_var(outvar, ""); return end
+    set_var(outvar, lst[idx+1] or "")
   elseif sub == "LENGTH" then
     set_var(args[3], tostring(#list_of(get_var(var))))
   elseif sub == "FIND" then
@@ -1508,7 +1523,13 @@ reg("list", function(args)
     set_var(args[4], table.concat(_out, glue))
   elseif sub == "REMOVE_AT" then
     local lst = list_of(get_var(var))
-    for i = #args, 3, -1 do local idx = tonumber(args[i]); if idx then table.remove(lst, idx + 1) end end
+    for i = #args, 3, -1 do
+      local idx = tonumber(args[i])
+      if idx == nil then list_range_error(0, #lst) end
+      local orig = idx
+      if idx < 0 then idx = #lst + idx end
+      if idx < 0 or idx >= #lst then list_range_error(orig, #lst) else table.remove(lst, idx + 1) end
+    end
     set_var(var, join_list(lst))
   elseif sub == "REMOVE_ITEM" then
     local lst = list_of(get_var(var)); local rem = {}
@@ -1893,6 +1914,14 @@ reg("string", function(args)
   elseif sub == "SUBSTRING" then
     local outvar, inp, start, len = args[5], args[2], tonumber(args[3]) or 0, tonumber(args[4]) or 0
     local s = tostring(inp)
+    if start < 0 or start > #s then
+      local _cn = S._cur_node
+      local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+      io.stderr:write("CMake Error at " .. _loc .. " (string):\n  string begin index: " .. tostring(math.floor(start)) .. " is out of range 0 - " .. tostring(#s) .. "\n\n")
+      S.send_error = true
+      set_var(outvar, "")
+      return
+    end
     if len < 0 then set_var(outvar, s:sub(start + 1))
     else set_var(outvar, s:sub(start + 1, start + len)) end
   elseif sub == "FIND" then
@@ -2320,7 +2349,9 @@ reg("math", function(args, node)
   local function math_error(msg)
     local _cn = node or S._cur_node
     local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
-    error("CMake Error at " .. _loc .. " (math):\n  " .. msg, 0)
+    io.stderr:write("CMake Error at " .. _loc .. " (math):\n  " .. msg .. "\n\n")
+    S.send_error = true
+    error("__MATH_ERROR__", 0)
   end
   if tostring(args[1] or ""):upper() ~= "EXPR" then
     math_error("math sub-command " .. tostring(args[1] or "") .. " is unknown.")
@@ -2354,14 +2385,14 @@ reg("math", function(args, node)
       if expr:sub(pos, pos + 1):lower() == "0x" then
         numstr = expr:match("^0[xX]([0-9a-fA-F]+)", pos - 1) or expr:match("^0[xX]([0-9a-fA-F]+)", pos)
         local full = expr:match("^0[xX][0-9a-fA-F]+", pos)
-        if not full then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+        if not full then math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").") end
         toks[#toks+1] = {n = tonumber(full:sub(3), 16) or 0}
         pos = pos + #full
       else
         local full = expr:match("^%d+", pos)
         local v
         if #full > 1 and full:sub(1, 1) == "0" then v = tonumber(full, 8) else v = tonumber(full, 10) end
-        if v == nil then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+        if v == nil then math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").") end
         toks[#toks+1] = {n = v}
         pos = pos + #full
       end
@@ -2369,7 +2400,7 @@ reg("math", function(args, node)
     elseif expr:sub(pos, pos + 1) == ">>" then toks[#toks+1] = {op = ">>"}; pos = pos + 2
     elseif c:match("[%+%-%*/%%%(%)&|^~]") then toks[#toks+1] = {op = c}; pos = pos + 1
     else
-      math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"")
+      math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").")
     end
   end
   -- recursive descent: or -> xor -> and -> shift -> add -> mul -> unary -> primary
@@ -2378,15 +2409,15 @@ reg("math", function(args, node)
   local parse_or
   local function parse_primary()
     local tk = toks[tp]
-    if not tk then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+    if not tk then math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").") end
     if tk.op == "(" then
       tp = tp + 1
       local v = parse_or()
-      if peekop() ~= ")" then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+      if peekop() ~= ")" then math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").") end
       tp = tp + 1
       return v
     elseif tk.n ~= nil then tp = tp + 1; return tk.n end
-    math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"")
+    math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").")
   end
   local function parse_unary()
     if peekop() == "-" then tp = tp + 1; return -parse_unary() end
@@ -2401,11 +2432,11 @@ reg("math", function(args, node)
       local r = parse_unary()
       if op == "*" then v = v * r
       elseif op == "/" then
-        if r == 0 then math_error("math sub-command EXPR divided by zero.") end
+        if r == 0 then math_error("math cannot evaluate the expression: \"" .. expr .. "\": divide by zero.") end
         local _q = v / r
         v = _q >= 0 and math.floor(_q) or math.ceil(_q)
       else
-        if r == 0 then math_error("math sub-command EXPR divided by zero.") end
+        if r == 0 then math_error("math cannot evaluate the expression: \"" .. expr .. "\": divide by zero.") end
         v = v % r
         -- Lua % is floor-mod; adjust to C remainder sign of dividend:
         if v ~= 0 and ((v < 0) ~= ((v / r) < 0)) then v = v - r end
@@ -2447,7 +2478,7 @@ reg("math", function(args, node)
     return v
   end
   local result = parse_or()
-  if tp <= #toks then math_error("math sub-command EXPR could not parse expression: \"" .. expr .. "\"") end
+  if tp <= #toks then math_error("math cannot parse the expression: \"" .. expr .. "\": syntax error, unexpected end of file (" .. tostring(#expr) .. ").") end
   result = math.floor(result)
   if fmt == "HEXADECIMAL" then
     if result >= 0 then set_var(outvar, "0x" .. string.format("%x", result))
@@ -2954,8 +2985,19 @@ reg("cmake_path", function(args)
     if d then return fn:sub(d) end
     return ""
   end
+  local function cp_error(msg)
+    local _cn = S._cur_node
+    local _loc = _cn and (basename(tostring(_cn.file)) .. ":" .. tostring(_cn.line)) or "unknown:0"
+    io.stderr:write("CMake Error at " .. _loc .. " (cmake_path):\n  " .. msg .. "\n\n")
+    S.send_error = true
+  end
   if sub == "GET" then
     local var, mode = args[2], tostring(args[3] or ""):upper()
+    if get_var(var) == nil then
+      cp_error("cmake_path undefined variable for input path.")
+      set_var(args[#args], "")
+      return
+    end
     local last_only = false
     local outvar = args[#args]
     for i = 4, #args - 1 do if tostring(args[i]):upper() == "LAST_ONLY" then last_only = true end end
@@ -5594,7 +5636,8 @@ local function do_execute_nodes(nodes, lo, hi)
       S._cur_node = node
       local fn = commands[cmd] or functions[cmd]
       if fn and commands[cmd] then
-        commands[cmd](eargs, node)
+        local _dok, _dres = pcall(commands[cmd], eargs, node)
+        if not _dok and tostring(_dres) ~= "__MATH_ERROR__" then error(_dres, 0) end
       elseif fn then
         -- user function/macro call
         local f = fn

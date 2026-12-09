@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(errtext LANGUAGES C)
+set(OKLIST a b)
+string(SUBSTRING "abc" 10 2 y)
+list(GET OKLIST 5 x)
+math(EXPR z "1/0")
