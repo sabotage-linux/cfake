@@ -4697,7 +4697,11 @@ reg_check("check_type_exists", function(args)
   if get_var(var) ~= nil then return end
   if #args < 3 then set_check_result(var, ""); return end
   local code = ""
-  for i = 2, #args - 1 do code = code .. "#include <" .. tostring(args[i]) .. ">\n" end
+  for i = 2, #args - 1 do
+    for _, h in ipairs(list_of(tostring(args[i]))) do
+      if h ~= "" then code = code .. "#include <" .. h .. ">\n" end
+    end
+  end
   code = code .. "int main(void){ static " .. tostring(typ) .. " tmp; return (int)sizeof(tmp) == 0; }\n"
   if os.getenv("CFAKE_DEBUG_DIRCHECK") then io.stderr:write("TYPEEXISTS var=" .. tostring(var) .. " extra=[" .. req_extra() .. "] code=[" .. code .. "]\n") end
   _defer_check(var, _submit_compile(false, code, req_extra()))

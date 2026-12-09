@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(typetest LANGUAGES C CXX)
+set(headers "sys/types.h" "stdint.h")
+check_type_exists(uint64_t "${headers}" HAVE_UINT64_T)
+message(STATUS "HAVE_UINT64_T=[${HAVE_UINT64_T}]")
