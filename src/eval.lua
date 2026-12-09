@@ -115,7 +115,7 @@ end
 local file_exists, read_all
 local cache_meta = {}
 local cache_order = {}
-local function cache_note(name, ctype, doc, kind, cond)
+local function cache_note(name, ctype, doc, kind, cond, strings)
   if not name or name == "" then return end
   if not cache_meta[name] then cache_order[#cache_order+1] = name end
   local m = cache_meta[name] or {}
@@ -123,7 +123,38 @@ local function cache_note(name, ctype, doc, kind, cond)
   if doc and doc ~= "" then m.doc = doc end
   if kind then m.kind = kind end
   if cond ~= nil then m.cond = cond end
+  if strings ~= nil then m.strings = strings end
   cache_meta[name] = m
+end
+-- Allowed-values registry for -L: name -> ordered list of accepted strings.
+-- Sources, in priority order: set_property(CACHE .. PROPERTY STRINGS ..)
+-- (explicit), then comparison harvesting in eval_condition (inferred).
+local function cache_note_strings(name, strings, explicit)
+  if not name or name == "" or not strings then return end
+  if not cache_meta[name] then cache_order[#cache_order+1] = name end
+  local m = cache_meta[name] or {}
+  if explicit then
+    m.strings = strings
+    m.strings_explicit = true
+  elseif not m.strings_explicit then
+    m.strings = m.strings or {}
+    local seen = {}
+    for _, v in ipairs(m.strings) do seen[v] = true end
+    for _, v in ipairs(strings) do
+      if not seen[v] then seen[v] = true; m.strings[#m.strings+1] = v end
+    end
+  end
+  cache_meta[name] = m
+end
+local function knob_note_compare(varname, value)
+  -- Record an inferred allowed value from a comparison such as
+  -- if(VAR STREQUAL "Release") or if(VAR MATCHES "^Debug$").
+  -- Only for knob-like names (not probe results, not paths).
+  if not varname or varname == "" or varname:find("[/\\]") then return end
+  if not value or value == "" then return end
+  if value:find("[%s;]") then return end
+  if value:find("^%d+$") then return end
+  cache_note_strings(varname, { value }, false)
 end
 local function cur_scope() return scopes[#scopes] end
 local _is_future, _materialize_future, _queue_future
@@ -1326,6 +1357,19 @@ eval_condition = function(args, qflags)
         end
         local _ltok = _deref(tok)
         local _rtok = _deref(rhs)
+        if uop == "STREQUAL" then
+          -- Harvest only when one side is a bare variable name and the other
+          -- side is a literal token (not a variable). qflags not available
+          -- per-operand here beyond tok_quoted for LHS; RHS literal check:
+          -- a second get_var lookup distinguishes bare names from literals
+          -- only weakly, so require the variable side to be a known knob
+          -- candidate (has cache_meta entry or is CMAKE_BUILD_TYPE-like).
+          local _ln = tostring(tok); local _rn = tostring(rhs)
+          local _lvar = (_ln ~= _ltok) or (cache_meta[_ln] ~= nil)
+          local _rvar = (_rn ~= _rtok) or (cache_meta[_rn] ~= nil)
+          if _lvar and not _rvar then knob_note_compare(_ln, _rtok)
+          elseif _rvar and not _lvar then knob_note_compare(_rn, _ltok) end
+        end
         if uop == "EQUAL" then return tonumber(_ltok) == tonumber(_rtok)
         elseif uop == "LESS" then return (tonumber(_ltok) or 0) < (tonumber(_rtok) or 0)
         elseif uop == "GREATER" then return (tonumber(_ltok) or 0) > (tonumber(_rtok) or 0)
@@ -1346,6 +1390,12 @@ eval_condition = function(args, qflags)
       end
       if uop == "IN_LIST" then
         nextarg(); local lst = nextarg()
+        do
+          local _lv = lst ~= nil and get_var(tostring(lst)) or nil
+          if _lv ~= nil and _lv ~= "" and tok ~= nil and tostring(tok) ~= "" then
+            for _, _el in ipairs(list_of(_lv)) do knob_note_compare(tostring(tok), tostring(_el)) end
+          end
+        end
         local _needle = _deref(tok)
         -- lst may be a bare variable name (unquoted) or the expanded list string; resolve bare var name first
         local _lstval = lst
@@ -3092,6 +3142,22 @@ reg("set_property", function(args)
         else i = i + 1 end
       end
     end
+  elseif scope == "CACHE" then
+    local varname = tostring(args[2] or "")
+    local i = 3
+    while i <= #args do
+      if args[i] == "PROPERTY" then
+        local k = tostring(args[i+1] or "")
+        local vals = {}; local j = i + 2
+        while j <= #args and args[j] ~= "PROPERTY" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
+        if k == "STRINGS" and varname ~= "" then
+          local flat = {}
+          for _, v in ipairs(vals) do for _, part in ipairs(list_of(v)) do flat[#flat+1] = part end end
+          cache_note_strings(varname, flat, true)
+        end
+        i = j
+      else i = i + 1 end
+    end
   elseif scope == "SOURCE" then
     -- store per-source props in target ctx: keep in S.source_props[src][k]=v
     S.source_props = S.source_props or {}
@@ -4155,17 +4221,21 @@ reg("execute_process", function(args)
   S._prof_counts.execs = S._prof_counts.execs + 1
   local command = {}; local outvar = nil; local errvar = nil; local rvvar = nil; local strip = false
   local workdir = nil; local echo = false
+  local infile = nil; local outfile = nil
   local i = 1
   while i <= #args do
     local a = args[i]
     if a == "COMMAND" then i = i + 1
-      while i <= #args and args[i] ~= "COMMAND" and args[i] ~= "OUTPUT_VARIABLE" and args[i] ~= "ERROR_VARIABLE" and args[i] ~= "RESULT_VARIABLE" and args[i] ~= "WORKING_DIRECTORY" and args[i] ~= "OUTPUT_STRIP_TRAILING_WHITESPACE" and args[i] ~= "ERROR_STRIP_TRAILING_WHITESPACE" and args[i] ~= "OUTPUT_QUIET" and args[i] ~= "ERROR_QUIET" and args[i] ~= "ECHO_OUTPUT_VARIABLE" and args[i] ~= "ECHO_ERROR_VARIABLE" and args[i] ~= "COMMAND_ECHO" and args[i] ~= "ENCODING" and args[i] ~= "TIMEOUT" and args[i] ~= "RESULTS_VARIABLE" do
+      while i <= #args and args[i] ~= "COMMAND" and args[i] ~= "OUTPUT_VARIABLE" and args[i] ~= "ERROR_VARIABLE" and args[i] ~= "RESULT_VARIABLE" and args[i] ~= "WORKING_DIRECTORY" and args[i] ~= "OUTPUT_STRIP_TRAILING_WHITESPACE" and args[i] ~= "ERROR_STRIP_TRAILING_WHITESPACE" and args[i] ~= "OUTPUT_QUIET" and args[i] ~= "ERROR_QUIET" and args[i] ~= "ECHO_OUTPUT_VARIABLE" and args[i] ~= "ECHO_ERROR_VARIABLE" and args[i] ~= "COMMAND_ECHO" and args[i] ~= "ENCODING" and args[i] ~= "TIMEOUT" and args[i] ~= "RESULTS_VARIABLE" and args[i] ~= "INPUT_FILE" and args[i] ~= "OUTPUT_FILE" and args[i] ~= "ERROR_FILE" do
         command[#command+1] = tostring(args[i]); i = i + 1
       end
     elseif a == "OUTPUT_VARIABLE" then outvar = args[i+1]; i = i + 2
     elseif a == "ERROR_VARIABLE" then errvar = args[i+1]; i = i + 2
     elseif a == "RESULT_VARIABLE" or a == "RESULTS_VARIABLE" then rvvar = args[i+1]; i = i + 2
     elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 2
+    elseif a == "INPUT_FILE" then infile = args[i+1]; i = i + 2
+    elseif a == "OUTPUT_FILE" then outfile = args[i+1]; i = i + 2
+    elseif a == "ERROR_FILE" then i = i + 2
     elseif a == "OUTPUT_STRIP_TRAILING_WHITESPACE" then strip = true; i = i + 1
     elseif a == "OUTPUT_QUIET" or a == "ERROR_QUIET" then i = i + 1
     else i = i + 1 end
@@ -4183,6 +4253,21 @@ reg("execute_process", function(args)
     local _parts = {}
     for _, _a in ipairs(command) do _parts[#_parts+1] = shell_quote_early(tostring(_a)) end
     _exec_cmd = {"sh", "-c", "cd -- " .. shell_quote_early(tostring(workdir)) .. " && exec " .. table.concat(_parts, " ")}
+  end
+  if infile or outfile then
+    local _line = nil
+    if _exec_cmd[1] == "sh" and _exec_cmd[2] == "-c" then _line = _exec_cmd[3]
+    else
+      local _parts = {}
+      for _, _a in ipairs(_exec_cmd) do _parts[#_parts+1] = shell_quote_early(tostring(_a)) end
+      _line = table.concat(_parts, " ")
+    end
+    if workdir and workdir ~= "" and not (_line:find("^cd ", 1, true)) then
+      _line = "cd -- " .. shell_quote_early(tostring(workdir)) .. " && " .. _line
+    end
+    if infile then _line = _line .. " < " .. shell_quote_early(tostring(infile)) end
+    if outfile then _line = _line .. " > " .. shell_quote_early(tostring(outfile)) end
+    _exec_cmd = {"sh", "-c", _line}
   end
   local out, rc, errtxt = repl.execute(_exec_cmd)
   if strip and out then out = out:gsub("%s+$", "") end
@@ -4464,12 +4549,21 @@ reg_check("check_type_size", function(args)
         _leq[n] = (_rc == 0)
       end
       if _leq[256] then
-        -- exact size: smallest candidate that satisfies <=, verified by eq probe
+        -- Exact size lies in (prev_false, first_true]. Binary-search it
+        -- with serial <= probes (bracket width is small), then verify.
+        local _prev = 0
+        local _first = nil
         for _, n in ipairs(_cands) do
-          if _leq[n] then
-            if _size_eq(n) then found = n end
-            break
+          if _leq[n] then _first = n; break end
+          _prev = n
+        end
+        if _first then
+          local lo, hi = _prev + 1, _first
+          while lo < hi do
+            local mid = math.floor((lo + hi) / 2)
+            if _size_leq(mid) then hi = mid else lo = mid + 1 end
           end
+          if _size_eq(lo) then found = lo end
         end
       end
     else
@@ -4485,7 +4579,7 @@ reg_check("check_type_size", function(args)
   end
   if os.getenv("CMAKE_REPL_TRACE_TARGETS") then io.stderr:write("TRACE check_type_size typ=" .. tostring(typ) .. " var=" .. tostring(var) .. " found=" .. tostring(found) .. "\n") end
   set_check_result(var, found and tostring(found) or "")
-  set_check_result("HAVE_" .. tostring(var), found and "1" or "")
+  set_check_result("HAVE_" .. tostring(var), found and "1" or "FALSE")
   set_check_result(var .. "_COMPILED", found and "TRUE" or "FALSE")
   -- Upstream CheckTypeSize also produces <var>_CODE (preprocessor block)
   -- used by templates like curl_config.h.cmake via ${SIZEOF_X_CODE}.
@@ -4992,7 +5086,7 @@ S.parse_file = parse_file
 
 -- execution engine over nodes with control flow
 local function restore_protected(s)
-  if type(s) == "string" then return s:gsub("\\;", ";"):gsub("\001", ";"):gsub("\002", "$") end
+  if type(s) == "string" then return s:gsub("\001", ";"):gsub("\002", "$") end
   return s
 end
 local function nesting_error(nd)
@@ -6491,7 +6585,8 @@ local function init_state(tc, defines)
   root["CMAKE_EXPORT_COMPILE_COMMANDS"] = cache_vars["CMAKE_EXPORT_COMPILE_COMMANDS"] or "OFF"
   -- builtin knobs for --list-vars (kind=builtin; user -D wins via cache_vars)
   cache_note("CMAKE_INSTALL_PREFIX", "PATH", "Install prefix (default /usr/local; empty = sabotage-style)", "builtin")
-  cache_note("CMAKE_BUILD_TYPE", "STRING", "Kept as a variable only; adds no flags (use CFLAGS/CXXFLAGS)", "builtin")
+  cache_note("CMAKE_BUILD_TYPE", "STRING", "Kept as a variable only; adds no flags (use CFLAGS/CXXFLAGS)", "builtin", nil,
+    {"Debug", "Release", "MinSizeRel", "RelWithDebInfo"})
   cache_note("BUILD_SHARED_LIBS", "BOOL", "Build shared libraries when a project asks", "builtin")
   cache_note("CMAKE_SYSTEM_NAME", "STRING", "Target OS (derived from CC macros; -D overrides)", "builtin")
   cache_note("CMAKE_SYSTEM_PROCESSOR", "STRING", "Target CPU (derived from CC macros; -D overrides)", "builtin")
@@ -8645,6 +8740,11 @@ function repl_list_vars()
     local doc = (m.doc or ""):gsub("[\t\r\n]+", " ")
     if m.kind == "dependent" and m.cond and m.cond ~= "" then
       doc = doc .. " [if: " .. tostring(m.cond) .. "]"
+    end
+    if m.strings and #m.strings > 0 then
+      doc = doc .. " [one of: " .. table.concat(m.strings, ", ") .. "]"
+    elseif ctype == "BOOL" then
+      doc = doc .. " [one of: ON, OFF]"
     end
     io.stdout:write(tostring(name) .. "\t" .. ctype .. "\t" .. val .. "\t" .. tostring(m.kind or "define") .. "\t" .. doc .. "\n")
     seen_alias[name] = true

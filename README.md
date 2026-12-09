@@ -28,7 +28,14 @@ TYPE is BOOL/STRING/PATH/... VALUE is the effective value (your -D wins,
 then the project default). KIND is option (option()), dependent
 (cmake_dependent_option(), with "[if: <condition>]" appended to DOC),
 cache (set(... CACHE ...)), define (only from your -D), or builtin
-(cmake-repl's own CMAKE_* knobs). So for a project like llama.cpp,
+(cmake-repl's own CMAKE_* knobs).
+Options with a known set of accepted values append " [one of: a, b, ...]"
+to the DOC field. The set comes from set_property(CACHE .. PROPERTY
+STRINGS ..), from upstream hardcoded lists (CMAKE_BUILD_TYPE), from
+STREQUAL comparisons against literals seen during evaluation, and
+from BOOL type (ON, OFF). Note CMAKE_BUILD_TYPE only names the
+per-config flag variables here; it injects no flags by design.
+So for a project like llama.cpp,
 GGML_AVX_VNNI shows up with its default and help text, ready to pass
 as -DGGML_AVX_VNNI=ON/OFF.
 Default prefix is /usr/local (autoconf rule). Empty -DCMAKE_INSTALL_PREFIX=
