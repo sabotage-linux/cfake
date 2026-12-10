@@ -299,6 +299,7 @@ local function run_deferred_calls_for_dir(drec)
     local saved_nscopes = #scopes
     dir_stack[#dir_stack+1] = e.dir
     scopes[#scopes+1] = deepcopy(e.scope)
+    if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE defer run dir=" .. tostring(e.dir.src) .. " scope_cur=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_SOURCE_DIR"]) .. " scope_listdir=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_LIST_DIR"]) .. " top_before=" .. tostring(dir_stack[#dir_stack-1] and dir_stack[#dir_stack-1].src) .. "\n") end
     local _ok, _res = pcall(function()
       local f = e.fn
       if type(f) == "table" then

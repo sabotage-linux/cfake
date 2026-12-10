@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(ecmoptional C)
+include(ECMOptionalAddSubdirectory)
+ECM_OPTIONAL_ADD_SUBDIRECTORY(sub)
+if(NOT TARGET sublib)
+  message(FATAL_ERROR "EOS sublib missing")
+endif()
+add_executable(prog main.c)
