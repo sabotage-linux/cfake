@@ -1989,8 +1989,41 @@ reg("string", function(args)
     set_var(outvar, table.concat(parts, glue))
   elseif sub == "STRIP" then
     set_var(args[3], (tostring(args[2] or ""):gsub("^%s+", ""):gsub("%s+$", "")))
-  elseif sub == "SHA256" or sub == "MD5" then
-    set_var(args[2], "")
+  elseif sub == "MD5" or sub == "SHA1" or sub == "SHA224" or sub == "SHA256" or sub == "SHA384" or sub == "SHA512" then
+    -- string(<HASH> <outvar> <input...>): external digest tools.
+    -- python3 hashlib is the portable path: one subprocess per call.
+    local _inp = ""
+    do local _parts = {}; for i = 3, #args do _parts[#_parts+1] = tostring(args[i]) end; _inp = table.concat(_parts, "") end
+    local _algo = sub:lower()
+    local function _sq(_s) return "'" .. tostring(_s):gsub("'", "'\\''") .. "'" end
+    local _cmd = "python3 -c 'import hashlib,sys; sys.stdout.write(hashlib.new(sys.argv[1], sys.argv[2].encode()).hexdigest())' " .. _sq(_algo) .. " " .. _sq(_inp)
+    local _hout, _hrc = repl.execute({"sh", "-c", _cmd})
+    local _hex = _hout and tostring(_hout):match("^%s*([0-9a-f]+)%s*$") or ""
+    set_var(args[2], _hex)
+  elseif sub == "UUID" then
+    -- string(UUID <outvar> NAMESPACE <ns> NAME <name> TYPE SHA1|MD5 [OUTPUT_VARIABLE <var>])
+    -- Upstream: without OUTPUT_VARIABLE the outvar is the first arg slot
+    -- after UUID in the old form? Current CMake: string(UUID <variable>
+    -- NAMESPACE ... NAME ... TYPE ...). OUTPUT_VARIABLE renames output.
+    local _outvar = args[2]
+    local _ns, _name, _type, _ov = "", "", "SHA1", nil
+    local _i = 3
+    while _i <= #args do
+      local _a = tostring(args[_i]):upper()
+      if _a == "NAMESPACE" then _ns = tostring(args[_i+1] or ""); _i = _i + 2
+      elseif _a == "NAME" then _name = tostring(args[_i+1] or ""); _i = _i + 2
+      elseif _a == "TYPE" then _type = tostring(args[_i+1] or "SHA1"):upper(); _i = _i + 2
+      elseif _a == "OUTPUT_VARIABLE" then _ov = args[_i+1]; _i = _i + 2
+      else _i = _i + 1 end
+    end
+    local function _sq(_s) return "'" .. tostring(_s):gsub("'", "'\\''") .. "'" end
+    local _py = "import uuid,sys; ns=uuid.UUID(sys.argv[1]); f=uuid.uuid3 if sys.argv[3]==chr(77)+chr(68)+chr(53) else uuid.uuid5; sys.stdout.write(str(f(ns, sys.argv[2])))"
+    local _cmd = "python3 -c '" .. _py .. "' " .. _sq(_ns) .. " " .. _sq(_name) .. " " .. _sq(_type)
+    local _uout, _urc = repl.execute({"sh", "-c", _cmd})
+    local _uuid = _uout and tostring(_uout):match("^%s*([0-9a-fA-F%-]+)%s*$") or ""
+    if _ov then set_var(_ov, _uuid) end
+    set_var(_outvar, _uuid)
+    set_var("CMAKE_MATCH_0", _uuid)
   elseif sub == "COMPARE" then
     local op = tostring(args[2] or ""):upper()
     local a, b, outvar = tostring(args[3] or ""), tostring(args[4] or ""), args[5]
@@ -2090,7 +2123,6 @@ reg("string", function(args)
       return r
     end)
     set_var(outvar, out_txt)
-  elseif sub == "UUID" then set_var(args[2], "")
   elseif sub == "JSON" then
     local function json_error(msg)
       local _cn = S._cur_node
