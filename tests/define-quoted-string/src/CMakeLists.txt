@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C VERSION 4.7.1)
+set(VERSION "4.7.1")
+set(LICENSE "GPL3")
+add_definitions(-DWEECHAT_VERSION="${VERSION}" -DWEECHAT_LICENSE="${LICENSE}")
+add_executable(t main.c)
