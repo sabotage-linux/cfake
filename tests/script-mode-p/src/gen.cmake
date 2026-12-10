@@ -1,0 +1,5 @@
+file(READ "${INPUT}" _data)
+string(REPLACE "world" "cfake" _data "${_data}")
+file(WRITE "${OUTPUT}" "${_data}")
+set(MSG "generated")
+configure_file("${INPUT_C}" "${OUTPUT_C}")
