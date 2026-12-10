@@ -9,9 +9,16 @@ end
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
   if rawget(v, "__future") == true then return v end
+  -- Scope values are strings or shared future tables. Copy the
+  -- table shell only, never recurse into values: a snapshot that
+  -- stored a live scope table by reference would clone the whole
+  -- scope graph on every function entry.
   seen = seen or {}; if seen[v] then return seen[v] end
   local t = {}; seen[v] = t
-  for k, x in pairs(v) do t[deepcopy(k, seen)] = deepcopy(x, seen) end
+  for k, x in pairs(v) do
+    if type(x) == "table" and rawget(x, "__future") ~= true then t[k] = x
+    else t[k] = deepcopy(x, seen) end
+  end
   return t
 end
 local policy_old
