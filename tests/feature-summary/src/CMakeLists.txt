@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+feature_summary(WHAT ENABLED_FEATURES)
+PRINT_ENABLED_FEATURES()
+PRINT_DISABLED_FEATURES()
+add_executable(t main.c)

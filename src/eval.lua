@@ -851,6 +851,8 @@ end)
 reg("add_feature_info", function(args) end)
 reg("set_package_properties", function(args) end)
 reg("feature_summary", function(args) end)
+reg("print_enabled_features", function(args) end)
+reg("print_disabled_features", function(args) end)
 -- generate_export_header(target [BASE_NAME n] [EXPORT_FILE_NAME f] [EXPORT_MACRO_NAME m]
 --   [DEFINE_NO_DEPRECATED] [PREFIX_NAME p])
 -- Writes an export header defining <PREFIX>_<BASE>_EXPORT etc. (visibility macros).
