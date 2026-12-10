@@ -387,7 +387,7 @@ local function expand_genex_in_string(s, ctx_target)
       if want then return (id == want) and id or "" end
       return id
     end
-    if inner:match("^BUILD_INTERFACE:") then return expand_genex_simple(inner:match("^BUILD_INTERFACE:(.*)$") or "") end
+    if inner:match("^BUILD_INTERFACE:") then return expand_vars(inner:match("^BUILD_INTERFACE:(.*)$") or "") end
     if inner:match("^INSTALL_INTERFACE:") then return "" end
     if inner:match("^LINK_ONLY:") then return expand_genex_simple(inner:match("^LINK_ONLY:(.*)$") or "") end
     if inner:match("^TARGET_PROPERTY:") then
@@ -471,10 +471,10 @@ local function expand_genex_in_string(s, ctx_target)
       local res = table.concat(_gparts, ":", 2)
       local _cv = cond
       if cond:match("^%$<") and cond:sub(-1) == ">" then
-        _cv = expand_genex_simple(cond)
+        _cv = expand_genex_in_string(cond, ctx_target)
       end
       local cv = eval_expr(_cv)
-      if truthy(cv) then return expand_genex_simple(res) end
+      if truthy(cv) then return expand_genex_in_string(res, ctx_target) end
       return ""
     end
     -- bare literal / identifier: evaluates to itself (e.g. cond "1", "GNU")
@@ -4116,7 +4116,7 @@ reg("target_link_libraries", function(args)
     elseif a:match("^%$<LINK_ONLY:") then
       local inner = a:match("^%$<LINK_ONLY:(.*)>$") or a
       t.link_libs[#t.link_libs+1] = inner
-    else for _, part in ipairs(list_of(a)) do t.link_libs[#t.link_libs+1] = part end end
+    else for _, part in ipairs(split_top(a, ";")) do t.link_libs[#t.link_libs+1] = part end end
   end
 end)
 reg("target_sources", function(args)
@@ -7528,7 +7528,9 @@ local function link_closure(t, seen_targets, out, outdirs)
     local s0 = tostring(lib)
     if s0:find("$<", 1, true) then
       local e0 = expand_all(s0, t.name)
-      if e0 ~= "" then for _p in e0:gmatch("[^;]+") do _libs[#_libs+1] = _p end end
+      -- Genex results can be space-joined flag strings (pkg-config style
+      -- inside $<BUILD_INTERFACE:...>). Split on semicolons and spaces.
+      if e0 ~= "" then for _p in e0:gmatch("[^;%s]+") do _libs[#_libs+1] = _p end end
     else _libs[#_libs+1] = s0 end
   end
   for _, lib in ipairs(_libs) do
@@ -8802,9 +8804,47 @@ function repl_emit_files(srcdir, builddir)
           local _use_defs = _has_genex and expand_tokens_for_target(_raw_defs, t.name) or defs
           for _, d in ipairs(_use_defs) do
             if tostring(d) ~= "" then
-              for _part in tostring(d):gmatch("%S+") do
+              -- A define is one argument even when its value holds spaces
+              -- (quoted string values such as a timestamp). Splitting on
+              -- whitespace here broke -DBUILD_TIMESTAMP="... ...".
+              -- Unquoted multi-token flag strings still split: a token
+              -- with a space and balanced quotes stays whole.
+              local _ds = tostring(d)
+              local _toks = {}
+              do
+                local _rest = _ds
+                while _rest ~= "" do
+                  local _sp = _rest:find("%s")
+                  if not _sp then _toks[#_toks+1] = _rest; break end
+                  local _head = _rest:sub(1, _sp - 1)
+                  local _q = select(2, _head:gsub('"', '"'))
+                  -- Join only when this token looks like -DNAME="... with
+                  -- an opening quote and no closing quote yet. A stray
+                  -- space after a colon in a genex result must still split.
+                  if _q % 2 == 1 and _head:match('^%-?[%w_]+="') then
+                    -- join forward until quotes balance
+                    local _joined = _head
+                    local _tail = _rest:sub(_sp + 1)
+                    while _tail ~= "" do
+                      local _sp2 = _tail:find("%s")
+                      local _seg = _sp2 and _tail:sub(1, _sp2 - 1) or _tail
+                      _joined = _joined .. " " .. _seg
+                      local _qq = select(2, _joined:gsub('"', '"'))
+                      _tail = _sp2 and _tail:sub(_sp2 + 1) or ""
+                      if _qq % 2 == 0 then break end
+                    end
+                    _toks[#_toks+1] = _joined
+                    _rest = _tail
+                  else
+                    _toks[#_toks+1] = _head
+                    _rest = _rest:sub(_sp + 1)
+                  end
+                end
+              end
+              for _, _part in ipairs(_toks) do
                 local _dt = _part
-                if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
+                if _dt == "-D" or _dt == "-U" or _dt == "" then -- empty define artifact from genex expansion: skip
+                elseif _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
                 elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote(_dt)
                 elseif _dt:find("/", 1, true) then -- include path leaked from CFLAGS list: already in incflags, drop
                 else defflags = defflags .. " -D" .. shell_quote(_dt) end

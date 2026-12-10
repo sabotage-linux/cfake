@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.5)
+project(bilink C)
+add_library(lib SHARED lib.c)
+set(MYLIBS "-D_REENTRANT;-L/lib;-Wl,-rpath,/lib;-lSDL2")
+target_link_libraries(lib PRIVATE "$<BUILD_INTERFACE:${MYLIBS}>")
+add_executable(t main.c)
+target_link_libraries(t lib)

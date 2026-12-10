@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+project(tsdef C)
+STRING(TIMESTAMP BUILD_TIMESTAMP "%Y-%m-%d %H:%M" UTC)
+add_definitions(-DBUILD_TIMESTAMP="${BUILD_TIMESTAMP}")
+add_executable(prog main.c)
