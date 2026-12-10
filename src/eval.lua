@@ -328,8 +328,11 @@ local function expand_genex_in_string(s, ctx_target)
     if ifm then
       local parts = split_top(ifm, ",")
       if #parts >= 2 then
-        local c = eval_expr(parts[1])
-        if c ~= "" then return expand_genex_simple(parts[2] or "") else return expand_genex_simple(parts[3] or "") end
+        local c = expand_genex_in_string(parts[1], ctx_target)
+        -- Branch text can hold a nested $<IF:...> from a variable value.
+        -- Expand with the outermost-first expander, not the innermost
+        -- gsub helper, or the nested IF loses its false branch.
+        if c ~= "" then return expand_genex_in_string(parts[2] or "", ctx_target) else return expand_genex_in_string(parts[3] or "", ctx_target) end
       end
     end
     local _plat = inner:match("^PLATFORM_ID:(.*)$") or inner:match("^SYSTEM_NAME:(.*)$")
@@ -4120,7 +4123,34 @@ reg("target_sources", function(args)
   local t = targets[resolve_target(args[1])]
   if not t then return end
   local items = scope_items(args, 2)
+  -- Sources may carry genex from an indirection variable such as
+  -- $<IF:$<BOOL:${HAS_SSE2}>,...sse..., ...ref...>. Expand here, at the
+  -- point the source enters the target. add_library/add_executable
+  -- sources arrive already expanded by the dispatcher; target_sources
+  -- args keep ${} expanded but genex intact, so expand genex now.
+  -- list_of must run before expansion: a genex can contain commas but
+  -- never a bare semicolon, and expansion can yield a ; list.
   for _scope, col in pairs(items) do for _, x in ipairs(col) do for _, part in ipairs(list_of(tostring(x))) do
+    if tostring(part):find("$<", 1, true) then
+      local _exp = expand_all(tostring(part), t.name)
+      local _parts = list_of(_exp)
+      if #_parts == 1 and _parts[1] == part then
+        -- expansion made no progress (unsupported genex): keep literal
+      elseif #_parts > 0 then
+        for _, _ep in ipairs(_parts) do
+          if _scope == "INTERFACE" then
+            t.iface_sources = t.iface_sources or {}
+          else
+            t.sources[#t.sources+1] = _ep
+          end
+        end
+        if _scope == "INTERFACE" then
+          for _, _ep in ipairs(_parts) do t.iface_sources[#t.iface_sources+1] = _ep end
+        end
+        part = nil
+      end
+    end
+    if part ~= nil then
     local _to = tostring(part):match("^%$<TARGET_OBJECTS:(.+)>$")
     if _to then
       local _ot = targets[resolve_target(_to)]
@@ -4134,6 +4164,7 @@ reg("target_sources", function(args)
       t.iface_sources = t.iface_sources or {}
       t.iface_sources[#t.iface_sources+1] = part
     else t.sources[#t.sources+1] = part end
+    end
   end end end
 end)
 reg("target_link_directories", function(args)

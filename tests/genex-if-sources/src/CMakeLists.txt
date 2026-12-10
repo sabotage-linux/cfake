@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(genexsrc C)
+add_library(lib STATIC lib.c gen.c)
+set(PATHVAR $<IF:$<BOOL:1>,${CMAKE_CURRENT_SOURCE_DIR}/sse,${CMAKE_CURRENT_SOURCE_DIR}/ref>)
+set(SRCS $<IF:$<BOOL:1>,${PATHVAR}/gen.c,${PATHVAR}/gen-ref.c>)
+target_sources(lib PRIVATE ${SRCS})
+add_executable(t main.c)
+target_link_libraries(t lib)
