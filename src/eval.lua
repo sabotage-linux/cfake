@@ -878,9 +878,12 @@ reg("cmake_parse_arguments", function(args, node)
         if multistate[a] and #multistate[a] == 0 then missing[#missing+1] = a; multistate[a] = nil; cur = nil end
       end
     elseif cur then
-      multistate[cur][#multistate[cur]+1] = a; i = i + 1
+      -- Empty elements in a multi-value list are dropped (upstream).
+      if a ~= "" then multistate[cur][#multistate[cur]+1] = a end
+      i = i + 1
     else
-      unparsed[#unparsed+1] = a; i = i + 1
+      if a ~= "" then unparsed[#unparsed+1] = a end
+      i = i + 1
     end
   end
   for k in pairs(opts) do set_var(prefix .. "_" .. k, optstate[k] or "FALSE") end
