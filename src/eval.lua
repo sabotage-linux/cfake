@@ -1211,140 +1211,52 @@ local function ere_expand_alts(pat)
   return {pat}
 end
 local function ere_find(s, pat)
-  -- expand grouped alternation first: "^(a|b)$" -> {"^(a)$", "^a$", "^(b)$", "^b$"}
-  local _expanded = ere_expand_alts(pat)
-  if #_expanded > 1 then
-    for _, _ep in ipairs(_expanded) do
-      if ere_find(s, _ep) then return true end
-    end
-    -- fall through to top-level handling below with original pat cleared
-    set_var("CMAKE_MATCH_0", "")
-    for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, "") end
-    return false
-  end
-  -- ERE alternation "a|b|c" has no Lua-pattern equivalent: try each branch.
-  local _alts = {}
-  do
-    local _cur, _depth, _esc, _incl = "", 0, false, false
-    for _i = 1, #tostring(pat) do
-      local _c = tostring(pat):sub(_i, _i)
-      if _esc then _cur = _cur .. _c; _esc = false
-      elseif _c == "\\" then _cur = _cur .. _c; _esc = true
-      elseif _c == "[" and _depth == 0 then _incl = true; _cur = _cur .. _c
-      elseif _c == "]" and _incl then _incl = false; _cur = _cur .. _c
-      elseif _c == "(" and not _incl then _depth = _depth + 1; _cur = _cur .. _c
-      elseif _c == ")" and not _incl then _depth = _depth - 1; _cur = _cur .. _c
-      elseif _c == "|" and _depth == 0 and not _incl then _alts[#_alts+1] = _cur; _cur = ""
-      else _cur = _cur .. _c end
-    end
-    _alts[#_alts+1] = _cur
-  end
-  if #_alts > 1 then
-    for _, _alt in ipairs(_alts) do
-      local _lp2 = ere_to_lua(_alt)
-      local _a2 = s:find(_lp2)
-      if _a2 then
-        local _caps2 = { s:match(_lp2) }
-        set_var("CMAKE_MATCH_0", s:sub(_a2, select(2, s:find(_lp2))))
-        for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, _caps2[_ci] or "") end
-        return true
-      end
-    end
-    set_var("CMAKE_MATCH_0", "")
-    for _ci = 1, 10 do set_var("CMAKE_MATCH_" .. _ci, "") end
-    return false
-  end
-  local function try_pat(patstr)
-    local lp = ere_to_lua(patstr)
-    local caps = { s:match(lp) }
-    local a, b = s:find(lp)
-    if a then
-      set_var("CMAKE_MATCH_0", s:sub(a, b))
-      for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
+  s = tostring(s); pat = tostring(pat)
+  if repl.ere_find then
+    local matched, a, b, cap0, c1, c2, c3, c4, c5, c6, c7, c8, c9 = repl.ere_find(s, pat, 1)
+    if matched then
+      set_var("CMAKE_MATCH_0", cap0 or "")
+      local caps = {c1, c2, c3, c4, c5, c6, c7, c8, c9}
+      for ci = 1, 9 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
       return true
     end
-    return false
-  end
-  if try_pat(pat) then return true end
-  -- optional groups "(...)?" have no Lua equivalent: try removing them
-  local function strip_opt_groups(ps)
-    local out, i = {}, 1
-    while i <= #ps do
-      -- find "(...)?" pattern: '(' ... matching ')' followed by '?'
-      if ps:sub(i, i) == "(" then
-        local depth, j = 0, i
-        while j <= #ps do
-          local c = ps:sub(j, j)
-          if c == "(" then depth = depth + 1
-          elseif c == ")" then depth = depth - 1; if depth == 0 then break end end
-          j = j + 1
-        end
-        if ps:sub(j+1, j+1) == "?" then
-          i = j + 2  -- skip group and '?'
-        else
-          out[#out+1] = ps:sub(i, j); i = j + 1
-        end
-      else
-        out[#out+1] = ps:sub(i, i); i = i + 1
-      end
+  else
+    -- fallback: no C engine linked; use the Lua pattern translation
+    local lp = ere_to_lua(pat)
+    local ok, a2, b2 = pcall(function() return s:find(lp) end)
+    if ok and a2 then
+      local caps = { s:match(lp) }
+      set_var("CMAKE_MATCH_0", s:sub(a2, b2))
+      for ci = 1, 9 do set_var("CMAKE_MATCH_" .. ci, caps[ci] or "") end
+      return true
     end
-    return table.concat(out)
   end
-  local stripped = strip_opt_groups(tostring(pat))
-  if stripped ~= pat and try_pat(stripped) then return true end
   set_var("CMAKE_MATCH_0", "")
   for ci = 1, 10 do set_var("CMAKE_MATCH_" .. ci, "") end
   return false
 end
 S.ere_find = ere_find
 local function ere_replace_all(s, pat, repl)
-  s = tostring(s)
-  local best = nil
-  for _, cand in ipairs(ere_expand_alts(tostring(pat))) do
-    local lp = ere_to_lua(cand)
-    local ok, a, b = pcall(function() return s:find(lp) end)
-    if ok and a then
-      local caps = {s:match(lp)}
-      local hit = {a = a, b = b, caps = caps}
-      if not best or a < best.a or (a == best.a and b > best.b) then best = hit end
-    end
+  s = tostring(s); pat = tostring(pat); repl = tostring(repl)
+  if repl.ere_replace then
+    return repl.ere_replace(s, pat, repl)
   end
-  -- Fallback candidates already include the original pattern via ere_expand_alts.
-  -- Replace all non-overlapping occurrences in order, choosing the earliest
-  -- (then longest) match from the candidate set at each position.
-  local out = {}
-  local pos = 1
-  while pos <= #s do
-    local cand_best = nil
-    for _, cand in ipairs(ere_expand_alts(tostring(pat))) do
-      local lp = ere_to_lua(cand)
-      local ok, a, b = pcall(function() return s:find(lp, pos) end)
-      if ok and a then
-        if not cand_best or a < cand_best.a or (a == cand_best.a and b > cand_best.b) then
-          cand_best = {a = a, b = b, caps = {s:match(lp, pos)}}
-        end
+  -- fallback: Lua pattern gsub with \1..\9 expansion
+  local lp = ere_to_lua(pat)
+  local ok, res = pcall(function()
+    return (s:gsub(lp, function(...)
+      local caps = {...}
+      local whole = caps[1]
+      local out = repl
+      for gi = 9, 1, -1 do
+        out = out:gsub("\\" .. gi, function() return tostring(caps[gi + 1] or "") end)
       end
-    end
-    if not cand_best then
-      out[#out + 1] = s:sub(pos)
-      break
-    end
-    out[#out + 1] = s:sub(pos, cand_best.a - 1)
-    local rep = tostring(repl)
-    local rendered = rep:gsub("\\([1-9])", function(c)
-      local v = cand_best.caps[tonumber(c)]
-      return v ~= nil and tostring(v) or ""
-    end)
-    rendered = rendered:gsub("\\0", function() return s:sub(cand_best.a, cand_best.b) end)
-    out[#out + 1] = rendered
-    if cand_best.b < cand_best.a then
-      if cand_best.a <= #s then out[#out + 1] = s:sub(cand_best.a, cand_best.a) end
-      pos = cand_best.a + 1
-    else
-      pos = cand_best.b + 1
-    end
-  end
-  return table.concat(out)
+      out = out:gsub("\\0", function() return tostring(whole or "") end)
+      return out
+    end))
+  end)
+  if ok then return res end
+  return s
 end
 S.ere_replace_all = ere_replace_all
 
@@ -1941,26 +1853,22 @@ reg("string", function(args)
       -- and kept short hits for patterns like (.|x)y. Leftmost-longest
       -- scan matches ERE MATCHALL order and overlap rules.
       do
-        local cands = {}
-        for _, _cand in ipairs(ere_expand_alts(tostring(pat))) do
-          local _lp = ere_to_lua(_cand)
-          local _ok, _probe = pcall(function() return ("x"):find(_lp) end)
-          if _ok then cands[#cands+1] = _lp end
-          if os.getenv("CFAKE_DEBUG_REGEX") then io.stderr:write("MATCHALL cand=[" .. tostring(_cand) .. "] lua=[" .. tostring(_lp) .. "] ok=" .. tostring(_ok) .. "\n") end
-        end
-        if #cands == 0 then cands = { ere_to_lua(tostring(pat)) } end
         local pos = 1
-        while pos <= #s do
+        local _pats = tostring(pat)
+        while pos <= #s + 1 do
           local best_a, best_b = nil, nil
-          for _, lp in ipairs(cands) do
-            local ok, a, b = pcall(function() return s:find(lp, pos) end)
-            if ok and a then
-              if not best_a or a < best_a or (a == best_a and b > best_b) then best_a, best_b = a, b end
-            end
+          if repl.ere_find then
+            local _m, _a, _b = repl.ere_find(s, _pats, pos)
+            if _m then best_a, best_b = _a, _b end
+          else
+            local _lp = ere_to_lua(_pats)
+            local ok, a, b = pcall(function() return s:find(_lp, pos) end)
+            if ok and a then best_a, best_b = a, b end
           end
           if not best_a then break end
           out[#out+1] = s:sub(best_a, best_b)
           if best_b < best_a then pos = best_a + 1 else pos = best_b + 1 end
+          if best_a > #s then break end
         end
       end
       set_var(outvar, join_list(out))

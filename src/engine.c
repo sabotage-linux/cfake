@@ -15,6 +15,7 @@
 #include "probe.h"
 #include "engine.h"
 #include "emit.h"
+#include "ere.h"
 /* eval.lua embedded at build time by tools/bin2c (HOSTCC). */
 extern const unsigned char cfake_eval_lua[];
 extern const unsigned int cfake_eval_lua_len;
@@ -329,6 +330,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_job_pending); lua_setfield(L, -2, "job_pending");
   lua_pushcfunction(L, l_job_limit_fn); lua_setfield(L, -2, "job_limit");
   lua_pushcfunction(L, l_job_drain); lua_setfield(L, -2, "job_drain");
+  cfake_register_regex(L);
   lua_setglobal(L, "repl");
   { luaL_newmetatable(L, "cfake.job");
     lua_pushcfunction(L, job_gc); lua_setfield(L, -2, "__gc");
