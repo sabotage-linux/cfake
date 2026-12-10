@@ -1455,8 +1455,12 @@ eval_condition = function(args, qflags)
         elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(_ltok, _rtok) >= 0
         elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(_ltok, _rtok) <= 0
         elseif uop == "VERSION_EQUAL" then return version_cmp(_ltok, _rtok) == 0
-        elseif uop == "LESS_EQUAL" then return (tonumber(_ltok) or 0) <= (tonumber(_rtok) or 0)
-        elseif uop == "GREATER_EQUAL" then return (tonumber(_ltok) or 0) >= (tonumber(_rtok) or 0)
+        elseif uop == "LESS_EQUAL" then
+          if tostring(_ltok):find(".", 1, true) or tostring(_rtok):find(".", 1, true) then return version_cmp(_ltok, _rtok) <= 0 end
+          return (tonumber(_ltok) or 0) <= (tonumber(_rtok) or 0)
+        elseif uop == "GREATER_EQUAL" then
+          if tostring(_ltok):find(".", 1, true) or tostring(_rtok):find(".", 1, true) then return version_cmp(_ltok, _rtok) >= 0 end
+          return (tonumber(_ltok) or 0) >= (tonumber(_rtok) or 0)
         elseif uop == "IS_NEWER_THAN" then return false
         end
       end
