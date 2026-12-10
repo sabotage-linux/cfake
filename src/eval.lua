@@ -8108,7 +8108,13 @@ function repl_emit_files(srcdir, builddir)
   local function esc_dollars(s) return tostring(s):gsub("%$", "$$$$") end
   local function map_command_first(e)
     local rt = targets[resolve_target(e)]
-    if rt and not rt.imported and rt.type ~= "INTERFACE" then
+    if rt and rt.imported then
+      local loc = rt.props.IMPORTED_LOCATION or ""
+      if loc == "" then for _k, _v in pairs(rt.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then loc = _v; break end end end
+      if loc ~= "" then return loc end
+      return e
+    end
+    if rt and rt.type ~= "INTERFACE" then
       return rel_or_abs(builddir, target_out_abs(rt))
     end
     return e
