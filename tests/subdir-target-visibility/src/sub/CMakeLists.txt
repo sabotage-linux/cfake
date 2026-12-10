@@ -1,0 +1,7 @@
+set(comps XCB)
+if(XCB_FOUND AND NOT TARGET XCB::XCB)
+  foreach(component ${comps})
+    add_library(XCB::${component} UNKNOWN IMPORTED)
+    set_target_properties(XCB::${component} PROPERTIES IMPORTED_LIBNAME "-lxcb")
+  endforeach()
+endif()

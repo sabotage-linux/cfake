@@ -1,1 +1,2 @@
-int fakef(void); int libf(void){return fakef();}
+#include "fake.h"
+int libf(void){return fakef();}

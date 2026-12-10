@@ -234,7 +234,19 @@ local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines
 local scoped_targets = {}
 local function target_visible_from(name, from_dir)
   if alias_map[name] then return true end
-  if targets[name] ~= nil then return true end
+  -- Upstream directory scope: a target is visible in the directory
+  -- that created it and in subdirectories below it. It is not
+  -- visible in parent or sibling directories. Scoped duplicate
+  -- copies below handle redefinition in a child dir.
+  local _gt = targets[name]
+  if _gt and _gt.dir_src then
+    if from_dir == _gt.dir_src then return true end
+    if from_dir:sub(1, #_gt.dir_src + 1) == _gt.dir_src .. "/" then return true end
+    -- fall through to scoped-copy checks; a scoped copy for this
+    -- subtree can still make the name visible here.
+  elseif _gt then
+    return true
+  end
   local key = from_dir .. "|" .. name
   if scoped_targets[key] then return true end
   local t = targets[name]

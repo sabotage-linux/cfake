@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.5)
+project(subvis C)
+set(XCB_FOUND TRUE)
+add_subdirectory(sub)
+add_subdirectory(sub2)
+add_executable(prog main.c)
