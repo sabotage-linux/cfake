@@ -6545,15 +6545,35 @@ reg("pkg_check_modules", function(args)
   end
   local allfound = true
   local incs, libs, libdirs, defs, ldopts = {}, {}, {}, {}, {}
+  -- Split version constraints glued to the package name: "xcb>=1.6" is
+  -- one CMake arg but three pkg-config args (name, op, version).
+  local _pkgs2 = {}
+  for _, _p0 in ipairs(pkgs) do
+    local _nm0, _op0, _ver0 = tostring(_p0):match("^([^<>=!~]+)([><=!]+)(.*)$")
+    if _nm0 and _op0 and _ver0 and _ver0 ~= "" then
+      _pkgs2[#_pkgs2+1] = _nm0; _pkgs2[#_pkgs2+1] = _op0; _pkgs2[#_pkgs2+1] = _ver0
+    else
+      _pkgs2[#_pkgs2+1] = _p0
+    end
+  end
+  pkgs = _pkgs2
+  local _pc_one = ""
+  for _, _pp in ipairs(pkgs) do
+    if _pp:match("^[<>=!~]") then _pc_one = _pc_one .. " '" .. _pp .. "'"
+    else _pc_one = _pc_one .. " " .. _pp end
+  end
   local _pc_jobs = nil
   if _async_enabled() then
-    _pc_jobs = {}
-    for _, p in ipairs(pkgs) do _pc_jobs[#_pc_jobs+1] = repl.pkg_config_async("--cflags --libs " .. p) end
+    _pc_jobs = {repl.pkg_config_async("--cflags --libs" .. _pc_one)}
   end
   for _pi, p in ipairs(pkgs) do
     local out, rc
-    if _pc_jobs then out, rc = repl.job_wait(_pc_jobs[_pi]) else out, rc = repl.pkg_config("--cflags --libs " .. p) end
-    if rc ~= 0 or not out or out == "" then allfound = false
+    if _pi == 1 and _pc_jobs then out, rc = repl.job_wait(_pc_jobs[1])
+    elseif _pi == 1 then out, rc = repl.pkg_config("--cflags --libs" .. _pc_one)
+    else out, rc = "", 0 end
+    if rc ~= 0 or not out then allfound = false
+    elseif _pi > 1 and out == "" then -- constraint tokens share the first call result
+    elseif out == "" then allfound = false
     else
       for tok in out:gmatch("%S+") do
         if tok:sub(1,2) == "-I" then incs[#incs+1] = tok:sub(3)
