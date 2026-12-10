@@ -6476,7 +6476,7 @@ reg("pkg_check_modules", function(args)
     else pkgs[#pkgs+1] = args[i] end
   end
   local allfound = true
-  local incs, libs, libdirs = {}, {}, {}
+  local incs, libs, libdirs, defs, ldopts = {}, {}, {}, {}, {}
   local _pc_jobs = nil
   if _async_enabled() then
     _pc_jobs = {}
@@ -6491,6 +6491,8 @@ reg("pkg_check_modules", function(args)
         if tok:sub(1,2) == "-I" then incs[#incs+1] = tok:sub(3)
         elseif tok:sub(1,2) == "-L" then libdirs[#libdirs+1] = tok:sub(3)
         elseif tok:sub(1,2) == "-l" then libs[#libs+1] = tok
+        elseif tok:sub(1,2) == "-D" then defs[#defs+1] = tok
+        elseif tok:sub(1,1) == "-" then ldopts[#ldopts+1] = tok
         else libs[#libs+1] = tok end
       end
     end
@@ -6500,6 +6502,8 @@ reg("pkg_check_modules", function(args)
   set_var(prefix .. "_LIBRARY_DIRS", join_list(libdirs))
   set_var(prefix .. "_LDFLAGS", join_list(libs))
   set_var(prefix .. "_CFLAGS", join_list(incs))
+  set_var(prefix .. "_CFLAGS_OTHER", join_list(defs))
+  set_var(prefix .. "_LDFLAGS_OTHER", join_list(ldopts))
   do
     local _vout, _vrc
     if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(pkgs, " ")))
