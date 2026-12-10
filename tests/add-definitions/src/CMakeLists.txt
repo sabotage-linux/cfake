@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+find_package(PkgConfig REQUIRED QUIET)
+pkg_check_modules(JANSSON REQUIRED jansson)
+message(STATUS "JCFLAGS=[${JANSSON_CFLAGS}] JINC=[${JANSSON_INCLUDE_DIRS}]")
+add_definitions(${JANSSON_CFLAGS})
+add_definitions(-DFOO=1)
+add_executable(t main.c)

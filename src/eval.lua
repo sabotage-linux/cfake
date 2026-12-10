@@ -8680,6 +8680,7 @@ function repl_emit_files(srcdir, builddir)
                 local _dt = _part
                 if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
                 elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote(_dt)
+                elseif _dt:find("/", 1, true) then -- include path leaked from CFLAGS list: already in incflags, drop
                 else defflags = defflags .. " -D" .. shell_quote(_dt) end
               end
             end
