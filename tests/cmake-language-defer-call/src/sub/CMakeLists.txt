@@ -1,0 +1,6 @@
+function(finalize_it)
+  message(STATUS "CLD fin cur=[${CMAKE_CURRENT_SOURCE_DIR}]")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/deferred.txt" "done\n")
+endfunction()
+cmake_language(DEFER CALL finalize_it)
+message(STATUS "CLD lin cur=[${CMAKE_CURRENT_SOURCE_DIR}]")

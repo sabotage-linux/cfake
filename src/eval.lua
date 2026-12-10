@@ -285,6 +285,67 @@ local function append_unique(list, items)
 end
 -- directories
 local dir_stack = {} -- {src=, bin=}
+local do_execute_nodes
+local deferred_calls = {}
+local function run_deferred_calls_for_dir(drec)
+  if not drec then return end
+  local due = {}
+  local rest = {}
+  for _, e in ipairs(deferred_calls) do
+    if e.dir == drec then due[#due+1] = e else rest[#rest+1] = e end
+  end
+  deferred_calls = rest
+  for _, e in ipairs(due) do
+    local saved_scope = scopes[#scopes]
+    local saved_dir = dir_stack[#dir_stack]
+    scopes[#scopes] = e.scope
+    dir_stack[#dir_stack] = e.dir
+    local _ok, _res = pcall(function()
+      local f = e.fn
+      if type(f) == "table" then
+        for _idx4, _pn4 in ipairs(f.params or {}) do scopes[#scopes][_pn4] = e.args[_idx4] end
+        scopes[#scopes]["ARGC"] = tostring(#e.args)
+        scopes[#scopes]["ARGV"] = table.concat(e.args, ";")
+        for _ai4 = 0, #e.args - 1 do scopes[#scopes]["ARGV" .. _ai4] = e.args[_ai4 + 1] or "" end
+        local _rest4 = {}
+        for _k4 = #(f.params or {}) + 1, #e.args do _rest4[#_rest4+1] = e.args[_k4] end
+        scopes[#scopes]["ARGN"] = table.concat(_rest4, ";")
+        if f.is_macro then
+          local _mf = {}
+          for _idx4, _pn4 in ipairs(f.params or {}) do _mf[_pn4] = e.args[_idx4] end
+          S._macro_bindings = S._macro_bindings or {}
+          S._macro_bindings[#S._macro_bindings+1] = _mf
+          S._macro_depth = (S._macro_depth or 0) + 1
+          local _rok, _rres = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+          S._macro_depth = (S._macro_depth or 1) - 1
+          S._macro_bindings[#S._macro_bindings] = nil
+          if not _rok and not tostring(_rres):find("__RETURN__", 1, true) then error(_rres) end
+        else
+          scopes[#scopes+1] = deepcopy(e.scope)
+          local _sc4 = scopes[#scopes]
+          for _idx4, _pn4 in ipairs(f.params or {}) do _sc4[_pn4] = e.args[_idx4] end
+          _sc4["ARGC"] = tostring(#e.args)
+          _sc4["ARGV"] = table.concat(e.args, ";")
+          for _ai4 = 0, #e.args - 1 do _sc4["ARGV" .. _ai4] = e.args[_ai4 + 1] or "" end
+          local _rest5 = {}
+          for _k5 = #(f.params or {}) + 1, #e.args do _rest5[#_rest5+1] = e.args[_k5] end
+          _sc4["ARGN"] = table.concat(_rest5, ";")
+          local _sf = S._fn_dir_scope
+          S._fn_dir_scope = #scopes - 1
+          local _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+          S._fn_dir_scope = _sf
+          table.remove(scopes)
+          if not _rok2 and not tostring(_rres2):find("__RETURN__", 1, true) then error(_rres2) end
+        end
+      elseif type(f) == "function" then
+        f(e.args)
+      end
+    end)
+    scopes[#scopes] = saved_scope
+    dir_stack[#dir_stack] = saved_dir
+    if not _ok then error(_res) end
+  end
+end
 local function cur_dir() return dir_stack[#dir_stack] end
 -- project stack
 local projects = {} -- {name, version, src, bin}
@@ -5460,7 +5521,7 @@ end
 local function nesting_error(nd)
   error("CMake Error at " .. basename(tostring(nd.file)) .. ":" .. tostring(nd.line) .. " (" .. tostring(nd.orig) .. "):\n  Flow control statements are not properly nested.", 0)
 end
-local function do_execute_nodes(nodes, lo, hi)
+do_execute_nodes = function(nodes, lo, hi)
   local i = lo
   while i <= hi do
     local node = nodes[i]
@@ -6150,8 +6211,79 @@ local function do_execute_nodes(nodes, lo, hi)
           if _resvar then set_var(tostring(_resvar), tostring(_val or "")) end
         elseif noop[cmd] then
         elseif cmd == "cmake_language" then
-          -- cmake_language(EVAL CODE <code> [OUTPUT_VARIABLE <nowarn-not-implemented>])
-          if tostring(eargs[1] or ""):upper() == "EVAL" then
+          local _cl1 = tostring(eargs[1] or ""):upper()
+          local _cl2 = tostring(eargs[2] or ""):upper()
+          if _cl1 == "DEFER" and _cl2 == "CALL" then
+            -- DEFER [DIRECTORY dir] CALL command [args...]
+            local _di = 3
+            local _ddir = nil
+            local _dargs = {}
+            if _cl1 == "DEFER" and tostring(eargs[3] or ""):upper() == "DIRECTORY" then
+              _ddir = tostring(eargs[4] or "")
+              _di = 5
+            end
+            local _dcmd = tostring(eargs[_di] or ""):lower()
+            for _k = _di + 1, #eargs do _dargs[#_dargs+1] = eargs[_k] end
+            local _dfn = functions[_dcmd] or commands[_dcmd]
+            if _dfn then
+              -- Resolve target directory record for DIRECTORy form.
+              local _tdir = cur_dir()
+              if _ddir and _ddir ~= "" then
+                local _found = nil
+                for _, _dr in ipairs(dir_stack) do
+                  if _dr.src == _ddir then _found = _dr; break end
+                end
+                _tdir = _found or _tdir
+              end
+              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _tdir, scope = deepcopy(cur_scope())}
+            end
+          elseif _cl1 == "CALL" then
+            local _ccmd = tostring(eargs[2] or ""):lower()
+            local _cargs = {}
+            for _k = 3, #eargs do _cargs[#_cargs+1] = eargs[_k] end
+            local _cfn = functions[_ccmd]
+            if _cfn then
+              if _cfn.is_macro then
+                local _saved2 = {}
+                local _sc2 = cur_scope()
+                for _, _pn in ipairs(_cfn.params) do _saved2[_pn] = {had = _sc2[_pn] ~= nil, val = _sc2[_pn]} end
+                for _idx3, _pn in ipairs(_cfn.params) do _sc2[_pn] = _cargs[_idx3] end
+                local _mframe = {}
+                for _idx3, _pn in ipairs(_cfn.params) do _mframe[_pn] = _cargs[_idx3] end
+                S._macro_bindings = S._macro_bindings or {}
+                S._macro_bindings[#S._macro_bindings+1] = _mframe
+                S._macro_depth = (S._macro_depth or 0) + 1
+                local _ok3, _res3 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi)
+                S._macro_depth = (S._macro_depth or 1) - 1
+                S._macro_bindings[#S._macro_bindings] = nil
+                for _pn, _sv in pairs(_saved2) do
+                  if _cargs[_pn] ~= _pn then
+                    if _sv.had then _sc2[_pn] = _sv.val else _sc2[_pn] = nil end
+                  end
+                end
+                if not _ok3 and not tostring(_res3):find("__RETURN__", 1, true) then error(_res3) end
+              else
+                scopes[#scopes+1] = deepcopy(cur_scope())
+                local _sc3 = cur_scope()
+                for _idx3, _pn in ipairs(_cfn.params) do _sc3[_pn] = _cargs[_idx3] end
+                _sc3["ARGC"] = tostring(#_cargs)
+                _sc3["ARGV"] = table.concat(_cargs, ";")
+                for _ai3 = 0, #_cargs - 1 do _sc3["ARGV" .. _ai3] = _cargs[_ai3 + 1] or "" end
+                local _rest3 = {}
+                for _k3 = #_cfn.params + 1, #_cargs do _rest3[#_rest3+1] = _cargs[_k3] end
+                _sc3["ARGN"] = table.concat(_rest3, ";")
+                local _savedfb = S._fn_dir_scope
+                S._fn_dir_scope = #scopes - 1
+                local _ok4, _res4 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi)
+                S._fn_dir_scope = _savedfb
+                table.remove(scopes)
+                if not _ok4 and not tostring(_res4):find("__RETURN__", 1, true) then error(_res4) end
+              end
+            elseif commands[_ccmd] then
+              local _ok5, _res5 = pcall(commands[_ccmd], _cargs, node)
+              if not _ok5 then error(_res5) end
+            end
+          elseif _cl1 == "EVAL" then
             local _code = nil
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
@@ -6354,6 +6486,10 @@ local function enter_subdir(src_sub, bin_rel)
   cur_scope()["CMAKE_SOURCE_DIR"] = REPL_SRCDIR
   cur_scope()["CMAKE_BINARY_DIR"] = REPL_BUILDDIR
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  if ok then
+    local _dok2, _dres2 = pcall(run_deferred_calls_for_dir, _child)
+    if not _dok2 then ok = false; res = _dres2 end
+  end
   -- pop dir
   table.remove(dir_stack)
   table.remove(scopes)

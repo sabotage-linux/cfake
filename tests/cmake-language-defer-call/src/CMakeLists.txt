@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.5)
+project(cmakelanguagedefer C)
+add_subdirectory(sub)
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/sub/deferred.txt")
+  message(FATAL_ERROR "CLD deferred output missing")
+endif()
+add_executable(prog main.c)
