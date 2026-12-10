@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}")
+find_package(Doxygen)
+message(STATUS "AFTER DOXYGEN FOUND=[${DOXYGEN_FOUND}]")
+add_executable(t main.c)

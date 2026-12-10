@@ -4421,6 +4421,7 @@ end)
 -- But scripts may call them without include() in old projects. Register direct fallbacks:
 local function reg_check(name, fn) reg(name, fn) end
 local function set_check_result(var, value)
+  if var == nil or var == "" then return end
   set_var(var, value)
   if #scopes > 1 then scopes[#scopes-1][var] = value end
 end
@@ -4450,6 +4451,7 @@ local function _materialize_all()
   if repl.job_pending and repl.job_pending() > 0 then repl.job_drain() end
 end
 local function _defer_check(var, fut)
+  if var == nil or var == "" then return end
   -- fut is either a future table or a plain boolean (sync fallback path).
   if type(fut) == "table" and rawget(fut, "__future") then
     fut.var = var
@@ -5866,6 +5868,9 @@ local included_guards = {}
 local function do_include_file(path)
   local _includer = S._cur_node
   S._include_stack = S._include_stack or {}
+  S._include_paths = S._include_paths or {}
+  if S._include_paths[path] then return end
+  S._include_paths[path] = true
   S._policy_include_depth = (S._policy_include_depth or 0) + 1
   if _includer then S._include_stack[#S._include_stack + 1] = _includer end
   if os.getenv("CFAKE_TRACE_TARGETS") then local _cn = S._cur_node; io.stderr:write("TRACE include path=" .. tostring(path) .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. "\n") end
@@ -5877,6 +5882,8 @@ local function do_include_file(path)
   scopes[1]["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
   local nodes = parse_file(path)
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  S._include_paths = S._include_paths or {}
+  S._include_paths[path] = nil
   if _includer and S._include_stack then S._include_stack[#S._include_stack] = nil end
   S._policy_include_depth = S._policy_include_depth - 1
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = _prev_list

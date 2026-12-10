@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+function(f)
+  check_include_file(stdio.h)
+  message(STATUS "AFTER")
+endfunction()
+f()
+add_executable(t main.c)

@@ -1,0 +1,1 @@
+int genfn(void){return 7;}
