@@ -6334,10 +6334,12 @@ local function find_kind(args, kind)
     return
   elseif kind == "library" then
     for _, n in ipairs(names) do
+      local _nm = tostring(n)
+      if _nm:sub(1, 2) == "-l" then _nm = _nm:sub(3) end
       local code = "int main(void){return 0;}\n"
       S._probe_stats.sync = S._probe_stats.sync + 1
-      local ok = repl.probe_link(false, code, "-l" .. tostring(n))
-      if ok then set_var(var, "-l" .. tostring(n)); return end
+      local ok = repl.probe_link(false, code, "-l" .. _nm)
+      if ok then set_var(var, "-l" .. _nm); return end
       -- full path name?
       if tostring(n):sub(1,1) == "/" then
         S._probe_stats.sync = S._probe_stats.sync + 1
@@ -6348,7 +6350,9 @@ local function find_kind(args, kind)
     -- PATHS dirs: if script gave explicit dirs, test file existence there (script-named, not scan)
     for _, d in ipairs(paths) do
       for _, n in ipairs(names) do
-        for _, cand in ipairs({"lib" .. n .. ".so", "lib" .. n .. ".a", n}) do
+        local _nm2 = tostring(n)
+        if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
+        for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
           local p = d .. "/" .. cand
           if file_exists(p) then set_var(var, p); return end
         end

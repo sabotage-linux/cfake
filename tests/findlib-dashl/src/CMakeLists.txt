@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+find_library(_res -lm)
+message(STATUS "RES=[${_res}]")
+if(_res MATCHES "NOTFOUND")
+  message(FATAL_ERROR "find_library dash-l failed")
+endif()
+add_executable(t main.c)
