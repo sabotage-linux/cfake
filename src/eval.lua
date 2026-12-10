@@ -5049,29 +5049,21 @@ reg("try_compile", function(args)
   local ok = false
   local _tc_cap, _tc_err = nil, nil
   if srcdir_tc then
-    local stdflag = ""
-    local sublist = read_all(srcdir_tc .. "/CMakeLists.txt") or ""
-    local stdn = sublist:match("CXX_STANDARD%s+(%d+)") or sublist:match("std=c%+%+(%d+)") or sublist:match("std=gnu%+%+(%d+)")
-    if stdn then stdflag = "-std=c++" .. stdn end
-    local cstd = sublist:match("C_STANDARD%s+(%d+)")
-    ok = true
-    local h = io.popen("ls '" .. srcdir_tc:gsub("'", "'\\''") .. "'/*.cpp '" .. srcdir_tc:gsub("'", "'\\''") .. "'/*.c '" .. srcdir_tc:gsub("'", "'\\''") .. "'/*.cxx 2>/dev/null")
-    local any = false
-    if h then
-      for f in h:lines() do
-        if f ~= "" then
-          any = true
-          local src = read_all(f) or ""
-          local isxx = f:match("%.cpp$") or f:match("%.cxx$")
-          local fl = isxx and stdflag or (cstd and ("-std=c" .. cstd) or "")
-          if fl ~= "" then extra = fl end
-          S._probe_stats.sync = S._probe_stats.sync + 1
-          if not repl.probe_compile(isxx and true or false, src, extra) then ok = false end
-        end
-      end
-      h:close()
-    end
-    if not any then ok = false end
+    -- Project form: configure and build the subproject for real.
+    -- Qt's binary_for_strip probe prints ###<path>### from a custom
+    -- target and regex-extracts the library path. Probe-compiling
+    -- loose sources cannot produce that output. Run cfake on the
+    -- subdir in a scratch binary dir, build it, capture combined
+    -- stdout and stderr.
+    local _bin = args[2] and tostring(args[2]) ~= "" and tostring(args[2]) or ((cur_dir().bin or REPL_BUILDDIR) .. "/cfake-trycompile-proj")
+    if _bin:sub(1,1) ~= "/" then _bin = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _bin end
+    local _exe = REPL_EXE_PATH or "cfake"
+    local _cmd = "mkdir -p -- " .. shell_quote_early(_bin) .. " && cd -- " .. shell_quote_early(_bin) .. " && " .. shell_quote_early(_exe) .. " " .. shell_quote_early(srcdir_tc) .. " > cfake-tc-conf.out 2>&1 && make -j4 >> cfake-tc-conf.out 2>&1; echo cfake-tc-rc=$?; cat cfake-tc-conf.out 2>/dev/null"
+    local _out, _rc = repl.execute({"sh", "-c", _cmd})
+    _tc_cap = _out or ""
+    local _mrc = _tc_cap:match("cfake%-tc%-rc=(%d+)")
+    ok = (_mrc == "0")
+    if not _tc_cap:find("cfake%-tc%-rc=", 1) then ok = false end
   else
     if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; local _o, _rc, _e = repl.job_wait(repl.probe_link_async(is_cxx, tostring(code), extra)); ok = (_rc == 0); _tc_cap = _o; _tc_err = _e
     else S._probe_stats.sync = S._probe_stats.sync + 1; ok = repl.probe_link(is_cxx, tostring(code), extra) end
