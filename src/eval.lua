@@ -1355,13 +1355,9 @@ eval_condition = function(args, qflags)
   local function peek() return args[pos] end
   local function nextarg() local a = args[pos]; pos = pos + 1; return a end
   local parse_expr
-  local function _gx(s)
-    if type(s) ~= "string" then return s end
-    return expand_genex_in_string(s, nil)
-  end
   local function _deref(x)
     local v = get_var(tostring(x))
-    return _gx(tostring(v ~= nil and v or x))
+    return tostring(v ~= nil and v or x)
   end
   local function parse_primary()
     local tok = nextarg()
@@ -1501,7 +1497,7 @@ eval_condition = function(args, qflags)
     -- cmake: if(FOO) dereferences FOO. Our args were already ${}-expanded at command level,
     -- but bare names remain. Dereference one level if get_var(tok) exists and tok is not a constant.
     local v = get_var(tostring(tok))
-    if v ~= nil then v = _gx(tostring(v))
+    if v ~= nil then v = tostring(v)
       -- if tok itself is a true/false constant word, prefer literal
       local u = tostring(tok):upper()
       if u == "TRUE" or u == "ON" or u == "YES" or u == "1" or u == "FALSE" or u == "OFF" or u == "0" then return truthy(tok) end
@@ -1511,7 +1507,7 @@ eval_condition = function(args, qflags)
     -- any bare word, including hyphenated names such as RunCMake-prep-file).
     -- Quoted tokens and recognised constants evaluate as literals.
     local _u0 = tostring(tok):upper()
-    if tok_quoted then return truthy(_gx(tostring(tok))) end
+    if tok_quoted then return truthy(tostring(tok)) end
     if _u0 == "TRUE" or _u0 == "ON" or _u0 == "YES" or _u0 == "1" or tonumber(tok) ~= nil then return truthy(tok) end
     if _u0 == "FALSE" or _u0 == "OFF" or _u0 == "NO" or _u0 == "0" or _u0 == "N" or _u0 == "IGNORE" or _u0 == "NOTFOUND" then return false end
     return false
