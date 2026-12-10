@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(automoc-test LANGUAGES CXX)
+set(CMAKE_AUTOMOC ON)
+set(QT_MOC_EXECUTABLE "/nonexistent/moc")
+add_executable(Qt5::moc IMPORTED)
+set_target_properties(Qt5::moc PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/fake-moc")
+add_executable(automoc-test main.cpp)

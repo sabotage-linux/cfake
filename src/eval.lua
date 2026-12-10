@@ -8436,6 +8436,14 @@ function repl_emit_files(srcdir, builddir)
     local automoc_out = {}
     if truthy(R.get_var("CMAKE_AUTOMOC")) and ((t._automoc_headers and #t._automoc_headers > 0) or (t._automoc_includes and #t._automoc_includes > 0)) then
       local moc_bin = R.get_var("QT_MOC_EXECUTABLE") or ""
+      do
+        local _mt = targets["Qt5::moc"] or targets["Qt6::moc"] or targets["Qt::moc"]
+        if _mt and _mt.props then
+          local _mloc = _mt.props.IMPORTED_LOCATION or ""
+          if _mloc == "" then for _k, _v in pairs(_mt.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _mloc = _v; break end end end
+          if _mloc ~= "" then moc_bin = _mloc end
+        end
+      end
       if moc_bin == "" then
         local _qc = targets["Qt5::Core"]
         local _qloc = _qc and _qc.props.IMPORTED_LOCATION or ""
