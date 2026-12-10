@@ -1477,11 +1477,18 @@ reg("list", function(args)
   end
   if sub == "APPEND" then
     local cur = list_of(get_var(var))
-    for i = 3, #args do cur[#cur+1] = tostring(args[i]) end
+    -- CMake lists are semicolon separated strings. A quoted argument
+    -- holding semicolons contributes several elements (upstream list
+    -- APPEND semantics), so split each argument on plain semicolons.
+    for i = 3, #args do
+      for _, _part in ipairs(list_of(tostring(args[i]))) do cur[#cur+1] = _part end
+    end
     set_var(var, join_list(cur))
   elseif sub == "PREPEND" then
     local cur = list_of(get_var(var)); local pre = {}
-    for i = 3, #args do pre[#pre+1] = tostring(args[i]) end
+    for i = 3, #args do
+      for _, _part in ipairs(list_of(tostring(args[i]))) do pre[#pre+1] = _part end
+    end
     for _, x in ipairs(cur) do pre[#pre+1] = x end
     set_var(var, join_list(pre))
   elseif sub == "GET" then
@@ -1520,7 +1527,9 @@ reg("list", function(args)
     set_var(var, join_list(out))
   elseif sub == "INSERT" then
     local lst = list_of(get_var(var)); local idx = tonumber(args[3]) or (#lst)
-    for i = 4, #args do table.insert(lst, idx + 1, tostring(args[i])); idx = idx + 1 end
+    for i = 4, #args do
+      for _, _part in ipairs(list_of(tostring(args[i]))) do table.insert(lst, idx + 1, _part); idx = idx + 1 end
+    end
     set_var(var, join_list(lst))
   elseif sub == "SORT" then
     local lst = list_of(get_var(var))
