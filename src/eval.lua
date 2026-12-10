@@ -3627,6 +3627,7 @@ local function add_target(name, ttype, srcs, ctx)
 end
 function target_output_path(t)
   local outname = t.props.OUTPUT_NAME or t.name
+  if tostring(outname):find("$<", 1, true) then outname = expand_genex_in_string(tostring(outname), t.name) end
   local prefix = t.props.PREFIX
   local suffix = t.props.SUFFIX
   local dir = t.dir_bin
@@ -7102,9 +7103,14 @@ local function rel_or_abs(builddir, path)
   if _norm:sub(1, 1) == "/" then return _norm end
   return path
 end
+local function out_name_of(t)
+  local _o = t.props.OUTPUT_NAME or t.name
+  if tostring(_o):find("$<", 1, true) then _o = expand_genex_in_string(tostring(_o), t.name) end
+  return _o
+end
 local function host_of_target(t) return t and t.props and truthy(t.props.HOST_TOOLS) or (t and t.props and truthy(t.props.HOST_COMPILER)) or false end
 local function target_filename(t)
-  local outname = t.props.OUTPUT_NAME or t.name
+  local outname = out_name_of(t)
   local pfx = t.props.PREFIX; local sfx = t.props.SUFFIX
   if t.type == "STATIC" then return (pfx or "lib") .. outname .. (sfx or ".a") end
   if t.type == "SHARED" then
@@ -8181,7 +8187,7 @@ function repl_emit_files(srcdir, builddir)
     mk:write(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
-      mk:write(t.name .. "_SONAME := " .. (t.props.PREFIX or "lib") .. (t.props.OUTPUT_NAME or t.name) .. ".so." .. tostring(sv) .. "\n")
+      mk:write(t.name .. "_SONAME := " .. (t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
     end
   end
   mk:write("\n")
@@ -8929,7 +8935,7 @@ function repl_emit_files(srcdir, builddir)
       mk:write("\t$(Q)" .. comp .. " -shared" .. soname_flag .. build_rpath_flag() .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
       if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
-        local base = (t.props.PREFIX or "lib") .. (t.props.OUTPUT_NAME or t.name)
+        local base = (t.props.PREFIX or "lib") .. out_name_of(t)
         local ver_file = out_rel
         if t.props.SOVERSION and t.props.VERSION and t.props.SOVERSION ~= t.props.VERSION then
           local sover_rel = (odir == "." and "" or odir .. "/") .. base .. ".so." .. t.props.SOVERSION
@@ -9069,7 +9075,7 @@ function repl_emit_files(srcdir, builddir)
           local srcf = target_out_rel(t)
           iw("\t$(Q)install -D -m " .. mode .. " " .. srcf .. " " .. dest_for(d) .. "/" .. fname .. "\n")
           if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
-            local base = (t.props.PREFIX or "lib") .. (t.props.OUTPUT_NAME or t.name)
+            local base = (t.props.PREFIX or "lib") .. out_name_of(t)
             if t.props.VERSION then
               iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so\n")
               if t.props.SOVERSION and t.props.SOVERSION ~= t.props.VERSION then
@@ -9175,7 +9181,7 @@ function repl_emit_files(srcdir, builddir)
     if t.props.CFAKE_PKGCONFIG_MODULE and t.props.CFAKE_PKGCONFIG_MODULE ~= "" then
       return t.props.CFAKE_PKGCONFIG_MODULE
     end
-    local oname = t.props.OUTPUT_NAME or tn
+    local oname = out_name_of(t)
     -- look for an install(FILES ...pc) record mentioning this target's pc
     -- (best effort: any .pc installed by this project whose name contains oname)
     for _, rec in ipairs(R.installs or {}) do
@@ -9215,7 +9221,7 @@ function repl_emit_files(srcdir, builddir)
         local t = targets[resolve_target(tn)]
         if t then
           local mod = pkg_module_for_target(t, tn)
-          local oname = t.props.OUTPUT_NAME or tn
+          local oname = out_name_of(t)
           local bits = {}
           bits[#bits+1] = "name=" .. ns .. tn
           bits[#bits+1] = "type=" .. t.type

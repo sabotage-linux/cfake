@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C VERSION 1.2.3)
+add_library(mylib STATIC lib.c)
+set_target_properties(mylib PROPERTIES OUTPUT_NAME mylib$<$<BOOL:${MSVC}>:-${PROJECT_VERSION}$<$<CONFIG:DEBUG>:d>>)
+add_executable(t main.c)
+target_link_libraries(t mylib)
