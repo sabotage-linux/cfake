@@ -6739,15 +6739,17 @@ local function parse_install_args(args)
   rec.kind = kind
   if kind == "TARGETS" then rec.targets = {}; mode = "TARGETS"
   elseif kind == "FILES" then rec.files = {}; mode = "FILES"
-  elseif kind == "PROGRAMS" then rec.files = {}; rec.programs = true; mode = "FILES"
+  elseif kind == "PROGRAMS" then rec.files = {}; rec.programs = true; rec.kind = "FILES"; mode = "FILES"
   elseif kind == "DIRECTORY" then rec.directories = {}; mode = "DIRECTORY" end
   local i = 2
   local cur_list = nil
+  if kind == "CODE" then rec.code = args[2]; i = 3
+  elseif kind == "SCRIPT" then rec.script = args[2]; i = 3 end
   while i <= #args do
     local a = args[i]
     if a == "TARGETS" then rec.targets = rec.targets or {}; mode = "TARGETS"; i = i + 1
     elseif a == "FILES" then rec.files = rec.files or {}; mode = "FILES"; i = i + 1
-    elseif a == "PROGRAMS" then rec.files = rec.files or {}; rec.programs = true; mode = "FILES"; i = i + 1
+    elseif a == "PROGRAMS" then rec.files = rec.files or {}; rec.programs = true; rec.kind = "FILES"; mode = "FILES"; i = i + 1
     elseif a == "DIRECTORY" then rec.directories = rec.directories or {}; mode = "DIRECTORY"; i = i + 1
     elseif a == "DESTINATION" then rec.destination = args[i+1]; i = i + 2; mode = nil
     elseif a == "EXPORT" then rec.export = args[i+1]; i = i + 2
@@ -9278,7 +9280,81 @@ function repl_emit_files(srcdir, builddir)
       if s then
         iw("\t$(Q)test -e " .. shell_quote(dst) .. " || install -D -m 644 " .. shell_quote(s) .. " " .. shell_quote(dst) .. "\n")
       else
-        iw("\t$(Q)" .. code:gsub("\n", "\n\t$(Q)") .. "\n")
+        -- Translate the install-time script subset to shell. Raw cmake
+        -- text is not shell: file(WRITE ...) reached the recipe verbatim
+        -- and failed, or vanished under a component guard as an empty
+        -- command. Handle set/file(WRITE/APPEND/REMOVE)/configure_file
+        -- with literal-quoted arguments. Unknown statements emit true
+        -- so component guards stay syntactically valid.
+        local _lines = {}
+        local _vars = {}
+        local function _dq(_x)
+          _x = tostring(_x or "")
+          _x = _x:gsub("\n", "\\n"):gsub("\t", "\\t")
+          return '"' .. _x:gsub('"', '\\"'):gsub("`", "\\`") .. '"'
+        end
+        local function _unq(_x)
+          _x = tostring(_x or ""):match("^%s*(.-)%s*$") or ""
+          if _x:sub(1,1) == '"' and _x:sub(-1) == '"' and #_x >= 2 then
+            _x = _x:sub(2,-2):gsub('\\"', '"'):gsub("\\n", "\n"):gsub("\\t", "\t")
+          end
+          for _vn, _vv in pairs(_vars) do _x = _x:gsub("%%%${" .. _vn:gsub("%W", "%%%1") .. "}", function() return _vv end) end
+          _x = _x:gsub("%$%{([^}]+)%}", function(_n) local _v = get_var(_n); return _v ~= nil and tostring(_v) or "" end)
+          return _x
+        end
+        local function _splitargs(_s)
+          local _out = {}; local _cur = ""; local _inq = false
+          local _skip = false
+          for _i = 1, #_s do
+            local _c = _s:sub(_i,_i)
+            local _n = _s:sub(_i+1,_i+1)
+            if _skip then _skip = false
+            elseif _c == "\\" and _inq then _cur = _cur .. _c; _skip = false
+            elseif _c == '"' then _inq = not _inq; _cur = _cur .. _c
+            elseif (_c == " " or _c == "\t" or _c == "\n") and not _inq then
+              if _cur ~= "" then _out[#_out+1] = _cur; _cur = "" end
+            else _cur = _cur .. _c end
+          end
+          if _cur ~= "" then _out[#_out+1] = _cur end
+          return _out
+        end
+        local _rest = code
+        while true do
+          local _a, _b, _cmd, _body = _rest:find("^%s*([%a_][%w_]*)%s*%((.*)%)%s*;?%s*(.*)$")
+          if not _a then
+            if _rest:match("%S") then _lines[#_lines+1] = "true" end
+            break
+          end
+          _rest = _body or ""
+          local _cu = _cmd:upper()
+          local _args = _splitargs(_body)
+          if _cu == "SET" then
+            _vars[tostring(_args[1] or ""):match("^%s*(.-)%s*$")] = _unq(_args[2] or "")
+          elseif _cu == "FILE" then
+            local _sub = tostring(_args[1] or ""):match("^%s*(%a+)") or ""
+            _sub = _sub:upper()
+            if _sub == "WRITE" or _sub == "APPEND" then
+              local _path = _unq(_args[2] or "")
+              local _parts = {}
+              for _ai = 3, #_args do _parts[#_parts+1] = _unq(_args[_ai]) end
+              local _content = table.concat(_parts, "")
+              local _op = (_sub == "APPEND") and ">>" or ">"
+              _lines[#_lines+1] = "printf %s " .. _dq(_content) .. " " .. _op .. " " .. shell_quote(_path)
+            elseif _sub == "REMOVE" then
+              for _ai = 2, #_args do _lines[#_lines+1] = "rm -f -- " .. shell_quote(_unq(_args[_ai])) end
+            else
+              _lines[#_lines+1] = "true"
+            end
+          elseif _cu == "CONFIGURE_FILE" then
+            local _src = _unq(_args[1] or ""); local _dst = _unq(_args[2] or "")
+            _lines[#_lines+1] = "cp -- " .. shell_quote(_src) .. " " .. shell_quote(_dst)
+          else
+            _lines[#_lines+1] = "true"
+          end
+          if not _rest:match("%S") then break end
+        end
+        if #_lines == 0 then _lines = {"true"} end
+        iw("\t$(Q)" .. table.concat(_lines, " && ") .. "\n")
       end
     elseif rec.kind == "SCRIPT" then
       iw("\t$(Q)echo \"install(SCRIPT " .. tostring(rec.script) .. ") skipped by cfake\" >&2\n")

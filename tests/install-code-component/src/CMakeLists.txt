@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.5)
+project(instcode C)
+add_executable(prog main.c)
+install(TARGETS prog RUNTIME DESTINATION bin COMPONENT Runtime)
+install(CODE "file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/prog.sh \"#!/bin/sh\\nexec prog \\\"$@\\\"\\n\")" COMPONENT Runtime)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/prog.sh" COMPONENT Runtime DESTINATION bin RENAME prog-real)
