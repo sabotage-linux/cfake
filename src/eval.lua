@@ -1357,7 +1357,21 @@ eval_condition = function(args, qflags)
       if peek() ~= nil then nextarg() end
       return false
     end
-    if up == "NOT" then return not parse_primary()
+    if up == "NOT" then
+      local _ntok = nextarg()
+      local _nup = tostring(_ntok or ""):upper()
+      if _nup == "TARGET" then
+        local _nname = tostring(nextarg() or "")
+        return not target_visible_from(_nname, (cur_dir() and cur_dir().src) or "")
+      elseif _nup == "DEFINED" then return not is_defined(nextarg())
+      elseif _nup == "COMMAND" then local _cn3 = nextarg(); return not (commands[tostring(_cn3):lower()] ~= nil or functions[tostring(_cn3):lower()] ~= nil)
+      elseif _nup == "EXISTS" then local _p3 = nextarg(); local _f3 = io.open(tostring(_p3), "r"); if _f3 then _f3:close() end; return _f3 == nil
+      elseif _nup == "POLICY" then local _pn3 = nextarg(); return not (_pn3 ~= nil and tostring(_pn3):match("^CMP%d%d%d%d$") ~= nil)
+      else
+        -- rewind one token: put the operand back by stepping pos back
+        pos = pos - 1
+        return not parse_primary()
+      end
     elseif up == "DEFINED" then local n = nextarg(); return is_defined(n)
     elseif up == "COMMAND" then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
     elseif up == "TARGET" and not ({
