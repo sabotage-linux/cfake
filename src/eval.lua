@@ -4944,7 +4944,9 @@ reg("try_run", function(args)
     end
     if _rawstd ~= "" and _rawstd:match("^%d+$") then _stdflag = " -std=" .. (_isxx and "c++" or "c") .. _rawstd end
   end
-  local cmdline = shq(_ccbin) .. _stdflag .. " " .. shq(srcfile) .. " -o " .. shq(tmpbin) .. extra_defs .. " 2>/dev/null"
+  local _ccwords = {}
+  for _w in tostring(_ccbin):gmatch("%S+") do _ccwords[#_ccwords+1] = shq(_w) end
+  local cmdline = table.concat(_ccwords, " ") .. _stdflag .. " " .. shq(srcfile) .. " -o " .. shq(tmpbin) .. extra_defs .. " 2>/dev/null"
   local h = io.popen(cmdline)
   local _ = h and h:read("*a")
   if h then h:close() end

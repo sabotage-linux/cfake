@@ -64,5 +64,4 @@ char *compiler_dumpmachine(const char *compiler);
 void derive_platform_from_macros(const char *macro_dump, char **system_name, char **processor);
 char *pkg_config_run(Toolchain *tc, const char *args, int *rc);
 int is_cross(Toolchain *tc);
-char *split_first_word(const char *s);
 #endif

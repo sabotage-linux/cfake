@@ -17,11 +17,6 @@ static void mkdir_p(const char *path) {
   for (size_t i = 1; i < n; i++) if (buf[i] == '/') { buf[i] = 0; mkdir(buf, 0755); buf[i] = '/'; }
   mkdir(buf, 0755);
 }
-char *split_first_word(const char *s) {
-  while (*s == ' ') s++;
-  const char *e = s; while (*e && *e != ' ') e++;
-  char *r = malloc(e - s + 1); memcpy(r, s, e - s); r[e - s] = 0; return r;
-}
 static int tool_exists(const char *name) {
   if (strchr(name, '/')) return access(name, X_OK) == 0;
   const char *path = getenv("PATH"); if (!path) return 0;
@@ -92,12 +87,13 @@ static char *filter_macro_dump(const char *dump) {
 }
 char *compiler_dumpmachine(const char *compiler) {
   if (!compiler || !*compiler) return NULL;
-  char *prog = split_first_word(compiler);
-  char cmd[1024];
+  char cmd[8192];
   /* -dumpmachine is the compiler reporting its own target triplet. It is
      deliberately not uname: uname describes the machine running this
-     process, which is exactly the wrong answer while cross-compiling. */
-  snprintf(cmd, sizeof cmd, "%s -dumpmachine 2>/dev/null", prog);
+     process, which is exactly the wrong answer while cross-compiling.
+     The full compiler text runs here (ccache, wrappers, flag prefixes):
+     only the real compiler understands -dumpmachine. */
+  snprintf(cmd, sizeof cmd, "%s -dumpmachine 2>/dev/null", compiler);
   char *line = NULL;
   FILE *f = popen(cmd, "r");
   if (f) {
@@ -108,7 +104,6 @@ char *compiler_dumpmachine(const char *compiler) {
     }
     pclose(f);
   }
-  free(prog);
   return line;
 }
 char *compiler_predefined_macros(const char *compiler, const char *cppflags, const char *cflags) {
