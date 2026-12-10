@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+cmake_host_system_information(RESULT HAS_SSE2 QUERY HAS_SSE2)
+cmake_host_system_information(RESULT BUILDER_HOSTNAME QUERY HOSTNAME)
+cmake_host_system_information(RESULT _os QUERY OS_NAME)
+message(STATUS "SSE2=[${HAS_SSE2}] HOST=[${BUILDER_HOSTNAME}] OS=[${_os}]")
+add_executable(t main.c)

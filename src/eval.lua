@@ -5880,6 +5880,39 @@ local function do_execute_nodes(nodes, lo, hi)
             .. 'if("${PACKAGE_VERSION}" VERSION_LESS "${PACKAGE_FIND_VERSION}")\n  set(PACKAGE_VERSION_COMPATIBLE FALSE)\nelse()\n  set(PACKAGE_VERSION_COMPATIBLE TRUE)\n  if("${PACKAGE_VERSION}" VERSION_EQUAL "${PACKAGE_FIND_VERSION}")\n    set(PACKAGE_VERSION_EXACT TRUE)\n  endif()\nendif()\n'
           write_all(outfile, body)
         elseif cmd == "feature_summary" then
+        elseif cmd == "cmake_host_system_information" then
+          local _resvar, _query = nil, nil
+          for _hi = 1, #eargs do
+            if eargs[_hi] == "RESULT" then _resvar = eargs[_hi + 1]
+            elseif eargs[_hi] == "QUERY" then _query = eargs[_hi + 1] end
+          end
+          local _q = tostring(_query or ""):upper()
+          local _val = nil
+          if _q == "HAS_SSE2" then
+            local _h = io.popen("grep -qm1 sse2 /proc/cpuinfo 2>/dev/null && echo 1 || echo 0")
+            _val = _h and (_h:read("*l") or "0") or "0"; if _h then _h:close() end
+          elseif _q == "HAS_SSE" then
+            local _h = io.popen("grep -qm1 sse /proc/cpuinfo 2>/dev/null && echo 1 || echo 0")
+            _val = _h and (_h:read("*l") or "0") or "0"; if _h then _h:close() end
+          elseif _q == "HOSTNAME" then
+            local _h = io.popen("hostname 2>/dev/null")
+            _val = _h and (_h:read("*l") or "") or ""; if _h then _h:close() end
+          elseif _q == "OS_NAME" then _val = get_var("CMAKE_HOST_SYSTEM_NAME") or "Linux"
+          elseif _q == "OS_RELEASE" then _val = get_var("CMAKE_HOST_SYSTEM_VERSION") or ""
+          elseif _q == "OS_VERSION" then _val = get_var("CMAKE_HOST_SYSTEM_VERSION") or ""
+          elseif _q == "PROCESSOR_DESCRIPTION" then _val = get_var("CMAKE_HOST_SYSTEM_PROCESSOR") or ""
+          elseif _q == "PROCESSOR_NAME" then _val = get_var("CMAKE_HOST_SYSTEM_PROCESSOR") or ""
+          elseif _q == "NUMBER_OF_LOGICAL_CORES" or _q == "NUMBER_OF_PHYSICAL_CORES" then
+            local _h = io.popen("nproc 2>/dev/null")
+            _val = _h and (_h:read("*l") or "1") or "1"; if _h then _h:close() end
+            _val = tostring(_val):gsub("%s+$", "")
+          elseif _q == "TOTAL_PHYSICAL_MEMORY" then _val = "0"
+          elseif _q == "AVAILABLE_PHYSICAL_MEMORY" then _val = "0"
+          elseif _q == "TOTAL_VIRTUAL_MEMORY" then _val = "0"
+          elseif _q == "AVAILABLE_VIRTUAL_MEMORY" then _val = "0"
+          else _val = ""
+          end
+          if _resvar then set_var(tostring(_resvar), tostring(_val or "")) end
         elseif noop[cmd] then
         elseif cmd == "cmake_language" then
           -- cmake_language(EVAL CODE <code> [OUTPUT_VARIABLE <nowarn-not-implemented>])
