@@ -2878,20 +2878,48 @@ reg("file", function(args)
     end
   elseif sub == "STRINGS" then
     local path, outvar = args[2], args[3]
-    local regex = nil; local limit = nil; local minlen = 0
+    local regex = nil; local limit = nil; local minlen = 0; local maxlen = nil
     for i = 4, #args do
       if args[i] == "REGEX" then regex = args[i+1]
       elseif args[i] == "LIMIT" then limit = tonumber(args[i+1])
-      elseif args[i] == "MINIMUM_LENGTH" then minlen = tonumber(args[i+1]) or 0 end
+      elseif args[i] == "MINIMUM_LENGTH" then minlen = tonumber(args[i+1]) or 0
+      elseif args[i] == "LENGTH_MINIMUM" then minlen = tonumber(args[i+1]) or 0
+      elseif args[i] == "LENGTH_MAXIMUM" then maxlen = tonumber(args[i+1]) end
     end
     if path:sub(1,1) ~= "/" and not file_exists(path) then
       local cand = cur_dir().src .. "/" .. path
       if file_exists(cand) then path = cand end
     end
+    -- Upstream treats the file as text lines bounded by length options.
+    -- Binary files (ELF) hold printable strings between NUL bytes.
+    -- Extract printable runs first, then apply line filters. Both
+    -- spellings LENGTH_MINIMUM/MAXIMUM and MINIMUM_LENGTH are accepted.
     local data = read_all(path) or ""
     local out = {}
-    for line in (data .. "\n"):gmatch("([^\r\n]*)\r?\n") do
-      if #line >= minlen then
+    -- printable runs of at least max(4, minlen) chars, splitting on
+    -- any non-printable byte. Use explicit byte table to stay binary safe
+    -- in Lua patterns (which are byte based anyway).
+    local _runs = {}
+    local _cur = ""
+    for _i = 1, #data do
+      local _b = data:byte(_i)
+      if _b >= 32 and _b <= 126 then _cur = _cur .. string.char(_b)
+      else
+        if #_cur >= 4 then _runs[#_runs+1] = _cur end
+        _cur = ""
+      end
+    end
+    if #_cur >= 4 then _runs[#_runs+1] = _cur end
+    -- If the file looks like plain text (no NUL bytes), keep line mode
+    -- so long lines and embedded semantics match upstream more closely.
+    local _text_lines = {}
+    if not data:find("", 1, true) and not data:find(" ", 1, true) then
+      for line in (data .. "\n"):gmatch("([^\r\n]*)\r?\n") do _text_lines[#_text_lines+1] = line end
+    else
+      _text_lines = _runs
+    end
+    for _, line in ipairs(_text_lines) do
+      if #line >= minlen and (maxlen == nil or #line <= maxlen) then
         if regex then
           if ere_find(line, regex) then out[#out+1] = line end
         else out[#out+1] = line end
