@@ -361,7 +361,7 @@ local function expand_genex_in_string(s, ctx_target)
       if lang and ids then
         local c = (S and S._genex_lang) or (ctx_target and targets[resolve_target(ctx_target)] and targets[resolve_target(ctx_target)].lang) or "C"
         if c ~= lang then return "" end
-        local id = get_var((lang == "CXX") and "CMAKE_CXX_COMPILER_ID" or "CMAKE_C_COMPILER_ID") or "GNU"
+        local id = get_var((lang == "CXX") and "CMAKE_CXX_COMPILER_ID" or "CMAKE_C_COMPILER_ID") or "Unknown"
         for one_id in ids:gmatch("[^,]+") do if id == one_id then return ("1") end end
         return ""
       end
@@ -369,17 +369,17 @@ local function expand_genex_in_string(s, ctx_target)
     end
     if inner:match("^COMPILER_ID:") then
       local lang = inner:match("^COMPILER_ID:(.*)$")
-      local id = get_var((lang == "CXX") and "CMAKE_CXX_COMPILER_ID" or "CMAKE_C_COMPILER_ID") or "GNU"
+      local id = get_var((lang == "CXX") and "CMAKE_CXX_COMPILER_ID" or "CMAKE_C_COMPILER_ID") or "Unknown"
       return id
     end
     if inner:match("^C_COMPILER_ID") then
-      local id = get_var("CMAKE_C_COMPILER_ID") or "GNU"
+      local id = get_var("CMAKE_C_COMPILER_ID") or "Unknown"
       local want = inner:match("^C_COMPILER_ID:(.*)$")
       if want then return (id == want) and id or "" end
       return id
     end
     if inner:match("^CXX_COMPILER_ID") then
-      local id = get_var("CMAKE_CXX_COMPILER_ID") or "GNU"
+      local id = get_var("CMAKE_CXX_COMPILER_ID") or "Unknown"
       local want = inner:match("^CXX_COMPILER_ID:(.*)$")
       if want then return (id == want) and id or "" end
       return id
@@ -3495,8 +3495,8 @@ reg("project", function(args)
   set_var("PROJECT_VERSION_MAJOR", parts[1] or ""); set_var("PROJECT_VERSION_MINOR", parts[2] or ""); set_var("PROJECT_VERSION_PATCH", parts[3] or "")
   S.languages = langs
   for _, _lang in ipairs(langs) do
-    if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", S.tc.CMAKE_C_COMPILER_ID or "GNU")
-    elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", S.tc.CMAKE_CXX_COMPILER_ID or "GNU") end
+    if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown")
+    elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown") end
   end
   if not S.project_done then S.project_done = true end
 end)
@@ -3506,8 +3506,8 @@ reg("enable_language", function(args)
   local found = false; for _, l in ipairs(S.languages) do if l == lang then found = true end end
   if not found then S.languages[#S.languages+1] = lang end
   -- set compiler id vars
-  if lang == "C" then set_var("CMAKE_C_COMPILER_ID", S.tc.CMAKE_C_COMPILER_ID or "GNU"); set_var("CMAKE_C_COMPILER_LOADED", "1")
-  elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", S.tc.CMAKE_CXX_COMPILER_ID or "GNU"); set_var("CMAKE_CXX_COMPILER_LOADED", "1") end
+  if lang == "C" then set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown"); set_var("CMAKE_C_COMPILER_LOADED", "1")
+  elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown"); set_var("CMAKE_CXX_COMPILER_LOADED", "1") end
 end)
 reg("enable_testing", function(args)
   set_var("BUILD_TESTING", get_var("BUILD_TESTING") or "ON")
@@ -6608,10 +6608,12 @@ local function init_state(tc, defines)
   root["CMAKE_RANLIB"] = tc.RANLIB or "ranlib"
   root["CMAKE_C_COMPILER"] = tc.CC or "cc"
   root["CMAKE_CXX_COMPILER"] = tc.CXX or "c++"
-  root["CMAKE_C_COMPILER_ID"] = tc.CMAKE_C_COMPILER_ID or "GNU"
-  root["CMAKE_CXX_COMPILER_ID"] = tc.CMAKE_CXX_COMPILER_ID or "GNU"
-  root["CMAKE_C_COMPILER_VERSION"] = tc.CMAKE_C_COMPILER_VERSION or ""
-  root["CMAKE_CXX_COMPILER_VERSION"] = tc.CMAKE_CXX_COMPILER_VERSION or ""
+  root["CMAKE_C_COMPILER_ID"] = cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or "Unknown"
+  root["CMAKE_CXX_COMPILER_ID"] = cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or "Unknown"
+  root["CMAKE_C_COMPILER_SIMULATE_ID"] = cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or tc.CMAKE_C_COMPILER_SIMULATE_ID or ""
+  root["CMAKE_CXX_COMPILER_SIMULATE_ID"] = cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or tc.CMAKE_CXX_COMPILER_SIMULATE_ID or ""
+  root["CMAKE_C_COMPILER_VERSION"] = cache_vars["CMAKE_C_COMPILER_VERSION"] or tc.CMAKE_C_COMPILER_VERSION or ""
+  root["CMAKE_CXX_COMPILER_VERSION"] = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or tc.CMAKE_CXX_COMPILER_VERSION or ""
   root["CMAKE_C_FLAGS"] = tc.CFLAGS or ""
   root["CMAKE_CXX_FLAGS"] = tc.CXXFLAGS or ""
   root["CMAKE_EXE_LINKER_FLAGS"] = tc.LDFLAGS or ""
@@ -6658,9 +6660,9 @@ local function init_state(tc, defines)
   root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
   root["PROJECT_SOURCE_DIR"] = root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR
   root["PROJECT_BINARY_DIR"] = root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR
-  root["CMAKE_COMPILER_IS_GNUCXX"] = (root["CMAKE_CXX_COMPILER_ID"] == "GNU" or root["CMAKE_CXX_COMPILER_ID"] == "Clang") and "1" or ""
-  root["CMAKE_COMPILER_IS_GNUCC"] = (root["CMAKE_C_COMPILER_ID"] == "GNU" or root["CMAKE_C_COMPILER_ID"] == "Clang") and "1" or ""
-  root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
+  root["CMAKE_COMPILER_IS_GNUCXX"] = (root["CMAKE_CXX_COMPILER_ID"] == "GNU" or root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_SIMULATE_ID"] == "GNU") and "1" or ""
+  root["CMAKE_COMPILER_IS_GNUCC"] = (root["CMAKE_C_COMPILER_ID"] == "GNU" or root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_SIMULATE_ID"] == "GNU") and "1" or ""
+  root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = (root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU"
   root["CMAKE_C_OUTPUT_EXTENSION"] = ".o"
   root["CMAKE_SHARED_LIBRARY_PREFIX"] = "lib"
   root["CMAKE_SHARED_LIBRARY_SUFFIX"] = ".so"
@@ -6674,8 +6676,8 @@ local function init_state(tc, defines)
   root["CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG_SEP"] = ":"
   root["CMAKE_MODULE_LIBRARY_PREFIX"] = "lib"
   root["CMAKE_MODULE_LIBRARY_SUFFIX"] = ".so"
-  root["CMAKE_C_COMPILER_ID"] = "GNU"
-  root["CMAKE_CXX_COMPILER_ID"] = "GNU"
+  root["CMAKE_C_COMPILER_ID"] = cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or root["CMAKE_C_COMPILER_ID"] or "Unknown"
+  root["CMAKE_CXX_COMPILER_ID"] = cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or root["CMAKE_CXX_COMPILER_ID"] or "Unknown"
   root["CMAKE_STATIC_LIBRARY_PREFIX"] = "lib"
   root["CMAKE_STATIC_LIBRARY_SUFFIX"] = ".a"
   root["CMAKE_CFG_INTDIR"] = "."
@@ -6686,7 +6688,7 @@ local function init_state(tc, defines)
   root["CMAKE_CXX_IMPLICIT_LINK_LIBRARIES"] = ""
   root["CMAKE_SIZEOF_VOID_P"] = (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4")
   if tc.TARGET_PROCESSOR == "unknown" then root["CMAKE_SIZEOF_VOID_P"] = "8" end
-  root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
+  root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = (root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU"
   -- per-config flag variables carry upstream defaults for script visibility (Q1 refined:
   -- emit injects nothing unless the project explicitly sets CMAKE_<LANG>_FLAGS_<CONFIG>).
   S._cfg_defaults = {}
@@ -6713,37 +6715,72 @@ local function init_state(tc, defines)
 end
 S.init_state = init_state
 
+-- Compiler identity detection.
+-- Upstream identifies the compiler by predefined macros. We do the same
+-- with a tiny -dM probe per language, so wrappers and flag prefixes in
+-- CC/CXX (ccache, gcc -m32) report the real compiler, not the wrapper.
+-- Override path for bespoke compilers (cproc, 8cc, ...):
+--   -DCMAKE_<LANG>_COMPILER_ID=<Mine> -DCMAKE_<LANG>_COMPILER_SIMULATE_ID=GNU
+-- The SIMULATE_ID declares the compatibility surface scripts branch on.
+-- Detection never guesses GNU for an unknown compiler: it reports
+-- "Unknown" and leaves version empty unless a probe proves otherwise.
+local function _compiler_id_and_version(progword, is_cxx)
+  if not progword or progword == "" then return "Unknown", "" end
+  -- -dM dump through execute_process: full compiler text, no shell quoting surprises.
+  local _w = split_words(progword)
+  _w[#_w+1] = "-dM"; _w[#_w+1] = "-E"; _w[#_w+1] = "-"
+  local dump, _rc = repl.execute(_w)
+  local id, ver = "Unknown", ""
+  if dump then
+    if dump:find("__clang__") then
+      id = "Clang"
+      ver = dump:match("__clang_version__ ([0-9%.]+)") or ""
+      if dump:find("__APPLE__") then id = "AppleClang" end
+    elseif dump:find("__GNUC__") then
+      id = "GNU"
+      ver = dump:match("__VERSION__ \"([^\"]+)\"") or ""
+      ver = ver:match("([0-9]+%.[0-9]+%.?[0-9]*)") or ver
+    elseif dump:find("_MSC_VER") then
+      id = "MSVC"
+      local _mv = dump:match("_MSC_VER ([0-9]+)")
+      ver = _mv and tostring(math.floor(tonumber(_mv) / 100)) .. "." .. tostring(tonumber(_mv) % 100) or ""
+    elseif dump:find("__INTEL_COMPILER") then
+      id = "Intel"
+    elseif dump:find("__NVCC__") then
+      id = "NVCC"
+    end
+  end
+  if ver == "" then
+    local _w2 = split_words(progword); _w2[#_w2+1] = "-dumpfullversion"; _w2[#_w2+1] = "-dumpversion"
+    local o2 = repl.execute(_w2)
+    if o2 then ver = tostring(o2):match("^%s*([0-9][0-9%.]*)") or "" end
+  end
+  if ver == "" then
+    local _w3 = split_words(progword); _w3[#_w3+1] = "--version"
+    local o3 = repl.execute(_w3)
+    if o3 then ver = tostring(o3):match("([0-9]+%.[0-9]+%.?[0-9]*)") or "" end
+  end
+  return id, ver
+end
+
 -- ============ main entry called from C via dofile return? C calls repl_main(src,bin,defines,tc) ============
 function repl_main(srcdir, builddir, tc)
   REPL_SRCDIR = srcdir; REPL_BUILDDIR = builddir
   S.tc = tc or {}
-  -- detect compiler id by probe: GNU if gcc/clang --version contains GCC/Clang (host compiler, allowed)
-  local cid = "GNU"
-  if tc.CC then
-    -- repl.execute available
-    local _cw = split_words(tc.CC); _cw[#_cw+1] = "--version"; local out = repl.execute(_cw)
-    if out and out:find("Clang") then cid = "Clang" end
+  -- Compiler identity: probe macros per language. User -D wins.
+  -- Bespoke compilers: -DCMAKE_<LANG>_COMPILER_ID=CPROC
+  --   -DCMAKE_<LANG>_COMPILER_SIMULATE_ID=GNU
+  -- declares the GNU compatibility surface without faking detection.
+  do
+    local _cid, _cver = _compiler_id_and_version(tc.CC, false)
+    local _xid, _xver = _compiler_id_and_version(tc.CXX, true)
+    S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or _cid
+    S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or _xid
+    S.tc.CMAKE_C_COMPILER_SIMULATE_ID = cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or ((_cid ~= S.tc.CMAKE_C_COMPILER_ID) and "" or "")
+    S.tc.CMAKE_CXX_COMPILER_SIMULATE_ID = cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or ""
+    S.tc.CMAKE_C_COMPILER_VERSION = cache_vars["CMAKE_C_COMPILER_VERSION"] or _cver
+    S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or _xver
   end
-  S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
-  S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
-  local function compiler_version(progword)
-    if not progword then return "" end
-    local _w = split_words(progword); _w[#_w+1] = "-dumpfullversion"; _w[#_w+1] = "-dumpversion"
-    local out, rc = repl.execute(_w)
-    if out then
-      local v = tostring(out):match("^%s*([0-9][0-9%.]*)")
-      if v then return v end
-    end
-    local _w2 = split_words(progword); _w2[#_w2+1] = "--version"
-    local out2 = repl.execute(_w2)
-    if out2 then
-      local v = tostring(out2):match("([0-9]+%.[0-9]+%.?[0-9]*)")
-      if v then return v end
-    end
-    return ""
-  end
-  S.tc.CMAKE_C_COMPILER_VERSION = cache_vars["CMAKE_C_COMPILER_VERSION"] or compiler_version(tc.CC)
-  S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or compiler_version(tc.CXX)
 
   init_state(S.tc, REPL_DEFINES)
   -- GNUInstallDirs values are filled by our module; preset FULL_ defaults so scripts that skip include() still work
@@ -6799,22 +6836,15 @@ end
 function repl_script(scriptfile, workdir, tc)
   REPL_SRCDIR = workdir; REPL_BUILDDIR = workdir
   S.tc = tc or {}
-  local cid = "GNU"
-  if tc and tc.CC then
-    local _cw = split_words(tc.CC); _cw[#_cw+1] = "--version"; local out = repl.execute(_cw)
-    if out and out:find("Clang") then cid = "Clang" end
-  end
-  S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
-  S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
-  if get_var("CMAKE_C_COMPILER_ID") == nil and S.tc.CC then
-    local function cver(progword)
-      local _w = split_words(progword); _w[#_w+1] = "-dumpfullversion"; _w[#_w+1] = "-dumpversion"
-      local out = repl.execute(_w)
-      if out then local v = tostring(out):match("^%s*([0-9][0-9%.]*)"); if v then return v end end
-      return ""
-    end
-    S.tc.CMAKE_C_COMPILER_VERSION = cver(tc.CC)
-    S.tc.CMAKE_CXX_COMPILER_VERSION = cver(tc.CXX)
+  do
+    local _cid, _cver = _compiler_id_and_version(tc and tc.CC, false)
+    local _xid, _xver = _compiler_id_and_version(tc and tc.CXX, true)
+    S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or _cid
+    S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or _xid
+    S.tc.CMAKE_C_COMPILER_SIMULATE_ID = cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or ""
+    S.tc.CMAKE_CXX_COMPILER_SIMULATE_ID = cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or ""
+    S.tc.CMAKE_C_COMPILER_VERSION = cache_vars["CMAKE_C_COMPILER_VERSION"] or _cver
+    S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or _xver
   end
   init_state(S.tc, REPL_DEFINES)
   -- -P scripts run from the generated Makefile. The knob arrives either

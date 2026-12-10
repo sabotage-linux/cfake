@@ -117,8 +117,18 @@ CFAKE_PKGCONFIG_MODULE (target property, internal):
   Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
   find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
 
+Compiler identity override (for bespoke compilers such as cproc, 8cc):
+  cfake identifies the compiler by predefined macros, like upstream.
+  An unknown compiler reports Unknown. It never guesses GNU.
+  To declare a compatibility surface, pass both variables:
+    -DCMAKE_C_COMPILER_ID=CPROC -DCMAKE_C_COMPILER_SIMULATE_ID=GNU
+    -DCMAKE_CXX_COMPILER_ID=CPROC -DCMAKE_CXX_COMPILER_SIMULATE_ID=GNU
+  Scripts that branch on the ID then see CPROC, while GNU-surface
+  checks (CMAKE_COMPILER_IS_GNUCC and friends) still pass through
+  the SIMULATE_ID. Versions come from the compiler itself.
+
 CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
-  -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The former
+  -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The knob
   gates file(DOWNLOAD ...) at configure time, ExternalProject_Add, and
   the build-time helper scripts for llama.cpp UI assets and test models.
   In all cases the download tool is curl. file(DOWNLOAD) honours STATUS
