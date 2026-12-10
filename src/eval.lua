@@ -7221,7 +7221,14 @@ local function link_closure(t, seen_targets, out, outdirs)
         end
       else
       local _prev = seen_targets[resolved]
-      if not _prev then
+      if _prev and lt.type == "STATIC" and _prev < 2 then
+        -- Later occurrence of an already emitted static archive: the
+        -- linker needs it again here. Emit the archive only; its deps
+        -- repeat via the trailing segment pass, not by recursion
+        -- (recursive completion loops forever on a true cycle).
+        seen_targets[resolved] = _prev + 1
+        out[#out+1] = "$(" .. resolved .. "_OUT)"
+      elseif not _prev then
         seen_targets[resolved] = 1
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
         if lt.type == "STATIC" and not seen_targets.__cycle_seen[resolved] then
