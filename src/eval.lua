@@ -6724,6 +6724,9 @@ S.init_state = init_state
 -- The SIMULATE_ID declares the compatibility surface scripts branch on.
 -- Detection never guesses GNU for an unknown compiler: it reports
 -- "Unknown" and leaves version empty unless a probe proves otherwise.
+-- One invocation per language in the common case: the -dM dump carries
+-- both ID macros and version macros. Fallbacks run only when the dump
+-- yields no version (unknown or minimal compilers).
 local function _compiler_id_and_version(progword, is_cxx)
   if not progword or progword == "" then return "Unknown", "" end
   -- -dM dump through execute_process: full compiler text, no shell quoting surprises.
