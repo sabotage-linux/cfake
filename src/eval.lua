@@ -5551,11 +5551,23 @@ local function do_execute_nodes(nodes, lo, hi)
         if seg.cond == "else" then take = true
         else
           local eargs = {}
+          local eflags = {}
           -- single expansion pass (vars + genex): expanding twice would
           -- rescan inserted values, mangling literal ${...} text
-          for _, a in ipairs(seg.cond) do eargs[#eargs+1] = restore_protected(expand_vars(tostring(a))) end
+          -- Unquoted ${var} with an empty value contributes NO argument
+          -- (upstream list expansion). Quoted empties stay one argument.
+          -- Track remapped qflags alongside so indices stay aligned.
+          for _ai, a in ipairs(seg.cond) do
+            local _exp = restore_protected(expand_vars(tostring(a)))
+            local _quoted = seg.qflags and seg.qflags[_ai]
+            if _exp == "" and not _quoted then
+              -- drop empty unquoted expansion entirely
+            else
+              eargs[#eargs+1] = _exp; eflags[#eargs] = _quoted or false
+            end
+          end
           S._cur_node = seg.node
-          take = eval_condition(eargs, seg.qflags)
+          take = eval_condition(eargs, eflags)
         end
         if take then do_execute_nodes(nodes, seg.lo, seg.hi); break end
       end
