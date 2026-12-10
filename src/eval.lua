@@ -3200,6 +3200,22 @@ reg("set_property", function(args)
           local joined = table.concat(vals, ";")
           if append and t.props[k] and t.props[k] ~= "" then t.props[k] = t.props[k] .. ";" .. joined
           else t.props[k] = joined end
+          if k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
+            t.opts_priv = {}
+            for _part in t.props[k]:gmatch("[^; \t]+") do t.opts_priv[#t.opts_priv+1] = _part end
+          elseif k == "INTERFACE_COMPILE_OPTIONS" then
+            t.opts_pub = {}
+            for _, part in ipairs(list_of(t.props[k])) do t.opts_pub[#t.opts_pub+1] = part end
+          elseif k == "LINK_FLAGS" or k == "LINK_OPTIONS" then
+            t.linkopts = {}
+            for _part in t.props[k]:gmatch("[^; \t]+") do t.linkopts[#t.linkopts+1] = _part end
+          elseif k == "INTERFACE_COMPILE_DEFINITIONS" then
+            t.defs_pub = {}
+            for _, part in ipairs(list_of(t.props[k])) do t.defs_pub[#t.defs_pub+1] = part end
+          elseif k == "COMPILE_DEFINITIONS" then
+            t.defs_priv = {}
+            for _, part in ipairs(list_of(t.props[k])) do t.defs_priv[#t.defs_priv+1] = part end
+          end
           append = false
           i = j
         else i = i + 1 end
@@ -3508,6 +3524,27 @@ reg("enable_language", function(args)
   -- set compiler id vars
   if lang == "C" then set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown"); set_var("CMAKE_C_COMPILER_LOADED", "1")
   elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown"); set_var("CMAKE_CXX_COMPILER_LOADED", "1") end
+end)
+reg("check_language", function(args)
+  -- check_language(<lang> [result_var]): probe for a compiler for <lang>.
+  -- Sets <lang>_COMPILER and CMAKE_<lang>_COMPILER when found via PATH
+  -- (blog/5: whatever the environment reaches). Known mappings only;
+  -- unknown languages stay empty so callers take their fallback path.
+  local lang = tostring(args[1] or ""):upper()
+  local outvar = args[2]
+  local progvars = {ASM_NASM = "nasm", ASM = "as", ASM_MASM = "ml64"}
+  local prog = progvars[lang]
+  local found = nil
+  if prog then
+    local h = io.popen("command -v " .. prog .. " 2>/dev/null")
+    if h then local o = h:read("*l"); h:close(); if o and o ~= "" then found = o end end
+  end
+  if lang == "ASM_NASM" then
+    set_var("CMAKE_ASM_NASM_COMPILER", found or "")
+    set_var("ASM_NASM_COMPILER", found or "")
+  end
+  if outvar then set_var(outvar, found or "") end
+  if not found then set_var("CMAKE_" .. lang .. "_COMPILER_LOADED", "") end
 end)
 reg("enable_testing", function(args)
   set_var("BUILD_TESTING", get_var("BUILD_TESTING") or "ON")

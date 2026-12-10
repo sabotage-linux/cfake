@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(chklang LANGUAGES C)
+include(CheckLanguage)
+check_language(ASM_NASM)
+message(STATUS "NASM=[${CMAKE_ASM_NASM_COMPILER}]")
+add_executable(chklang main.c)
