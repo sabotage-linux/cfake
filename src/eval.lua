@@ -7278,7 +7278,7 @@ local function link_closure(t, seen_targets, out, outdirs)
   end
   if _is_top_entry and seen_targets.__segment and #seen_targets.__segment > 1 then
     -- Repeat the whole static segment until every token has appeared
-    -- three times in total. One repeat covers ordinary back-edges
+    -- four times in total. One repeat covers ordinary back-edges
     -- (test-chat -> server-context -> llama-common). The second repeat
     -- covers vtable bases: an object pulled in late carries a vtable
     -- that references base-class methods in an earlier archive, which
@@ -7288,7 +7288,7 @@ local function link_closure(t, seen_targets, out, outdirs)
     local _in_out = {}
     for _, tok in ipairs(out) do _in_out[tok] = (_in_out[tok] or 0) + 1 end
     for _, tok in ipairs(seen_targets.__segment) do
-      while (_in_out[tok] or 0) < 3 do out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1 end
+      while (_in_out[tok] or 0) < 4 do out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1 end
     end
   end
   return out
