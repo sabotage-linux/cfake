@@ -5466,8 +5466,18 @@ local function do_execute_nodes(nodes, lo, hi)
             local _quoted = seg.qflags and seg.qflags[_ai]
             if _exp == "" and not _quoted then
               -- drop empty unquoted expansion entirely
+            elseif _quoted then
+              eargs[#eargs+1] = _exp; eflags[#eargs] = true
             else
-              eargs[#eargs+1] = _exp; eflags[#eargs] = _quoted or false
+              -- Unquoted list values splice into separate arguments.
+              -- The spliced tokens are unquoted for operator purposes.
+              for _item in _exp:gmatch("[^;]+") do
+                eargs[#eargs+1] = _item; eflags[#eargs] = false
+              end
+              if _exp:sub(1, 1) == ";" then
+                table.insert(eargs, #eargs - select(1, _exp:gsub("[^;]", "")) + 1, "")
+                table.insert(eflags, #eargs - select(1, _exp:gsub("[^;]", "")), false)
+              end
             end
           end
           S._cur_node = seg.node
@@ -5787,8 +5797,21 @@ local function do_execute_nodes(nodes, lo, hi)
       while true do
         guard = guard + 1; if guard > 100000 then error("while loop limit exceeded") end
         local eargs = {}
-        for _, a in ipairs(node.args) do eargs[#eargs+1] = expand_vars(restore_protected(tostring(a))) end
-        if not eval_condition(eargs, node.qflags) then break end
+        local eflags = {}
+        for _ai, a in ipairs(node.args) do
+          local _exp = expand_vars(restore_protected(tostring(a)))
+          local _quoted = node.qflags and node.qflags[_ai]
+          if _exp == "" and not _quoted then
+            -- drop empty unquoted expansion entirely
+          elseif _quoted then
+            eargs[#eargs+1] = _exp; eflags[#eargs] = true
+          else
+            for _item in _exp:gmatch("[^;]+") do
+              eargs[#eargs+1] = _item; eflags[#eargs] = false
+            end
+          end
+        end
+        if not eval_condition(eargs, eflags) then break end
         local ok, res = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
         if not ok then
           if tostring(res):find("__BREAK__", 1, true) then break end
