@@ -490,7 +490,7 @@ local function expand_genex_in_string(s, ctx_target)
       local b2 = s2:find(">", a2 + 2, true)
       if b2 then
         local between = s2:sub(a2 + 2, b2 - 1)
-        if not between:find("<", 1, true) then best_a, best_b = a2, b2 end
+        if not between:find("$<", 1, true) then best_a, best_b = a2, b2 end
       end
       pos2 = a2 + 2
     end
@@ -504,12 +504,13 @@ local function expand_genex_in_string(s, ctx_target)
 end
 function split_top(s, sep)
   local out = {}; local depth = 0; local cur = ""
-  for i = 1, #s do
+  local i = 1
+  while i <= #s do
     local c = s:sub(i, i)
-    if c == "<" then depth = depth + 1; cur = cur .. c
-    elseif c == ">" then depth = depth - 1; cur = cur .. c
-    elseif c == sep and depth == 0 then out[#out+1] = cur; cur = ""
-    else cur = cur .. c end
+    if c == "$" and s:sub(i + 1, i + 1) == "<" then depth = depth + 1; cur = cur .. "$<"; i = i + 2
+    elseif c == ">" and depth > 0 then depth = depth - 1; cur = cur .. c; i = i + 1
+    elseif c == sep and depth == 0 then out[#out+1] = cur; cur = ""; i = i + 1
+    else cur = cur .. c; i = i + 1 end
   end
   out[#out+1] = cur; return out
 end
@@ -3218,7 +3219,7 @@ reg("set_property", function(args)
             for _, part in ipairs(list_of(t.props[k])) do t.defs_pub[#t.defs_pub+1] = part end
           elseif k == "COMPILE_DEFINITIONS" then
             t.defs_priv = {}
-            for _, part in ipairs(list_of(t.props[k])) do t.defs_priv[#t.defs_priv+1] = part end
+            for _, part in ipairs(split_top(t.props[k], ";")) do if not tostring(part):find("$<", 1, true) then t.defs_priv[#t.defs_priv+1] = part end end
           end
           append = false
           i = j
@@ -8419,7 +8420,7 @@ function repl_emit_files(srcdir, builddir)
     local defs = {}
     for _, x in ipairs(expand_tokens_for_target(t.defs_priv or {}, t.name)) do defs[#defs+1] = x end
     if t.props.COMPILE_DEFINITIONS and t.props.COMPILE_DEFINITIONS ~= "" then
-      for _, x in ipairs(expand_tokens_for_target(list_of(t.props.COMPILE_DEFINITIONS), t.name)) do defs[#defs+1] = x end
+      for _, x in ipairs(expand_tokens_for_target(split_top(t.props.COMPILE_DEFINITIONS, ";"), t.name)) do defs[#defs+1] = x end
     end
     if t.props.INTERFACE_COMPILE_DEFINITIONS and t.imported then
       -- imported targets handled via collect_link_interface; nothing here
@@ -8614,6 +8615,9 @@ function repl_emit_files(srcdir, builddir)
           S._genex_lang = cls
           local _raw_defs = {}
           for _, _x in ipairs(t.defs_priv or {}) do _raw_defs[#_raw_defs+1] = _x end
+          if t.props.COMPILE_DEFINITIONS and t.props.COMPILE_DEFINITIONS ~= "" then
+            for _, _x in ipairs(split_top(t.props.COMPILE_DEFINITIONS, ";")) do if tostring(_x):find("$<", 1, true) then _raw_defs[#_raw_defs+1] = _x end end
+          end
           for _, _x in ipairs(_iface_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
           for _, _x in ipairs(dir_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
           local _has_genex = false
