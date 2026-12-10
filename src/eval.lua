@@ -1236,10 +1236,10 @@ local function ere_find(s, pat)
   return false
 end
 S.ere_find = ere_find
-local function ere_replace_all(s, pat, repl)
-  s = tostring(s); pat = tostring(pat); repl = tostring(repl)
+local function ere_replace_all(s, pat, replacement)
+  s = tostring(s); pat = tostring(pat); replacement = tostring(replacement)
   if repl.ere_replace then
-    return repl.ere_replace(s, pat, repl)
+    return repl.ere_replace(s, pat, replacement)
   end
   -- fallback: Lua pattern gsub with \1..\9 expansion
   local lp = ere_to_lua(pat)
@@ -1247,7 +1247,7 @@ local function ere_replace_all(s, pat, repl)
     return (s:gsub(lp, function(...)
       local caps = {...}
       local whole = caps[1]
-      local out = repl
+      local out = replacement
       for gi = 9, 1, -1 do
         out = out:gsub("\\" .. gi, function() return tostring(caps[gi + 1] or "") end)
       end
@@ -5071,7 +5071,7 @@ reg("try_compile", function(args)
     local _bin = args[2] and tostring(args[2]) ~= "" and tostring(args[2]) or ((cur_dir().bin or REPL_BUILDDIR) .. "/cfake-trycompile-proj")
     if _bin:sub(1,1) ~= "/" then _bin = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _bin end
     local _exe = REPL_EXE_PATH or "cfake"
-    local _cmd = "mkdir -p -- " .. shell_quote_early(_bin) .. " && cd -- " .. shell_quote_early(_bin) .. " && " .. shell_quote_early(_exe) .. " " .. shell_quote_early(srcdir_tc) .. " > cfake-tc-conf.out 2>&1 && make -j4 >> cfake-tc-conf.out 2>&1; echo cfake-tc-rc=$?; cat cfake-tc-conf.out 2>/dev/null"
+    local _cmd = "mkdir -p -- " .. shell_quote_early(_bin) .. " && cd -- " .. shell_quote_early(_bin) .. " && " .. shell_quote_early(_exe) .. " " .. shell_quote_early(srcdir_tc) .. " > cfake-tc-conf.out 2>&1 && make -j4 >> cfake-tc-conf.out 2>&1; _tcr=$?; cat cfake-tc-conf.out 2>/dev/null; echo cfake-tc-rc=$_tcr"
     local _out, _rc = repl.execute({"sh", "-c", _cmd})
     _tc_cap = _out or ""
     local _mrc = _tc_cap:match("cfake%-tc%-rc=(%d+)")

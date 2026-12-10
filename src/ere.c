@@ -38,18 +38,15 @@ static int l_ere_find(lua_State *L) {
   size_t slen = strlen(subject);
   if (start < 1) start = 1;
   if (start > (lua_Integer)slen + 1) start = (lua_Integer)slen + 1;
-  EreProg *pr = (EreProg *)calloc(1, sizeof(*pr));
-  if (!pr) { lua_pushboolean(L, 0); lua_pushinteger(L, -1); lua_pushinteger(L, -1);
-    lua_pushstring(L, ""); for (int i = 0; i < 9; i++) lua_pushstring(L, "");
-    return 13; }
-  pr->compiled = regcomp(&pr->re, pattern, REG_EXTENDED) == 0;
+  regex_t re;
+  int compiled = regcomp(&re, pattern, REG_EXTENDED) == 0;
   int matched = 0;
   long a = -1, b = -1;
   regmatch_t m[10];
   memset(m, 0, sizeof m);
-  if (pr->compiled) {
-    const char *sub = subject + (size_t)(start - 1);
-    int rc = regexec(&pr->re, sub, 10, m, 0);
+  if (compiled) {
+    int eflags = (start > 1) ? REG_NOTBOL : 0;
+    int rc = regexec(&re, subject + (size_t)(start - 1), 10, m, eflags);
     if (rc == 0) {
       matched = 1;
       long base = (long)(start - 1);
@@ -57,6 +54,7 @@ static int l_ere_find(lua_State *L) {
       b = base + (long)m[0].rm_eo;
       if (m[0].rm_so == m[0].rm_eo) b = a - 1;
     }
+    regfree(&re);
   }
   lua_pushboolean(L, matched);
   lua_pushinteger(L, a);
@@ -71,7 +69,6 @@ static int l_ere_find(lua_State *L) {
                       (size_t)(m[i].rm_eo - m[i].rm_so));
     } else lua_pushstring(L, "");
   }
-  ere_free(pr);
   return 13;
 }
 
@@ -95,7 +92,7 @@ static int l_ere_replace(lua_State *L) {
   while (remain > 0 || guard == 0) {
     if (++guard > 100000) break;
     regmatch_t m[10];
-    int rc = regexec(&re, p, 10, m, 0);
+    int rc = regexec(&re, p, 10, m, (p == subject) ? 0 : REG_NOTBOL);
     if (rc != 0) break;
     size_t pre = (size_t)m[0].rm_so;
     size_t mlen = (size_t)(m[0].rm_eo - m[0].rm_so);
@@ -108,7 +105,7 @@ static int l_ere_replace(lua_State *L) {
         int g = r[1] - '0';
         const char *gs = ""; size_t gl = 0;
         if (g == 0) { gs = p + m[0].rm_so; gl = mlen; }
-        else if (g <= 9 && m[g].rm_so >= 0) { gs = p + m[g].rm_so; gl = (size_t)(m[g].rm_eo - m[g].rm_so); }
+        else if (g >= 1 && g <= 9 && m[g].rm_so >= 0) { gs = p + m[g].rm_so; gl = (size_t)(m[g].rm_eo - m[g].rm_so); }
         if (len + gl + 1 > cap) { while (len + gl + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
         memcpy(out + len, gs, gl); len += gl; out[len] = 0;
         r++;
