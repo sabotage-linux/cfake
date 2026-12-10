@@ -7739,7 +7739,7 @@ main()
   -- gen_version.cmake shape: trailing configure_file("${srcfile}" "${destfile}")
   local cf_src, cf_dst = data:match('configure_file%(%s*"?%${(%w+)}"?%s+"?%${(%w+)}"?%s*%)')
   if cf_src and cf_dst and defs[cf_src] and defs[cf_dst] then
-    if not data:find("git_info", 1, true) and not data:find("file%(READ", 1) then return nil end
+    if data:find("file%(READ", 1) then return nil end
     local git_info = ""
     if truthy(defs.nightly) then git_info = tostring(defs.nightly)
     elseif truthy(defs.append_git_version) then git_info = "-git-unknown" end
