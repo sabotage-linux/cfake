@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.5)
+project(fxft C)
+find_package(X11 REQUIRED)
+message(STATUS "FXFT Xft_FOUND=${X11_Xft_FOUND} LIB=[${X11_Xft_LIB}] INC=[${X11_Xft_INCLUDE_PATH}] Xinerama=${X11_Xinerama_FOUND} Xfixes=${X11_Xfixes_FOUND} Xcursor=${X11_Xcursor_FOUND} Xrender=${X11_Xrender_FOUND}")
+if(NOT X11_Xft_FOUND)
+  message(FATAL_ERROR "Xft not found")
+endif()
