@@ -7287,8 +7287,15 @@ local function link_closure(t, seen_targets, out, outdirs)
     -- fix for mutually dependent archives; no symbol scanning.
     local _in_out = {}
     for _, tok in ipairs(out) do _in_out[tok] = (_in_out[tok] or 0) + 1 end
-    for _, tok in ipairs(seen_targets.__segment) do
-      while (_in_out[tok] or 0) < 4 do out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1 end
+    -- Repeat the segment as a block, not per-token runs: dependencies
+    -- must appear in segment order on every pass, or a late object's
+    -- needs (BitReader -> Core/Support) miss their providers again.
+    local _need = true
+    while _need do
+      _need = false
+      for _, tok in ipairs(seen_targets.__segment) do
+        if (_in_out[tok] or 0) < 4 then out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1; _need = true end
+      end
     end
   end
   return out
