@@ -2950,10 +2950,39 @@ local function get_path_component(path, mode)
   elseif mode == "REALPATH" then
     local abs = path
     if abs:sub(1,1) ~= "/" then abs = (cur_dir().src or "") .. "/" .. abs end
+    -- Resolve symlinks in every existing prefix component. Qt config
+    -- files compare REALPATH of the loaded config path against a
+    -- literal symlink path to find the original install prefix.
     local parts = {}
     for comp in abs:gmatch("[^/]+") do
       if comp == ".." then table.remove(parts)
       elseif comp ~= "." and comp ~= "" then parts[#parts+1] = comp end
+    end
+    local cur = ""
+    local idx = 1
+    while idx <= #parts do
+      cur = cur .. "/" .. parts[idx]
+      local h = io.popen("test -L '" .. cur:gsub("'", "'\\''") .. "' && readlink -- '" .. cur:gsub("'", "'\\''") .. "'")
+      local tgt = h and h:read("*l") or nil
+      if h then h:close() end
+      if tgt and tgt ~= "" then
+        local rest = {}
+        for j = idx + 1, #parts do rest[#rest+1] = parts[j] end
+        local combined
+        if tgt:sub(1,1) == "/" then combined = tgt
+        else combined = "/" .. table.concat(parts, "/", 1, idx - 1) .. "/" .. tgt end
+        if #rest > 0 then combined = combined .. "/" .. table.concat(rest, "/") end
+        if tgt:sub(1,1) ~= "/" and idx == 1 and combined:sub(1,1) ~= "/" then combined = "/" .. combined end
+        parts = {}
+        for comp in combined:gmatch("[^/]+") do
+          if comp == ".." then table.remove(parts)
+          elseif comp ~= "." and comp ~= "" then parts[#parts+1] = comp end
+        end
+        cur = ""
+        idx = 1
+      else
+        idx = idx + 1
+      end
     end
     return "/" .. table.concat(parts, "/")
   elseif mode == "PROGRAM" then return split_first_word(path) or path
