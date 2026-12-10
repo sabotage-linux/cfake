@@ -189,13 +189,16 @@ local function set_var(name, value, parent)
   if name == nil or name == "" then return end
   if parent then
     -- PARENT_SCOPE writes the scope below the innermost function
-    -- scope. A macro body has no scope of its own, so a function
+    -- scope. Record the directory scope index at function entry in
+    -- S._fn_dir_scope; the write targets one below that index.
+    -- Directory scopes pushed by add_subdirectory after the function
+    -- entry sit above the function scope and must not receive the
+    -- write. A macro body has no scope of its own, so a function
     -- called from a macro body writes into the macro caller scope:
-    -- skip macro frames when counting. Macro depth is tracked by
-    -- S._macro_depth, incremented for the body execution below.
-    local idx = #scopes - 1
-    local skip = S._macro_depth or 0
-    idx = idx - skip
+    -- the recorded index already excludes macro frames because the
+    -- entry index is captured before the macro depth increment.
+    local base = S._fn_dir_scope or (#scopes - 1)
+    local idx = base
     if idx < 1 then scopes[1][name] = value else scopes[idx][name] = value end
   else cur_scope()[name] = value end
 end
@@ -5980,7 +5983,10 @@ local function do_execute_nodes(nodes, lo, hi)
         S._argv_stack = S._argv_stack or {}
         S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
         if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
+        local _saved_fn_dir_scope = S._fn_dir_scope
+        if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+        S._fn_dir_scope = _saved_fn_dir_scope
         if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
         if _saved_macro_bindings then S._macro_bindings = _saved_macro_bindings end
         if _macro_frame and S._macro_bindings then S._macro_bindings[#S._macro_bindings] = nil end
