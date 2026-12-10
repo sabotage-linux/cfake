@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(ccprefix LANGUAGES C CXX)
+message(STATUS "CVER=[${CMAKE_C_COMPILER_VERSION}] CXXVER=[${CMAKE_CXX_COMPILER_VERSION}]")
+if(NOT CMAKE_C_COMPILER_VERSION)
+  message(FATAL_ERROR "empty C compiler version")
+endif()
+add_executable(ccprefix main.c)

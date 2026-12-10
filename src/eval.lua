@@ -3172,6 +3172,12 @@ reg("cmake_path", function(args)
   end
 end)
 function split_first_word(s) return tostring(s):match("^%s*(%S+)") end
+function split_words(s)
+  local out = {}
+  for w in tostring(s or ""):gmatch("%S+") do out[#out+1] = w end
+  return out
+end
+S.split_words = split_words
 
 -- mark_as_advanced: accept
 reg("mark_as_advanced", function(args) end)
@@ -6713,19 +6719,21 @@ function repl_main(srcdir, builddir, tc)
   local cid = "GNU"
   if tc.CC then
     -- repl.execute available
-    local out = repl.execute({split_first_word(tc.CC) or "cc", "--version"})
+    local _cw = split_words(tc.CC); _cw[#_cw+1] = "--version"; local out = repl.execute(_cw)
     if out and out:find("Clang") then cid = "Clang" end
   end
   S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
   S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
   local function compiler_version(progword)
     if not progword then return "" end
-    local out, rc = repl.execute({split_first_word(progword) or "cc", "-dumpfullversion", "-dumpversion"})
+    local _w = split_words(progword); _w[#_w+1] = "-dumpfullversion"; _w[#_w+1] = "-dumpversion"
+    local out, rc = repl.execute(_w)
     if out then
       local v = tostring(out):match("^%s*([0-9][0-9%.]*)")
       if v then return v end
     end
-    local out2 = repl.execute({split_first_word(progword) or "cc", "--version"})
+    local _w2 = split_words(progword); _w2[#_w2+1] = "--version"
+    local out2 = repl.execute(_w2)
     if out2 then
       local v = tostring(out2):match("([0-9]+%.[0-9]+%.?[0-9]*)")
       if v then return v end
@@ -6791,14 +6799,15 @@ function repl_script(scriptfile, workdir, tc)
   S.tc = tc or {}
   local cid = "GNU"
   if tc and tc.CC then
-    local out = repl.execute({split_first_word(tc.CC) or "cc", "--version"})
+    local _cw = split_words(tc.CC); _cw[#_cw+1] = "--version"; local out = repl.execute(_cw)
     if out and out:find("Clang") then cid = "Clang" end
   end
   S.tc.CMAKE_C_COMPILER_ID = cache_vars["CMAKE_C_COMPILER_ID"] or cid
   S.tc.CMAKE_CXX_COMPILER_ID = cache_vars["CMAKE_CXX_COMPILER_ID"] or cid
   if get_var("CMAKE_C_COMPILER_ID") == nil and S.tc.CC then
     local function cver(progword)
-      local out = repl.execute({split_first_word(progword) or "cc", "-dumpfullversion", "-dumpversion"})
+      local _w = split_words(progword); _w[#_w+1] = "-dumpfullversion"; _w[#_w+1] = "-dumpversion"
+      local out = repl.execute(_w)
       if out then local v = tostring(out):match("^%s*([0-9][0-9%.]*)"); if v then return v end end
       return ""
     end
