@@ -1936,6 +1936,14 @@ reg("string", function(args)
     set_var(outvar, table.concat(parts, glue))
   elseif sub == "STRIP" then
     set_var(args[3], (tostring(args[2] or ""):gsub("^%s+", ""):gsub("%s+$", "")))
+  elseif sub == "MAKE_C_IDENTIFIER" then
+    -- string(MAKE_C_IDENTIFIER <input> <outvar>): replace each byte
+    -- outside [A-Za-z0-9_] with '_', prefix '_' when the result starts
+    -- with a digit. Empty input gives an empty result.
+    local _inp = tostring(args[2] or "")
+    local _ident = _inp:gsub("[^%w_]", "_")
+    if _ident ~= "" and _ident:sub(1, 1):match("%d") then _ident = "_" .. _ident end
+    set_var(args[3], _ident)
   elseif sub == "MD5" or sub == "SHA1" or sub == "SHA224" or sub == "SHA256" or sub == "SHA384" or sub == "SHA512" then
     -- string(<HASH> <outvar> <input...>): external digest tools.
     -- python3 hashlib is the portable path: one subprocess per call.
