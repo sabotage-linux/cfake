@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+include(FindDoxygen)
+message(STATUS "DOX=[${DOXYGEN_FOUND}] EXE=[${DOXYGEN_EXECUTABLE}]")
+add_executable(t main.c)
