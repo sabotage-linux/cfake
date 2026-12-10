@@ -2567,6 +2567,7 @@ read_all = function(p)
   local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close(); _read_cache[p] = s; return s
 end
 local function read_cache_invalidate(p) _read_cache[p] = nil end
+local substitute_config
 local function write_all(p, s)
   read_cache_invalidate(p)
   local d = dirname(p); if d ~= "." then mkdir_p2(d) end
@@ -2961,6 +2962,32 @@ reg("file", function(args)
     for i = 2, #args do local f = io.open(args[i], "a"); if f then f:close() end end
   elseif sub == "SIZE" then
     local f = io.open(args[2], "rb"); if f then local n = f:seek("end"); f:close(); set_var(args[3], tostring(n or 0)) else set_var(args[3], "0") end
+  elseif sub == "CONFIGURE" then
+    -- file(CONFIGURE OUTPUT <file> INPUT <in> | CONTENT <text>
+    --      [@ONLY] [NO_EXPAND_LIST_ELEMENTS])
+    local _outp, _inp, _content = nil, nil, nil
+    local _atonly, _noexpand = false, false
+    local _fi = 2
+    while _fi <= #args do
+      local _fa = tostring(args[_fi])
+      if _fa == "OUTPUT" then _outp = args[_fi+1]; _fi = _fi + 2
+      elseif _fa == "INPUT" then _inp = args[_fi+1]; _fi = _fi + 2
+      elseif _fa == "CONTENT" then _content = args[_fi+1]; _fi = _fi + 2
+      elseif _fa == "@ONLY" then _atonly = true; _fi = _fi + 1
+      elseif _fa == "NO_EXPAND_LIST_ELEMENTS" then _noexpand = true; _fi = _fi + 1
+      else _fi = _fi + 1 end
+    end
+    if _outp then
+      local _data = _content
+      if _data == nil and _inp then _data = read_all(tostring(_inp)) end
+      if _data ~= nil then
+        local _opath = tostring(_outp)
+        if _opath:sub(1, 1) ~= "/" then _opath = cur_dir().bin .. "/" .. _opath end
+        local _od = dirname(_opath); if _od ~= "." then mkdir_p2(_od) end
+        write_all(_opath, substitute_config(_data, _atonly))
+        gen_headers[#gen_headers+1] = _opath
+      end
+    end
   elseif sub == "MD5" or sub == "SHA256" or sub == "SHA512" then
     set_var(args[3], "")
   else
@@ -4397,7 +4424,7 @@ reg("export", function(args)
 end)
 
 -- ============ configure_file ============
-local function substitute_config(text, at_only)
+substitute_config = function(text, at_only)
   -- ${VAR} and @VAR@ ; #cmakedefine / #cmakedefine01
   text = text:gsub("#cmakedefine01%s+([%w_]+)", function(name)
     local v = get_var(name)
