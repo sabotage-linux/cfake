@@ -2854,10 +2854,17 @@ reg("file", function(args)
       elseif args[i] == "INPUT" then content = read_all(args[i+1])
       end
     end
-    if outp and content then
-      content = expand_all(content, target)
-      write_all(outp, content)
-      gen_headers[#gen_headers+1] = outp
+    if outp then
+      local _opath = tostring(outp)
+      if _opath:find("$<", 1, true) then _opath = expand_genex_in_string(_opath, target) end
+      if content then
+        content = expand_all(content, target)
+        write_all(_opath, content)
+        gen_headers[#gen_headers+1] = _opath
+      elseif content == nil then
+        -- INPUT form already read content above; nothing else to do.
+        gen_headers[#gen_headers+1] = _opath
+      end
     end
   elseif sub == "DOWNLOAD" then
     if repl_download_allowed() then

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/in.pc.in" "${CMAKE_CURRENT_BINARY_DIR}/in.pc.in" @ONLY)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/out_$<CONFIG>.pc" INPUT "${CMAKE_CURRENT_BINARY_DIR}/in.pc.in")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/out_$<CONFIG>.pc" DESTINATION lib/pkgconfig)
+add_executable(t main.c)
