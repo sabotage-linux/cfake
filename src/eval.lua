@@ -6996,7 +6996,16 @@ local function make_escape(s)
   return tostring(s):gsub("%$", "$$$$")
 end
 local function rel_or_abs(builddir, path)
-  if path:sub(1, #builddir + 1) == builddir .. "/" then return path:sub(#builddir + 2) end
+  local _parts = {}
+  local _abs = path:sub(1, 1) == "/"
+  for _c in path:gmatch("[^/]+") do
+    if _c == ".." then table.remove(_parts)
+    elseif _c ~= "." and _c ~= "" then _parts[#_parts+1] = _c end
+  end
+  local _norm = (_abs and "/" or "") .. table.concat(_parts, "/")
+  if _norm == "" then _norm = "." end
+  if _norm:sub(1, #builddir + 1) == builddir .. "/" then return _norm:sub(#builddir + 2) end
+  if _norm:sub(1, 1) == "/" then return _norm end
   return path
 end
 local function host_of_target(t) return t and t.props and truthy(t.props.HOST_TOOLS) or (t and t.props and truthy(t.props.HOST_COMPILER)) or false end
