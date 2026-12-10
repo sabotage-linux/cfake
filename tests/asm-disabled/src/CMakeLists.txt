@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+project(asmdis C)
+add_library(x STATIC x.c foo.s)
+add_executable(t main.c)
+target_link_libraries(t x)

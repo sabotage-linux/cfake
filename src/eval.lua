@@ -1903,36 +1903,33 @@ reg("string", function(args)
       local parts = {}; for i = 5, #args do parts[#parts+1] = tostring(args[i]) end
       local s = table.concat(parts, "")
       local out = {}
-      -- try each ERE alternative separately, collecting whole-match substrings in order
+      -- Expand grouped alternation with ere_expand_alts, then scan left to
+      -- right. At each position the earliest match wins; ties keep the
+      -- longest. The old per-alternative collect sorted hits by start only
+      -- and kept short hits for patterns like (.|x)y. Leftmost-longest
+      -- scan matches ERE MATCHALL order and overlap rules.
       do
-        local alts = {}
-        local cur, depth, esc = "", 0, false
-        local patstr = tostring(pat)
-        for i = 1, #patstr do
-          local c = patstr:sub(i, i)
-          if esc then cur = cur .. c; esc = false
-          elseif c == "\\" then cur = cur .. c; esc = true
-          elseif c == "(" then depth = depth + 1; cur = cur .. c
-          elseif c == ")" then depth = depth - 1; cur = cur .. c
-          elseif c == "|" and depth == 0 then alts[#alts+1] = cur; cur = ""
-          else cur = cur .. c end
+        local cands = {}
+        for _, _cand in ipairs(ere_expand_alts(tostring(pat))) do
+          local _lp = ere_to_lua(_cand)
+          local _ok, _probe = pcall(function() return ("x"):find(_lp) end)
+          if _ok then cands[#cands+1] = _lp end
+          if os.getenv("CFAKE_DEBUG_REGEX") then io.stderr:write("MATCHALL cand=[" .. tostring(_cand) .. "] lua=[" .. tostring(_lp) .. "] ok=" .. tostring(_ok) .. "\n") end
         end
-        alts[#alts+1] = cur
-        local hits = {}
-        for _, alt in ipairs(alts) do
-          local lp = ere_to_lua(alt)
-          if os.getenv("CFAKE_DEBUG_REGEX") then io.stderr:write("MATCHALL alt=[" .. tostring(alt) .. "] lua=[" .. tostring(lp) .. "]\n") end
-          local pos = 1
-          while pos <= #s do
-            local a, b = s:find(lp, pos)
-            if not a then break end
-            hits[#hits+1] = {a, s:sub(a, b)}
-            pos = b + 1
-            if b < a then pos = a + 1 end
+        if #cands == 0 then cands = { ere_to_lua(tostring(pat)) } end
+        local pos = 1
+        while pos <= #s do
+          local best_a, best_b = nil, nil
+          for _, lp in ipairs(cands) do
+            local ok, a, b = pcall(function() return s:find(lp, pos) end)
+            if ok and a then
+              if not best_a or a < best_a or (a == best_a and b > best_b) then best_a, best_b = a, b end
+            end
           end
+          if not best_a then break end
+          out[#out+1] = s:sub(best_a, best_b)
+          if best_b < best_a then pos = best_a + 1 else pos = best_b + 1 end
         end
-        table.sort(hits, function(x, y) return x[1] < y[1] end)
-        for _, h in ipairs(hits) do out[#out+1] = h[2] end
       end
       set_var(outvar, join_list(out))
     end
@@ -3683,12 +3680,18 @@ function target_output_path(t)
   end
   return dir .. "/" .. outname
 end
+local function asm_enabled()
+  for _, _l in ipairs(S.languages or {}) do
+    if _l == "ASM" or _l == "ASM_NASM" or _l == "ASM_MASM" then return true end
+  end
+  return false
+end
 classify_source = function(path)
   local low = path:lower()
   if low:match("%.h$") or low:match("%.hpp$") or low:match("%.hh$") or low:match("%.hxx$") or low:match("%.in$") then return "HEADER"
   elseif low:match("%.c$") then return "C"
   elseif low:match("%.cpp$") or low:match("%.cxx$") or low:match("%.cc$") or low:match("%.c%+$") then return "CXX"
-  elseif low:match("%.s$") or low:match("%.asm$") then return "ASM"
+  elseif (low:match("%.s$") or low:match("%.asm$")) and asm_enabled() then return "ASM"
   end
   return "OTHER"
 end
