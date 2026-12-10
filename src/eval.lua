@@ -8088,12 +8088,6 @@ function repl_emit_files(srcdir, builddir)
     local t = targets[resolve_target(name)]
     if t and not t.imported and t.type ~= "INTERFACE" and t.type ~= "ALIAS" then real_targets[#real_targets+1] = t end
   end
-  -- all: line
-  mk:write("all:")
-  for _, t in ipairs(real_targets) do
-    if not truthy(t.props.EXCLUDE_FROM_ALL) then mk:write(" " .. shell_quote(target_out_rel(t))) end
-  end
-  for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mk:write(" " .. c.name) end end
   local _post_stamps = {}
   local _post_all = {}
   do
@@ -8108,9 +8102,17 @@ function repl_emit_files(srcdir, builddir)
       end
     end
   end
-  if #_post_all > 0 then mk:write(" $(POST_STAMPS)") end
-  mk:write("\n\n")
+  -- POST_STAMPS must be defined before all: is read. Make expands rule
+  -- prerequisites when the rule is read, so a later := leaves all: empty.
   if #_post_all > 0 then mk:write("POST_STAMPS := " .. table.concat(_post_all, " ") .. "\n\n") end
+  -- all: line
+  mk:write("all:")
+  for _, t in ipairs(real_targets) do
+    if not truthy(t.props.EXCLUDE_FROM_ALL) then mk:write(" " .. shell_quote(target_out_rel(t))) end
+  end
+  for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mk:write(" " .. c.name) end end
+  if #_post_all > 0 then mk:write(" " .. table.concat(_post_all, " ")) end
+  mk:write("\n\n")
   -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
   for _, t in ipairs(real_targets) do
     if truthy(R.get_var("CMAKE_AUTOMOC")) then
@@ -9203,10 +9205,18 @@ function repl_emit_files(srcdir, builddir)
           if file_exists(cand) then srcf = cand elseif file_exists(candb) then srcf = candb else srcf = cand end
         end
         local dname = rec.rename or basename(ff)
+        -- A build-tree symlink installed via FILES keeps its link target
+        -- under cmake. Emit a shell test so the generated Makefile
+        -- recreates the link at install time (target exists or not at
+        -- configure time, the link is created by POST_BUILD).
+        local _dst = dest_for(dest) .. "/" .. dname
+        local _inst = "install -D -m " .. mode .. " " .. shell_quote(srcf) .. " " .. shell_quote(_dst)
+        local _link =
+          "if [ -L " .. shell_quote(srcf) .. " ]; then mkdir -p -- " .. shell_quote(dest_for(dest)) .. " && rm -f -- " .. shell_quote(_dst) .. " && _cfake_tgt=$$(readlink -- " .. shell_quote(srcf) .. ") && ln -s -- \"$$_cfake_tgt\" " .. shell_quote(_dst) .. "; else " .. _inst .. "; fi"
         if rec.optional then
-          iw("\t$(Q)if [ -f " .. shell_quote(srcf) .. " ]; then install -D -m " .. mode .. " " .. shell_quote(srcf) .. " " .. dest_for(dest) .. "/" .. dname .. "; fi\n")
+          iw("\t$(Q)if [ -f " .. shell_quote(srcf) .. " ]; then " .. _link .. "; fi\n")
         else
-          iw("\t$(Q)install -D -m " .. mode .. " " .. shell_quote(srcf) .. " " .. dest_for(dest) .. "/" .. dname .. "\n")
+          iw("\t$(Q)" .. _link .. "\n")
         end
       end
     elseif rec.kind == "DIRECTORY" then
