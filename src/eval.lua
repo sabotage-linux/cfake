@@ -296,10 +296,10 @@ local function run_deferred_calls_for_dir(drec)
   end
   deferred_calls = rest
   for _, e in ipairs(due) do
-    local saved_scope = scopes[#scopes]
     local saved_dir = dir_stack[#dir_stack]
-    scopes[#scopes] = e.scope
+    local saved_nscopes = #scopes
     dir_stack[#dir_stack] = e.dir
+    scopes[#scopes+1] = deepcopy(e.scope)
     local _ok, _res = pcall(function()
       local f = e.fn
       if type(f) == "table" then
@@ -341,7 +341,7 @@ local function run_deferred_calls_for_dir(drec)
         f(e.args)
       end
     end)
-    scopes[#scopes] = saved_scope
+    while #scopes > saved_nscopes do table.remove(scopes) end
     dir_stack[#dir_stack] = saved_dir
     if not _ok then error(_res) end
   end
