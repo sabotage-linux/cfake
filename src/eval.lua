@@ -642,6 +642,8 @@ reg("set", function(args, ctx)
     end
     cache_note(name, ctype, cdoc, "cache")
     if cache_vars[name] == nil or force then cache_vars[name] = val end
+    -- A cache set also sets the normal variable in the current scope.
+    cur_scope()[name] = cache_vars[name]
     return
   end
   local vals = {}
