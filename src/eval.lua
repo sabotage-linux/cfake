@@ -6433,17 +6433,28 @@ local function find_kind(args, kind)
     end
     -- PATHS dirs: if script gave explicit dirs, test file existence there (script-named, not scan)
     for _, d in ipairs(paths) do
+     for _, _pd2 in ipairs(list_of(tostring(d))) do
       for _, n in ipairs(names) do
         local _nm2 = tostring(n)
         if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
         for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
-          local p = d .. "/" .. cand
+          local p = _pd2 .. "/" .. cand
           if file_exists(p) then set_var(var, p); return end
         end
       end
+     end
     end
     set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
   elseif kind == "path" then
+    -- Script-named HINTS/PATHS dirs first: a module that passes pkg-config
+    -- dirs explicitly expects that exact dir back.
+    for _, d in ipairs(paths) do
+      for _, _pd in ipairs(list_of(tostring(d))) do
+        for _, n in ipairs(names) do
+          if file_exists(_pd .. "/" .. tostring(n)) then set_var(var, _pd); cur_scope()[var] = _pd; return end
+        end
+      end
+    end
     -- User-named -I dirs from CPPFLAGS/CFLAGS: if the header is there, report that dir
     -- (modules may read headers below the returned dir, so "." would break them).
     do

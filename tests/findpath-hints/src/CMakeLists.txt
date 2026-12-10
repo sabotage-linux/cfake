@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+find_path(MYHDR NAMES my.h HINTS ${HINTDIR})
+message(STATUS "MYHDR=[${MYHDR}]")
+find_library(MYLIB NAMES mylib HINTS ${HINTDIR})
+message(STATUS "MYLIB=[${MYLIB}]")
+add_executable(t main.c)
