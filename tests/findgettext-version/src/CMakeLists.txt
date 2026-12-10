@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(fgver C)
+find_package(PkgConfig)
+find_package(Gettext)
+message(STATUS "FGV FOUND=${GETTEXT_FOUND} VER=[${GETTEXT_VERSION_STRING}] MSGFMT=[${GETTEXT_MSGFMT_EXECUTABLE}]")
+if(NOT GETTEXT_VERSION_STRING)
+  message(FATAL_ERROR "no version string")
+endif()
