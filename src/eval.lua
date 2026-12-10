@@ -243,36 +243,26 @@ local alias_map = {}
 local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines_pc{}, defines_pub{}, opts_pc{}, opts_pub{}, linkopts{}, props{}, dir_src, dir_bin, alias_of, imported_loc}
 local scoped_targets = {}
 local function target_visible_from(name, from_dir)
+  if targets[name] then return true end
   if alias_map[name] then return true end
-  -- Upstream directory scope: a target is visible in the directory
-  -- that created it and in subdirectories below it. It is not
-  -- visible in parent or sibling directories. Scoped duplicate
-  -- copies below handle redefinition in a child dir.
-  local _gt = targets[name]
-  if _gt and _gt.dir_src then
-    if from_dir == _gt.dir_src then return true end
-    if from_dir:sub(1, #_gt.dir_src + 1) == _gt.dir_src .. "/" then return true end
-    -- fall through to scoped-copy checks; a scoped copy for this
-    -- subtree can still make the name visible here.
-  elseif _gt then
-    return true
-  end
   local key = from_dir .. "|" .. name
   if scoped_targets[key] then return true end
-  local t = targets[name]
-  if t and t.dir_src then
-    if from_dir == t.dir_src then return true end
-    if from_dir:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then return true end
+  return false
+end
+local function target_redefinable_from(name, from_dir)
+  -- A second creation is allowed only when the existing target is
+  -- not visible from the creating directory. Visibility for this
+  -- test follows directory scope: the creating directory and its
+  -- descendants see the target. Ancestors and siblings do not, so
+  -- they may create a scoped duplicate. find_package module code
+  -- in sibling directories relies on the scoped copy.
+  local _gt = targets[name]
+  if _gt and _gt.dir_src then
+    if from_dir == _gt.dir_src then return false end
+    if from_dir:sub(1, #_gt.dir_src + 1) == _gt.dir_src .. "/" then return false end
+    return true
   end
-  -- ancestor scoped copies
-  local d = from_dir
-  while true do
-    local parent = d:match("^(.*)/[^/]+$")
-    if not parent or parent == "" then break end
-    d = parent
-    if scoped_targets[d .. "|" .. name] then return true end
-    if REPL_SRCDIR and #d <= #REPL_SRCDIR then break end
-  end
+  if _gt then return false end
   return false
 end
 local target_order = {}
@@ -3728,7 +3718,7 @@ local function add_target(name, ttype, srcs, ctx)
   name = tostring(name)
   if name == "" then fatal("add_library/add_executable with empty target name") end
   if targets[name] or alias_map[name] then
-    if not alias_map[name] and not target_visible_from(name, cur_dir().src) then
+    if not alias_map[name] and target_redefinable_from(name, cur_dir().src) then
       local _key = cur_dir().src .. "|" .. name
       if not scoped_targets[_key] then
         local _st = {name = name, type = ttype, sources = {}, link_libs = {}, includes_priv = {}, includes_pub = {},
