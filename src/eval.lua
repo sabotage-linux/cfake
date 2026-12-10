@@ -3546,6 +3546,7 @@ reg("project", function(args)
   set_var("PROJECT_NAME", name)
   set_var("PROJECT_VERSION", version)
   set_var("CMAKE_PROJECT_NAME", name)
+  set_var("CMAKE_PROJECT_VERSION", version)
   set_var("PROJECT_SOURCE_DIR", cur.src)
   set_var("PROJECT_BINARY_DIR", cur.bin)
   set_var(name .. "_SOURCE_DIR", cur.src)
@@ -3560,6 +3561,8 @@ reg("project", function(args)
   for n in version:gmatch("[^%.]+") do parts[#parts+1] = n end
   set_var(name .. "_VERSION_MAJOR", parts[1] or ""); set_var(name .. "_VERSION_MINOR", parts[2] or ""); set_var(name .. "_VERSION_PATCH", parts[3] or "")
   set_var("PROJECT_VERSION_MAJOR", parts[1] or ""); set_var("PROJECT_VERSION_MINOR", parts[2] or ""); set_var("PROJECT_VERSION_PATCH", parts[3] or "")
+  set_var("CMAKE_PROJECT_VERSION_MAJOR", parts[1] or ""); set_var("CMAKE_PROJECT_VERSION_MINOR", parts[2] or ""); set_var("CMAKE_PROJECT_VERSION_PATCH", parts[3] or "")
+  set_var("CMAKE_PROJECT_VERSION_TWEAK", parts[4] or "")
   S.languages = langs
   for _, _lang in ipairs(langs) do
     if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown")
