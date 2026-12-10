@@ -6451,6 +6451,8 @@ reg("find_package", function(args)
     search_dirs[#search_dirs+1] = d .. "/share/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/CMake"
     search_dirs[#search_dirs+1] = d .. "/share/" .. pkg .. "/cmake"
+    search_dirs[#search_dirs+1] = d .. "/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = d .. "/" .. pkg
     search_dirs[#search_dirs+1] = d
   end
   for _, d in ipairs(search_paths) do
