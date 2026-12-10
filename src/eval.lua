@@ -7258,12 +7258,17 @@ local function link_closure(t, seen_targets, out, outdirs)
     -- SCC) without symbol scanning.
     for _, tok in ipairs(seen_targets.__cycle_segment) do out[#out+1] = tok end
   end
-  if _is_top_entry and seen_targets.__segment and #seen_targets.__segment > 0 then
+  if _is_top_entry and seen_targets.__segment and #seen_targets.__segment > 1 then
     -- No declared cycle, but a later library can still need an earlier
     -- one (test-chat -> server-context -> llama-common in llama.cpp).
     -- Repeat every static token once, in first-emission order. Shared
-    -- libraries and plain flags stay single.
-    for _, tok in ipairs(seen_targets.__segment) do out[#out+1] = tok end
+    -- libraries and plain flags stay single. Tokens already repeated
+    -- for a cycle stay as-is: the segment only fills the missing copy.
+    local _in_out = {}
+    for _, tok in ipairs(out) do _in_out[tok] = (_in_out[tok] or 0) + 1 end
+    for _, tok in ipairs(seen_targets.__segment) do
+      if (_in_out[tok] or 0) < 2 then out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1 end
+    end
   end
   return out
 end
