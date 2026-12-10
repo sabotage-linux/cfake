@@ -1389,7 +1389,7 @@ eval_condition = function(args, qflags)
       if peek() ~= nil then nextarg() end
       return false
     end
-    if up == "NOT" then
+    if up == "NOT" and not tok_quoted then
       local _ntok = nextarg()
       local _nup = tostring(_ntok or ""):upper()
       if _nup == "TARGET" then
@@ -1404,23 +1404,23 @@ eval_condition = function(args, qflags)
         pos = pos - 1
         return not parse_primary()
       end
-    elseif up == "DEFINED" then local n = nextarg(); return is_defined(n)
-    elseif up == "COMMAND" then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
-    elseif up == "TARGET" and not ({
+    elseif up == "DEFINED" and not tok_quoted then local n = nextarg(); return is_defined(n)
+    elseif up == "COMMAND" and not tok_quoted then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
+    elseif up == "TARGET" and not tok_quoted and not ({
       EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
     })[tostring(peek() or ""):upper()] then
       local n = tostring(nextarg())
       return target_visible_from(n, (cur_dir() and cur_dir().src) or "")
-    elseif up == "EXISTS" then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
-    elseif up == "IS_DIRECTORY" then local p = tostring(nextarg()); if repl.is_dir then return repl.is_dir(p) end; local h = io.popen("test -d '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o:find("y") ~= nil
-    elseif up == "IS_ABSOLUTE" then local p = tostring(nextarg()); local v2 = get_var(p) or p; return tostring(v2):sub(1,1) == "/"
-    elseif up == "IS_SYMLINK" then local p = tostring(nextarg()); if repl.is_symlink then return repl.is_symlink(p) end; local h = io.popen("test -L '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_READABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "r") end; local h = io.popen("test -r '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_WRITABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "w") end; local h = io.popen("test -w '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "IS_EXECUTABLE" then local p = tostring(nextarg()); if repl.access then return repl.access(p, "x") end; local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "POLICY" then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
-    elseif up == "BOOL" then local v = nextarg(); return truthy(v)
-    elseif up == "TEST" and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
+    elseif up == "EXISTS" and not tok_quoted then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
+    elseif up == "IS_DIRECTORY" and not tok_quoted then local p = tostring(nextarg()); if repl.is_dir then return repl.is_dir(p) end; local h = io.popen("test -d '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o:find("y") ~= nil
+    elseif up == "IS_ABSOLUTE" and not tok_quoted then local p = tostring(nextarg()); local v2 = get_var(p) or p; return tostring(v2):sub(1,1) == "/"
+    elseif up == "IS_SYMLINK" and not tok_quoted then local p = tostring(nextarg()); if repl.is_symlink then return repl.is_symlink(p) end; local h = io.popen("test -L '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_READABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "r") end; local h = io.popen("test -r '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_WRITABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "w") end; local h = io.popen("test -w '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "IS_EXECUTABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "x") end; local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
+    elseif up == "POLICY" and not tok_quoted then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
+    elseif up == "BOOL" and not tok_quoted then local v = nextarg(); return truthy(v)
+    elseif up == "TEST" and not tok_quoted and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
       EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
     })[tostring(peek()):upper()]) then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
     end
@@ -5959,6 +5959,7 @@ local function do_execute_nodes(nodes, lo, hi)
         local saved = {}
         local push_scope = not f.is_macro
         if push_scope then scopes[#scopes+1] = deepcopy(cur_scope()) end
+        if os.getenv("CFAKE_DEBUG_SCOPES") then io.stderr:write("SCOPEDBG call " .. tostring(f.name) .. " depth=" .. tostring(#scopes) .. " startIdx=" .. tostring(cur_scope()["startIdx"]) .. "\n") end
         local sc = cur_scope()
         if not f.is_macro then
           local _defnode = f.defnode or (f.nodes and f.nodes[f.lo - 1])
@@ -6046,6 +6047,7 @@ local function do_execute_nodes(nodes, lo, hi)
             end
           end
         end
+        if os.getenv("CFAKE_DEBUG_SCOPES") then io.stderr:write("SCOPEDBG ret " .. tostring(f.name) .. " depth=" .. tostring(#scopes) .. " startIdx=" .. tostring(cur_scope()["startIdx"]) .. "\n") end
         if push_scope then table.remove(scopes) end
         if not ok then
           if tostring(res):find("__RETURN__", 1, true) then
