@@ -7067,6 +7067,7 @@ local function init_state(tc, defines)
   root["CMAKE_PATCH_VERSION"] = "8"
   root["CMAKE_COMMAND"] = REPL_EXE_PATH or "cfake"
   root["CMAKE_ROOT"] = cache_vars["CMAKE_ROOT"] or (REPL_SHARE or "")
+  root["CMAKE_MODULES_DIR"] = root["CMAKE_ROOT"] .. "/modules"
   root["CMAKE_CTEST_COMMAND"] = "ctest"
   root["CMAKE_MAKE_PROGRAM"] = "make"
   root["CMAKE_INSTALL_PREFIX"] = cache_vars["CMAKE_INSTALL_PREFIX"] or "/usr/local"
