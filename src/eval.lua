@@ -5003,6 +5003,7 @@ reg("try_compile", function(args)
   end
   local extra = table.concat(extra_parts, " ")
   local ok = false
+  local _tc_cap, _tc_err = nil, nil
   if srcdir_tc then
     local stdflag = ""
     local sublist = read_all(srcdir_tc .. "/CMakeLists.txt") or ""
@@ -5028,14 +5029,21 @@ reg("try_compile", function(args)
     end
     if not any then ok = false end
   else
-    if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; local _o, _rc = repl.job_wait(repl.probe_link_async(is_cxx, tostring(code), extra)); ok = (_rc == 0)
+    if _async_enabled() then S._probe_stats.async = S._probe_stats.async + 1; local _o, _rc, _e = repl.job_wait(repl.probe_link_async(is_cxx, tostring(code), extra)); ok = (_rc == 0); _tc_cap = _o; _tc_err = _e
     else S._probe_stats.sync = S._probe_stats.sync + 1; ok = repl.probe_link(is_cxx, tostring(code), extra) end
   end
   set_var(outvar, ok and "TRUE" or "FALSE")
   -- Oracle CMake: try_compile result variables are written to the calling
   -- scope even inside function(). Mirror that with a parent-scope write.
   if #scopes > 1 then set_var(outvar, ok and "TRUE" or "FALSE", true) end
-  if outvar2 then set_var(outvar2, ""); if #scopes > 1 then set_var(outvar2, "", true) end end
+  if outvar2 then
+    -- Capture combined stdout+stderr. Async jobs capture separately;
+    -- stdout is empty for compiler diagnostics, so append stderr.
+    local _cap = _tc_cap or ""
+    if _cap == "" and _tc_err ~= nil and _tc_err ~= "" then _cap = _tc_err end
+    set_var(outvar2, _cap)
+    if #scopes > 1 then set_var(outvar2, _cap, true) end
+  end
 end)
 reg("try_run", function(args)
   -- Native builds only: compile the single source file and run it.

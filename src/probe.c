@@ -362,10 +362,10 @@ static int do_probe(Toolchain *tc, int is_cxx, const char *code, const char *ext
      (dead-code elimination would fake a successful link). */
   if (link_it)
     /* libraries AFTER the source object: ld resolves left-to-right */
-    snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s -O0 2>/dev/null",
+    snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s -O0",
       compiler, tc->cppflags, flags, src, out, tc->ldflags, extra ? extra : "");
   else
-    snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0 2>/dev/null",
+    snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0",
       compiler, tc->cppflags, flags, extra ? extra : "", src, out);
   if (tc->verbose) fprintf(stderr, "[probe] %s\n", cmd);
   return run_shell(cmd, NULL, 0) == 0;
@@ -463,10 +463,10 @@ static void job_start(Job *j, Toolchain *tc) {
     const char *outname = (j->kind == JOB_PROBE_LINK) ? "probe_bin" : "probe.o";
     snprintf(out, sizeof out, "%s/%s", j->workdir, outname);
     if (j->kind == JOB_PROBE_LINK)
-      snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s -O0 2>/dev/null",
+      snprintf(cmd, sizeof cmd, "%s %s %s \"%s\" -o \"%s\" %s %s -O0",
         compiler, tc->cppflags, flags, src, out, tc->ldflags, j->extra ? j->extra : "");
     else
-      snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0 2>/dev/null",
+      snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0",
         compiler, tc->cppflags, flags, j->extra ? j->extra : "", src, out);
     if (cmd[0]) { free(j->cmd); j->cmd = xstrdup(cmd); }
   }
