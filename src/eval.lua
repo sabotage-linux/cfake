@@ -459,10 +459,18 @@ local function expand_genex_in_string(s, ctx_target)
       local a, b = inner:match("^EQUAL:([^,]*),(.*)$")
       if a and b then return (tonumber(expand_vars(a)) == tonumber(expand_vars(b))) and "1" or "" end
     end
-    -- $<cond:result> generic: cond is a genex or a literal value
-    local cond, res = inner:match("^([^:]+):(.*)$")
-    if cond and res then
-      local cv = eval_expr(cond)
+    -- $<cond:result> generic: cond is a genex or a literal value.
+    -- Split at the first colon at genex depth 0 so a nested $<CONFIG:x>
+    -- in cond position stays whole.
+    local _gparts = split_top(inner, ":")
+    if #_gparts >= 2 then
+      local cond = _gparts[1]
+      local res = table.concat(_gparts, ":", 2)
+      local _cv = cond
+      if cond:match("^%$<") and cond:sub(-1) == ">" then
+        _cv = expand_genex_simple(cond)
+      end
+      local cv = eval_expr(_cv)
       if truthy(cv) then return expand_genex_simple(res) end
       return ""
     end
@@ -478,27 +486,32 @@ local function expand_genex_in_string(s, ctx_target)
   function expand_genex_simple(s2)
     return (s2:gsub("%$<([^<>]*)>", function(e) return eval_expr(e) end))
   end
-  -- nested: repeatedly expand the innermost $<...> (one whose content has no $<)
+  -- Expand outermost first by matching $< with its paired >. A paired
+  -- outer pass lets AND/OR/CONFIG see nested operands whole. Innermost
+  -- first breaks when a result still holds a nested > such as -Werror>.
   local s2 = s
-  for _ = 1, 200 do
-    -- find innermost $<...>: the last "$<" whose next ">" has no "<" between
-    local best_a, best_b = nil, nil
-    local pos2 = 1
-    while true do
-      local a2 = s2:find("$<", pos2, true)
-      if not a2 then break end
-      local b2 = s2:find(">", a2 + 2, true)
-      if b2 then
-        local between = s2:sub(a2 + 2, b2 - 1)
-        if not between:find("$<", 1, true) then best_a, best_b = a2, b2 end
-      end
-      pos2 = a2 + 2
+  local _guard = 0
+  while true do
+    _guard = _guard + 1
+    if _guard > 200 then break end
+    local a2 = s2:find("$<", 1, true)
+    if not a2 then break end
+    local _depth = 0
+    local _b2 = nil
+    local _j = a2
+    while _j <= #s2 do
+      if s2:sub(_j, _j + 1) == "$<" then _depth = _depth + 1; _j = _j + 2
+      elseif s2:sub(_j, _j) == ">" then
+        _depth = _depth - 1
+        if _depth == 0 then _b2 = _j; break end
+        _j = _j + 1
+      else _j = _j + 1 end
     end
-    if not best_a then break end
-    local expr = s2:sub(best_a + 2, best_b - 1)
+    if not _b2 then break end
+    local expr = s2:sub(a2 + 2, _b2 - 1)
     local val = eval_expr(expr)
-    if val == s2:sub(best_a, best_b) then val = "" end
-    s2 = s2:sub(1, best_a - 1) .. val .. s2:sub(best_b + 1)
+    if val == s2:sub(a2, _b2) then val = "" end
+    s2 = s2:sub(1, a2 - 1) .. val .. s2:sub(_b2 + 1)
   end
   return s2
 end
@@ -5149,6 +5162,17 @@ local function parse_file(path)
         while i < j + #close do adv() end
       elseif c == "#" then
         while i <= n and peek() ~= "\n" do adv() end
+      elseif c == "$" and peek(1) == "<" then
+        local _gdepth = 0
+        while i <= n do
+          local _gc = peek()
+          raw_parts[#raw_parts+1] = adv()
+          if _gc == "$" and peek() == "<" then _gdepth = _gdepth + 1
+          elseif _gc == ">" then
+            _gdepth = _gdepth - 1
+            if _gdepth == 0 then break end
+          end
+        end
       elseif c == "(" then
         depth = depth + 1
         raw_parts[#raw_parts+1] = adv()
@@ -5206,10 +5230,15 @@ local function parse_file(path)
           p2 = j + #close
         else
           local parts = {}
+          local _gdepth2 = 0
           while p2 <= n2 do
             local cc = pk()
-            if cc:match("[%s]") or cc == "(" or cc == ")" then break end
-            if cc == "\\" then
+            if _gdepth2 == 0 and (cc:match("[%s]") or cc == "(" or cc == ")") then break end
+            if _gdepth2 > 0 or (cc == "$" and pk(1) == "<") then
+              if cc == "$" and pk(1) == "<" then _gdepth2 = _gdepth2 + 1; parts[#parts+1] = "$<"; p2 = p2 + 2
+              elseif cc == ">" then _gdepth2 = _gdepth2 - 1; parts[#parts+1] = cc; p2 = p2 + 1
+              else parts[#parts+1] = cc; p2 = p2 + 1 end
+            elseif cc == "\\" then
               p2 = p2 + 1
               local e = pk()
               if e == " " then parts[#parts+1] = " "
