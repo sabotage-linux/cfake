@@ -3997,7 +3997,18 @@ reg("target_include_directories", function(args)
   local function resolve_dirs(list)
     local out = {}
     local _fl = {}
-    for _, x in ipairs(list) do for _, part in ipairs(list_of(tostring(x))) do _fl[#_fl+1] = part end end
+    for _, x in ipairs(list) do
+      local _xs = tostring(x)
+      local _bi = _xs:match("^%$<BUILD_INTERFACE:(.*)>$")
+      local _ii = _xs:match("^%$<INSTALL_INTERFACE:(.*)>$")
+      if _bi ~= nil then
+        for _, _pp in ipairs(list_of(_bi)) do _fl[#_fl+1] = _pp end
+      elseif _ii ~= nil then
+        -- drop install interface dirs at build time
+      else
+        for _, part in ipairs(list_of(_xs)) do _fl[#_fl+1] = part end
+      end
+    end
     list = _fl
     for _, x in ipairs(list) do
       local v = tostring(x)
@@ -7134,7 +7145,14 @@ local function expand_tokens_for_target(tokens, tname)
   for _, tok in ipairs(tokens or {}) do
     local _ts = tostring(tok)
     if _ts:find("$<", 1, true) then
-      flat[#flat+1] = _ts
+      local _bi0 = _ts:match("^%$<BUILD_INTERFACE:(.*)>$")
+      if _bi0 ~= nil then
+        for _, _p0 in ipairs(list_of(expand_vars(_bi0))) do flat[#flat+1] = _p0 end
+      elseif _ts:match("^%$<INSTALL_INTERFACE:(.*)>$") ~= nil then
+        -- drop install interface token
+      else
+        flat[#flat+1] = _ts
+      end
     else
       for _, part in ipairs(list_of(_ts)) do flat[#flat+1] = part end
     end
@@ -7149,7 +7167,8 @@ local function expand_tokens_for_target(tokens, tname)
     else
     local bi = s:match("^%$<BUILD_INTERFACE:(.*)>$")
     local ii = s:match("^%$<INSTALL_INTERFACE:(.*)>$")
-    if bi ~= nil then out[#out+1] = bi
+    if bi ~= nil then
+      for _, _p1 in ipairs(list_of(expand_vars(bi))) do out[#out+1] = _p1 end
     elseif ii ~= nil then -- drop
     elseif s:find("$<", 1, true) then
       local e = expand_all(s, tname)

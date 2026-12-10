@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES C)
+set(MYINCS "/tmp/incA;/tmp/incB")
+add_library(lib lib.c)
+target_include_directories(lib PUBLIC "$<BUILD_INTERFACE:${MYINCS}>" "$<INSTALL_INTERFACE:include>")
+add_executable(t main.c)
+target_link_libraries(t lib)
