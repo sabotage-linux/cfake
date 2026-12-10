@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.5)
+project(qdef C)
+set(PFX "/")
+add_library(lib STATIC lib.c)
+target_compile_definitions(lib PRIVATE "OBS_INSTALL_PREFIX=\"${PFX}/\"")
+add_executable(t main.c)
+target_link_libraries(t lib)

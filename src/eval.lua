@@ -8915,10 +8915,15 @@ function repl_emit_files(srcdir, builddir)
               for _, _part in ipairs(_toks) do
                 local _dt = _part
                 if _dt == "-D" or _dt == "-U" or _dt == "" then -- empty define artifact from genex expansion: skip
-                elseif _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
-                elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote(_dt)
-                elseif _dt:find("/", 1, true) then -- include path leaked from CFLAGS list: already in incflags, drop
-                else defflags = defflags .. " -D" .. shell_quote(_dt) end
+                elseif _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then
+                  -- Balanced-quote values stay inside outer double quotes
+                  -- with inner quotes escaped (shell_quote does this).
+                  -- A slash in the value is fine here: the token already
+                  -- starts with -D, so it cannot be a leaked include path.
+                  defflags = defflags .. " " .. shell_quote_recipe(_dt)
+                elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote_recipe(_dt)
+                elseif _dt:find("/", 1, true) and _dt:find("=", 1, true) == nil and _dt:sub(1,1) == "/" then -- include path leaked from CFLAGS list: already in incflags, drop
+                else defflags = defflags .. " " .. shell_quote_recipe("-D" .. _dt) end
               end
             end
           end
