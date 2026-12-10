@@ -3410,6 +3410,34 @@ reg("get_property", function(args)
   else set_var(outvar, "") end
 end)
 
+reg("get_cmake_property", function(args)
+  -- get_cmake_property(<outvar> <name>): read a GLOBAL property.
+  -- Upstream also answers VARIABLES, CACHE_VARIABLES and similar
+  -- meta queries; answer the global-property form plus VARIABLES.
+  local outvar, name = args[1], args[2]
+  if not outvar then return end
+  if tostring(name) == "VARIABLES" then
+    local _names = {}
+    local _seen = {}
+    local function _addtab(tab)
+      if type(tab) ~= "table" then return end
+      for k in pairs(tab) do if not _seen[tostring(k)] then _seen[tostring(k)] = true; _names[#_names+1] = tostring(k) end end
+    end
+    _addtab(cur_scope())
+    _addtab(cache_vars)
+    table.sort(_names)
+    set_var(outvar, join_list(_names))
+    return
+  end
+  if tostring(name) == "CACHE_VARIABLES" then
+    local _names = {}
+    for k in pairs(cache_vars or {}) do _names[#_names+1] = tostring(k) end
+    table.sort(_names)
+    set_var(outvar, join_list(_names))
+    return
+  end
+  set_var(outvar, (S.global_props and name and S.global_props[tostring(name)]) or "")
+end)
 reg("get_directory_property", function(args)
   -- get_directory_property(<outvar> [directory] PROPERTY <name> [SET])
   local outvar = args[1]
@@ -5920,7 +5948,7 @@ local function do_execute_nodes(nodes, lo, hi)
       else
         -- unknown command: try module-less fallback for common no-ops, else fatal with helpful message
         local noop = {cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
-          define_property=1, get_cmake_property=1, get_directory_property=1, set_directory_properties=1,
+          define_property=1, get_directory_property=1, set_directory_properties=1,
           variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1,
           include_regular_expression=1, include_guard=1, mark_as_advanced=1}
         if cmd == "configure_package_config_file" then
