@@ -188,7 +188,14 @@ end
 local function set_var(name, value, parent)
   if name == nil or name == "" then return end
   if parent then
+    -- PARENT_SCOPE writes the scope below the innermost function
+    -- scope. A macro body has no scope of its own, so a function
+    -- called from a macro body writes into the macro caller scope:
+    -- skip macro frames when counting. Macro depth is tracked by
+    -- S._macro_depth, incremented for the body execution below.
     local idx = #scopes - 1
+    local skip = S._macro_depth or 0
+    idx = idx - skip
     if idx < 1 then scopes[1][name] = value else scopes[idx][name] = value end
   else cur_scope()[name] = value end
 end
@@ -5950,6 +5957,15 @@ local function do_execute_nodes(nodes, lo, hi)
           S._macro_bindings = S._macro_bindings or {}
           S._macro_bindings[#S._macro_bindings+1] = _macro_frame
         end
+        -- Function bodies read their parameters as variables. A macro
+        -- frame with a colliding parameter name must not substitute
+        -- into the function body. Suspend macro bindings while a
+        -- function body runs and restore them on return.
+        local _saved_macro_bindings = nil
+        if not f.is_macro and S._macro_bindings and #S._macro_bindings > 0 then
+          _saved_macro_bindings = S._macro_bindings
+          S._macro_bindings = {}
+        end
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV"] = table.concat(eargs, ";")
         for _ai2 = 0, #eargs - 1 do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
@@ -5963,7 +5979,10 @@ local function do_execute_nodes(nodes, lo, hi)
         S._call_stack[#S._call_stack+1] = node
         S._argv_stack = S._argv_stack or {}
         S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
+        if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+        if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
+        if _saved_macro_bindings then S._macro_bindings = _saved_macro_bindings end
         if _macro_frame and S._macro_bindings then S._macro_bindings[#S._macro_bindings] = nil end
         S._argv_stack[#S._argv_stack] = nil
         S._call_stack[#S._call_stack] = nil
