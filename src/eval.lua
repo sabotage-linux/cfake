@@ -6658,12 +6658,13 @@ end)
 reg("pkg_check_modules", function(args)
   -- pkg_check_modules(PREFIX [REQUIRED] [QUIET] pkg1 pkg2...)
   local prefix = args[1]
-  local required = false; local quiet = false
+  local required = false; local quiet = false; local imported_target = false
   local pkgs = {}
   for i = 2, #args do
     if args[i] == "REQUIRED" then required = true
     elseif args[i] == "QUIET" then quiet = true
-    elseif args[i] == "IMPORTED_TARGET" or args[i] == "GLOBAL" or args[i] == "NO_CMAKE_PATH" or args[i] == "NO_CMAKE_ENVIRONMENT_PATH" then
+    elseif args[i] == "IMPORTED_TARGET" then imported_target = true
+    elseif args[i] == "GLOBAL" or args[i] == "NO_CMAKE_PATH" or args[i] == "NO_CMAKE_ENVIRONMENT_PATH" then
     else pkgs[#pkgs+1] = args[i] end
   end
   local allfound = true
@@ -6728,6 +6729,23 @@ reg("pkg_check_modules", function(args)
   end
   set_var(prefix .. "_FOUND", allfound and "TRUE" or "FALSE")
   cur_scope()[prefix .. "_FOUND"] = allfound and "TRUE" or "FALSE"
+  if imported_target and allfound then
+    -- PkgConfig::PREFIX imported target (upstream FindPkgConfig).
+    -- INTERFACE properties reuse the collected flag lists. Link emit
+    -- reads INTERFACE_LINK_LIBRARIES; include emit reads the include
+    -- interface through collect_link_interface.
+    local _tname = "PkgConfig::" .. tostring(prefix)
+    if not targets[resolve_target(_tname)] then
+      local _it = add_target(_tname, "UNKNOWN", {})
+      _it.imported = true
+      _it.props.INTERFACE_LINK_LIBRARIES = join_list(libs)
+      _it.props.INTERFACE_INCLUDE_DIRECTORIES = join_list(incs)
+      if #defs > 0 then _it.props.INTERFACE_COMPILE_DEFINITIONS = join_list(defs) end
+      if #ldopts > 0 then _it.props.INTERFACE_LINK_OPTIONS = join_list(ldopts) end
+      local _ld = join_list(libdirs)
+      if _ld ~= "" then _it.props.INTERFACE_LINK_DIRECTORIES = _ld end
+    end
+  end
   if required and not allfound then fatal("pkg_check_modules(" .. prefix .. " REQUIRED) failed for: " .. table.concat(pkgs, " ")) end
 end)
 reg("pkg_search_module", function(args) commands["pkg_check_modules"](args, nil) end)
