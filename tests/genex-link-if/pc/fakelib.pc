@@ -1,0 +1,8 @@
+prefix=/usr
+libdir=${prefix}/lib64
+includedir=${prefix}/include
+Name: fakelib
+Description: test fake
+Version: 1.0
+Libs: -L${libdir} -lfake
+Cflags: -I${includedir}

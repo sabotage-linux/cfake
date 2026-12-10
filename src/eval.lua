@@ -6699,6 +6699,7 @@ reg("pkg_check_modules", function(args)
   end
   set_var(prefix .. "_INCLUDE_DIRS", join_list(incs))
   set_var(prefix .. "_LIBRARIES", join_list(libs))
+  set_var(prefix .. "_LINK_LIBRARIES", join_list(libs))
   set_var(prefix .. "_LIBRARY_DIRS", join_list(libdirs))
   set_var(prefix .. "_LDFLAGS", join_list(libs))
   set_var(prefix .. "_CFLAGS", join_list(incs))
