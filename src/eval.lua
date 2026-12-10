@@ -6881,6 +6881,26 @@ reg("pkg_check_modules", function(args)
   set_var(prefix .. "_CFLAGS", join_list(incs))
   set_var(prefix .. "_CFLAGS_OTHER", join_list(defs))
   set_var(prefix .. "_LDFLAGS_OTHER", join_list(ldopts))
+  -- Upstream FindPkgConfig also exposes the raw pkg-config variables
+  -- as <prefix>_<varname> for every variable defined in the .pc file
+  -- (includedir, libdir, prefix, ...). Probe the common ones per
+  -- package name token. Modules read ${PC_FOO_INCLUDEDIR} style vars.
+  do
+    local _pcnames = {}
+    for _, _pn in ipairs(pkgs) do
+      if not _pn:match("^[<>=!~]") and not _pcnames[_pn] then _pcnames[_pn] = true; _pcnames[#_pcnames+1] = _pn end
+    end
+    for _, _pn in ipairs(_pcnames) do
+      for _, _vn in ipairs({"includedir", "libdir", "prefix", "exec_prefix", "bindir", "datadir", "datarootdir", "includedir", "infodir", "mandir", "sysconfdir", "localstatedir", "sharedstatedir", "libexecdir"}) do
+        local _vo, _vrc = repl.pkg_config("--variable=" .. _vn .. " " .. _pn)
+        if _vrc == 0 and _vo and _vo ~= "" then
+          local _vv = tostring(_vo):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
+
+          if _vv ~= "" then set_var(prefix .. "_" .. _vn:upper(), _vv) end
+        end
+      end
+    end
+  end
   do
     local _vout, _vrc
     if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(pkgs, " ")))
