@@ -8,11 +8,22 @@
 #include "engine.h"
 
 static char buf_a[4096], buf_b[4096], buf_c[4096];
+static char *norm_path(char *dst) {
+  /* Strip a trailing "/." and trailing slashes (but keep "/"). An in-tree
+     build dir of "." otherwise becomes "<cwd>/." and path-prefix tests
+     against "<cwd>/file" fail, leaving absolute spellings in rules. */
+  size_t len = strlen(dst);
+  while (len > 2 && dst[len-1] == '/') dst[--len] = 0;
+  if (len > 2 && dst[len-2] == '/' && dst[len-1] == '.') dst[len-2] = 0;
+  while (len > 2 && dst[len-1] == '/') dst[--len] = 0;
+  return dst;
+}
 static const char *abspath(const char *p, char *dst, size_t n) {
   if (!p || !*p) p = ".";
-  if (p[0] == '/') { snprintf(dst, n, "%s", p); return dst; }
+  if (p[0] == '/') { snprintf(dst, n, "%s", p); return norm_path(dst); }
   char cwd[2048]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
-  snprintf(dst, n, "%s/%s", cwd, p); return dst;
+  if (strcmp(p, ".") == 0) { snprintf(dst, n, "%s", cwd); return norm_path(dst); }
+  snprintf(dst, n, "%s/%s", cwd, p); return norm_path(dst);
 }
 static int dir_exists(const char *p) { /* use access on dir */
   return access(p, 4) == 0 && access(p, 0) == 0;
