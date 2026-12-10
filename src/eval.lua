@@ -8467,6 +8467,7 @@ function repl_emit_files(srcdir, builddir)
         elseif custom_targets[dd] then deps[#deps+1] = dd
         elseif generated[dd] then deps[#deps+1] = dd
         elseif generated[(c.dir and c.dir.bin or builddir) .. "/" .. dd] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
+        elseif generated[rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
         else deps[#deps+1] = dd end
       end
