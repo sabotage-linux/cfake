@@ -297,9 +297,10 @@ local function run_deferred_calls_for_dir(drec)
   deferred_calls = rest
   for _, e in ipairs(due) do
     local saved_nscopes = #scopes
+    if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE defer run2 dir=" .. tostring(e.dir.src) .. " fn=" .. tostring(e.fn and (e.fn.name or type(e.fn))) .. "\n") end
     dir_stack[#dir_stack+1] = e.dir
     scopes[#scopes+1] = deepcopy(e.scope)
-    if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE defer run dir=" .. tostring(e.dir.src) .. " scope_cur=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_SOURCE_DIR"]) .. " scope_listdir=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_LIST_DIR"]) .. " top_before=" .. tostring(dir_stack[#dir_stack-1] and dir_stack[#dir_stack-1].src) .. "\n") end
+    if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFER dir=" .. tostring(e.dir.src) .. " scope_cur=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_cur=" .. tostring(e.scope["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_listdir=" .. tostring(e.scope["CMAKE_CURRENT_LIST_DIR"]) .. " scope_listdir=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_LIST_DIR"]) .. " top_before=" .. tostring(dir_stack[#dir_stack-1] and dir_stack[#dir_stack-1].src) .. " ndir=" .. tostring(#dir_stack) .. " nscopes=" .. tostring(#scopes) .. "\n") end
     local _ok, _res = pcall(function()
       local f = e.fn
       if type(f) == "table" then
@@ -3096,7 +3097,9 @@ local function get_path_component(path, mode)
         idx = idx + 1
       end
     end
-    return "/" .. table.concat(parts, "/")
+    local _rp = "/" .. table.concat(parts, "/")
+    if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE realpath-result path=" .. tostring(path) .. " result=" .. _rp .. " curdir=" .. tostring(cur_dir() and cur_dir().src) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
+    return _rp
   elseif mode == "PROGRAM" then return split_first_word(path) or path
   end
   return path
@@ -6222,9 +6225,11 @@ do_execute_nodes = function(nodes, lo, hi)
               _ddir = tostring(eargs[4] or "")
               _di = 5
             end
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG cmd=[" .. tostring(eargs[_di] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. " scope_cur=" .. tostring(get_var("CMAKE_CURRENT_SOURCE_DIR")) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
             local _dcmd = tostring(eargs[_di] or ""):lower()
             for _k = _di + 1, #eargs do _dargs[#_dargs+1] = eargs[_k] end
             local _dfn = functions[_dcmd] or commands[_dcmd]
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG2 cmd=[" .. tostring(eargs[_di] or "") .. "] fn=" .. tostring(_dfn and (_dfn.name or type(_dfn))) .. "\n") end
             if _dfn then
               -- Resolve target directory record for DIRECTORy form.
               local _tdir = cur_dir()
@@ -6285,12 +6290,14 @@ do_execute_nodes = function(nodes, lo, hi)
               if not _ok5 then error(_res5) end
             end
           elseif _cl1 == "EVAL" then
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE eval-code=[" .. tostring(eargs[3] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. "\n") end
             local _code = nil
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
               local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval.cmake"
               do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
               local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
+              read_cache_invalidate(_tmp)
               local _enodes = parse_file(_tmp)
               local _eok, _eres = pcall(do_execute_nodes, _enodes, 1, #_enodes)
               if not _eok and not tostring(_eres):find("__RETURN__", 1, true) then error(_eres) end
