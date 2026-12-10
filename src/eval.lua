@@ -1300,7 +1300,12 @@ eval_condition = function(args, qflags)
     if up == "NOT" and not tok_quoted then
       local _ntok = nextarg()
       local _nup = tostring(_ntok or ""):upper()
-      if _nup == "TARGET" then
+      -- NOT TARGET is the unary form only when the token after TARGET
+      -- is not a binary operator such as IN_LIST. An operand spelled
+      -- TARGET with a following binary operator parses as a value.
+      if _nup == "TARGET" and not ({
+        EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
+      })[tostring(peek() or ""):upper()] then
         local _nname = tostring(nextarg() or "")
         return not target_visible_from(_nname, (cur_dir() and cur_dir().src) or "")
       elseif _nup == "DEFINED" then return not is_defined(nextarg())
@@ -1314,9 +1319,11 @@ eval_condition = function(args, qflags)
       end
     elseif up == "DEFINED" and not tok_quoted then local n = nextarg(); return is_defined(n)
     elseif up == "COMMAND" and not tok_quoted then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
-    elseif up == "TARGET" and not tok_quoted and not ({
+    elseif up == "TARGET" and not tok_quoted
+      and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")"
+           or not ({
       EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
-    })[tostring(peek() or ""):upper()] then
+    })[tostring(peek() or ""):upper()]) then
       local n = tostring(nextarg())
       return target_visible_from(n, (cur_dir() and cur_dir().src) or "")
     elseif up == "EXISTS" and not tok_quoted then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
