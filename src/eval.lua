@@ -2860,11 +2860,19 @@ reg("file", function(args)
       local _opath = tostring(outp)
       if _opath:find("$<", 1, true) then _opath = expand_genex_in_string(_opath, target) end
       if content then
-        content = expand_all(content, target)
+        -- CONTENT form evaluates genex. INPUT form is a configure_file
+        -- product: copy it verbatim and expand genex only, keeping
+        -- ${} pc variables intact for pkg-config.
+        local _is_input = false
+        for i = 2, #args do if args[i] == "INPUT" then _is_input = true end end
+        if _is_input then
+          if content:find("$<", 1, true) then content = expand_genex_in_string(content, target) end
+        else
+          content = expand_all(content, target)
+        end
         write_all(_opath, content)
         gen_headers[#gen_headers+1] = _opath
       elseif content == nil then
-        -- INPUT form already read content above; nothing else to do.
         gen_headers[#gen_headers+1] = _opath
       end
     end

@@ -1,0 +1,3 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/lib
+Libs: -L${libdir} -l@_on@
