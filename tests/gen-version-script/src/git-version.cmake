@@ -1,0 +1,2 @@
+set(GIT_VERSION "9.9")
+set(PPSSPP_GIT_VERSION "x")

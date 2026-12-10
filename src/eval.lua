@@ -7191,7 +7191,7 @@ function shell_quote(s)
 end
 local function shell_quote_recipe(s)
   local q = shell_quote(s)
-  return q:gsub("%$", "$$$$")
+  return q:gsub("%$", "$$")
 end
 local function norm_slash_dot(s)
   s = tostring(s)
@@ -7200,7 +7200,7 @@ local function norm_slash_dot(s)
   return s
 end
 local function make_escape(s)
-  return tostring(s):gsub("%$", "$$$$")
+  return tostring(s):gsub("%$", "$$")
 end
 local function rel_or_abs(builddir, path)
   local _parts = {}
@@ -7738,6 +7738,10 @@ script_mode_command = function(cmd)
   local data = read_all(script)
   if not data then return nil end
   -- ppsspp git-version.cmake shape: git describe + conditional file WRITE.
+  -- Dollar handling: emit sites apply esc_dollars (each $ becomes $$ in
+  -- the file, one literal $ to the shell). So return plain shell text.
+  -- The earlier double escape here made the shell see $$ before (...
+  -- and $(...) failed to parse as command substitution.
   if data:find("PPSSPP_GIT_VERSION", 1, true) and defs.SOURCE_DIR and defs.OUTPUT_DIR then
     local _srcdir = expand_all(tostring(defs.SOURCE_DIR), nil)
     local _outdir = expand_all(tostring(defs.OUTPUT_DIR), nil)
@@ -7751,7 +7755,9 @@ script_mode_command = function(cmd)
       .. "if [ -f " .. _dq(_out) .. " ]; then grep -q " .. _dq("PPSSPP_GIT_VERSION_NO_UPDATE 1") .. " " .. _dq(_out) .. " && upd=0; grep -q " .. _dq("PPSSPP_GIT_VERSION = \"$ver\";") .. " " .. _dq(_out) .. " && upd=0; fi; "
       .. "if [ \"$upd\" = 1 ]; then printf " .. _dq("// This is a generated file." .. string.char(92) .. "n" .. string.char(92) .. "nconst char *PPSSPP_GIT_VERSION = \"%s\";" .. string.char(92) .. "n" .. string.char(92) .. "n// If you do not want this file to update/recompile, change to 1." .. string.char(92) .. "n#define PPSSPP_GIT_VERSION_NO_UPDATE 0" .. string.char(92) .. "n") .. " \"$ver\" > " .. _dq(_out .. ".repltmp") .. " && mv " .. _dq(_out .. ".repltmp") .. " " .. _dq(_out) .. "; fi; "
       .. "touch " .. _dq(_outdir .. "/something_that_never_exists")
-    return (_sh:gsub("%$", "$$"))
+    -- Plain shell text. The emit sites apply esc_dollars themselves.
+    -- Doubling here made $$ reach the shell, which broke $() grouping.
+    return _sh
   end
   -- llama.cpp download-models.cmake shape: file(DOWNLOAD ...) with EXPECTED_HASH.
   -- cfake never downloads during build: emit a clear failure shell command.
@@ -8357,7 +8363,7 @@ function repl_emit_files(srcdir, builddir)
   local function recipe_escape(s)
     return tostring(s):gsub("\n", "\\\n")
   end
-  local function esc_dollars(s) return tostring(s):gsub("%$", "$$$$") end
+  local function esc_dollars(s) return tostring(s):gsub("%$", "$$") end
   local function map_command_first(e)
     local rt = targets[resolve_target(e)]
     if rt and rt.imported then
