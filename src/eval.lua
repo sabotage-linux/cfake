@@ -6612,7 +6612,8 @@ local function find_kind(args, kind)
   -- find_program(VAR names... [PATHS ...] ...)
   -- find_file(VAR names... ...)
   local var = args[1]
-  if get_var(var) ~= nil and tostring(get_var(var)):find("NOTFOUND") == nil then return end
+  local _cached = get_var(var)
+  if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then return end
   local names = {}; local paths = {}
   local i = 2; local mode = nil
   while i <= #args do
