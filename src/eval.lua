@@ -579,8 +579,23 @@ function expand_vars(s)
         if is_env then
           out[#out+1] = _get_env(nm) or ""
         else
-          local v = get_var(nm)
-          out[#out+1] = v == nil and "" or tostring(v)
+          -- Macro parameters substitute textually (upstream). The
+          -- binding stack holds innermost-frame arg texts. A body
+          -- write set(${param} X) must not change later ${param}
+          -- substitutions in the same body.
+          local _mv = nil
+          if S._macro_bindings then
+            for _fi = #S._macro_bindings, 1, -1 do
+              local _fv = S._macro_bindings[_fi][nm]
+              if _fv ~= nil then _mv = _fv; break end
+            end
+          end
+          if _mv ~= nil then
+            out[#out+1] = _mv
+          else
+            local v = get_var(nm)
+            out[#out+1] = v == nil and "" or tostring(v)
+          end
         end
         i = j
       elseif c == "\002" then
@@ -5970,6 +5985,13 @@ local function do_execute_nodes(nodes, lo, hi)
           saved["ARGV0"] = {had = sc["ARGV0"] ~= nil, val = sc["ARGV0"]}
         end
         for idx, pname in ipairs(f.params) do sc[pname] = eargs[idx] end
+        local _macro_frame = nil
+        if f.is_macro then
+          _macro_frame = {}
+          for idx, pname in ipairs(f.params) do _macro_frame[pname] = eargs[idx] end
+          S._macro_bindings = S._macro_bindings or {}
+          S._macro_bindings[#S._macro_bindings+1] = _macro_frame
+        end
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV"] = table.concat(eargs, ";")
         for _ai2 = 0, #eargs - 1 do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
@@ -5984,12 +6006,42 @@ local function do_execute_nodes(nodes, lo, hi)
         S._argv_stack = S._argv_stack or {}
         S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+        if _macro_frame and S._macro_bindings then S._macro_bindings[#S._macro_bindings] = nil end
         S._argv_stack[#S._argv_stack] = nil
         S._call_stack[#S._call_stack] = nil
         if f.is_macro and saved then
+          -- Upstream macro parameters are substituted textually at the
+          -- call site. The parameter NAME never becomes a variable the
+          -- body reads directly: ${param} expands to the argument text,
+          -- then to that variable's value. Nested calls rebind the same
+          -- names. On return, restore the outer BINDINGS (argument
+          -- texts), but keep body writes to out-var variables.
+          -- Implementation: for each param, if the body overwrote the
+          -- param variable itself with something other than its bound
+          -- argument text AND other than the pre-call caller value,
+          -- legacy code relied on the write through ${param} to the
+          -- out-var, not on the param variable. Restoring bindings is
+          -- therefore safe: set(${param} X) wrote variable named by the
+          -- bound text, which stays untouched here.
+          -- ARGV/ARGC restore to pre-call values for CPA nesting.
           local _msc = cur_scope()
+          -- Restore pre-call values for parameter names whose binding
+          -- clobbered a caller variable, EXCEPT self-named out-var
+          -- calls (earg text equals param name, the Qt macro style):
+          -- there the body writes the caller variable itself through
+          -- ${param} and the result must persist.
+          for _idx2, _pn2 in ipairs(f.params) do
+            if eargs[_idx2] ~= _pn2 then
+              local _sv = saved[_pn2]
+              if _sv then
+                if _sv.had then _msc[_pn2] = _sv.val else _msc[_pn2] = nil end
+              end
+            end
+          end
           for _k, _sv in pairs(saved) do
-            if _sv.had then _msc[_k] = _sv.val else _msc[_k] = nil end
+            if _k == "ARGC" or _k == "ARGV" or _k == "ARGN" or _k == "ARGV0" or _k:match("^ARGV%d+$") then
+              if _sv.had then _msc[_k] = _sv.val else _msc[_k] = nil end
+            end
           end
         end
         if push_scope then table.remove(scopes) end
