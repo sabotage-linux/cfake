@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(fnprobe2 LANGUAGES C)
+check_function_exists(clonefile HAVE_CLONEFILE)
+message(STATUS "HAVE_CLONEFILE=[${HAVE_CLONEFILE}]")
+check_function_exists(malloc HAVE_MALLOC)
+message(STATUS "HAVE_MALLOC=[${HAVE_MALLOC}]")
