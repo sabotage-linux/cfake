@@ -8572,10 +8572,10 @@ function repl_emit_files(srcdir, builddir)
           for _, d in ipairs(_use_defs) do
             if tostring(d) ~= "" then
               for _part in tostring(d):gmatch("%S+") do
-                local _dt = _part:gsub('"', '\\"'):gsub("`", "\\`")
-                if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. _dt
-                elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. _dt
-                else defflags = defflags .. " -D" .. _dt end
+                local _dt = _part
+                if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
+                elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote(_dt)
+                else defflags = defflags .. " -D" .. shell_quote(_dt) end
               end
             end
           end
@@ -8642,10 +8642,10 @@ function repl_emit_files(srcdir, builddir)
                 for _, _part in ipairs(list_of(_cd)) do _cd_expanded[#_cd_expanded+1] = expand_genex_in_string(tostring(_part), t.name) end
                 S._genex_lang = nil
                 for _, _part in ipairs(_cd_expanded) do
-                  local _dt = tostring(_part):gsub('"', '\\"'):gsub("`", "\\`")
-                  if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. _dt
-                  elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. _dt
-                  else defflags = defflags .. " -D" .. _dt end
+                  local _dt = tostring(_part)
+                  if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then defflags = defflags .. " " .. shell_quote(_dt)
+                  elseif _dt:sub(1,1) == "-" then defflags = defflags .. " " .. shell_quote(_dt)
+                  else defflags = defflags .. " -D" .. shell_quote(_dt) end
                 end
               end
             end

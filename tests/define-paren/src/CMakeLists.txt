@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(t LANGUAGES CXX)
+add_library(lib lib.cpp)
+target_compile_definitions(lib PRIVATE "WASM_API_EXTERN=__attribute__((visibility(\"default\")))")
+add_executable(t main.cpp)
+target_link_libraries(t lib)
