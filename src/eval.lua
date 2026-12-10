@@ -5707,6 +5707,23 @@ local function do_execute_nodes(nodes, lo, hi)
             sc["CMAKE_CURRENT_FUNCTION_LIST_LINE"] = tostring(_defnode.line)
           end
         end
+        if f.is_macro then
+          -- Save caller values of macro params. Macro params live in the
+          -- caller scope, so a nested macro reusing a param name must not
+          -- clobber the outer value after it returns.
+          saved = {}
+          for _, pname in ipairs(f.params) do
+            saved[pname] = {had = sc[pname] ~= nil, val = sc[pname]}
+          end
+          saved["ARGC"] = {had = sc["ARGC"] ~= nil, val = sc["ARGC"]}
+          saved["ARGV"] = {had = sc["ARGV"] ~= nil, val = sc["ARGV"]}
+          saved["ARGN"] = {had = sc["ARGN"] ~= nil, val = sc["ARGN"]}
+          for _ai2 = 0, #eargs - 1 do
+            local _k = "ARGV" .. _ai2
+            saved[_k] = {had = sc[_k] ~= nil, val = sc[_k]}
+          end
+          saved["ARGV0"] = {had = sc["ARGV0"] ~= nil, val = sc["ARGV0"]}
+        end
         for idx, pname in ipairs(f.params) do sc[pname] = eargs[idx] end
         sc["ARGC"] = tostring(#eargs)
         sc["ARGV"] = table.concat(eargs, ";")
@@ -5724,6 +5741,12 @@ local function do_execute_nodes(nodes, lo, hi)
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
         S._argv_stack[#S._argv_stack] = nil
         S._call_stack[#S._call_stack] = nil
+        if f.is_macro and saved then
+          local _msc = cur_scope()
+          for _k, _sv in pairs(saved) do
+            if _sv.had then _msc[_k] = _sv.val else _msc[_k] = nil end
+          end
+        end
         if push_scope then table.remove(scopes) end
         if not ok then
           if tostring(res):find("__RETURN__", 1, true) then
