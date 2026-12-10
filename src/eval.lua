@@ -292,13 +292,12 @@ local function run_deferred_calls_for_dir(drec)
   local due = {}
   local rest = {}
   for _, e in ipairs(deferred_calls) do
-    if e.dir == drec then due[#due+1] = e else rest[#rest+1] = e end
+    if e.dir.src == drec.src then due[#due+1] = e else rest[#rest+1] = e end
   end
   deferred_calls = rest
   for _, e in ipairs(due) do
-    local saved_dir = dir_stack[#dir_stack]
     local saved_nscopes = #scopes
-    dir_stack[#dir_stack] = e.dir
+    dir_stack[#dir_stack+1] = e.dir
     scopes[#scopes+1] = deepcopy(e.scope)
     local _ok, _res = pcall(function()
       local f = e.fn
@@ -342,7 +341,7 @@ local function run_deferred_calls_for_dir(drec)
       end
     end)
     while #scopes > saved_nscopes do table.remove(scopes) end
-    dir_stack[#dir_stack] = saved_dir
+    table.remove(dir_stack)
     if not _ok then error(_res) end
   end
 end
@@ -3103,7 +3102,7 @@ local function get_path_component(path, mode)
 end
 reg("get_filename_component", function(args)
   local outvar, path, mode = args[1], args[2], args[3]
-  if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE gfc out=" .. tostring(outvar) .. " path=" .. tostring(path) .. " mode=" .. tostring(mode) .. " scopes=" .. tostring(#scopes) .. "\n") end
+  if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE gfc out=" .. tostring(outvar) .. " path=" .. tostring(path) .. " mode=" .. tostring(mode) .. " scopes=" .. tostring(#scopes) .. " curdir=" .. tostring(cur_dir() and cur_dir().src) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
   -- ABSOLUTE BASE_DIR x
   if mode == "ABSOLUTE" then
     local base = nil
@@ -6235,7 +6234,8 @@ do_execute_nodes = function(nodes, lo, hi)
                 end
                 _tdir = _found or _tdir
               end
-              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _tdir, scope = deepcopy(cur_scope())}
+              local _drec = {src = _tdir.src, bin = _tdir.bin, defines = _tdir.defines, includes = _tdir.includes, link_libs = _tdir.link_libs, compile_opts = _tdir.compile_opts, link_opts = _tdir.link_opts, linkdirs = _tdir.linkdirs, dir_props = _tdir.dir_props}
+              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _drec, scope = deepcopy(cur_scope())}
             end
           elseif _cl1 == "CALL" then
             local _ccmd = tostring(eargs[2] or ""):lower()
