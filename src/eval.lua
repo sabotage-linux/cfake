@@ -1335,7 +1335,7 @@ eval_condition = function(args, qflags)
     end
     local up = tostring(tok):upper()
     -- Missing LHS: binary operator first evaluates false and consumes its operand (CMake incomplete-MATCHES behavior).
-    if up == "MATCHES" or up == "STREQUAL" or up == "EQUAL" or up == "LESS" or up == "GREATER" or up == "VERSION_LESS" or up == "VERSION_GREATER" or up == "VERSION_EQUAL" or up == "LESS_EQUAL" or up == "GREATER_EQUAL" or up == "VERSION_LESS_EQUAL" or up == "VERSION_GREATER_EQUAL" or up == "IN_LIST" then
+    if up == "MATCHES" or up == "STREQUAL" or up == "EQUAL" or up == "LESS" or up == "GREATER" or up == "STRGREATER" or up == "STRLESS" or up == "STRGREATER_EQUAL" or up == "STRLESS_EQUAL" or up == "VERSION_LESS" or up == "VERSION_GREATER" or up == "VERSION_EQUAL" or up == "LESS_EQUAL" or up == "GREATER_EQUAL" or up == "VERSION_LESS_EQUAL" or up == "VERSION_GREATER_EQUAL" or up == "IN_LIST" then
       if peek() ~= nil then nextarg() end
       return false
     end
@@ -1343,7 +1343,7 @@ eval_condition = function(args, qflags)
     elseif up == "DEFINED" then local n = nextarg(); return is_defined(n)
     elseif up == "COMMAND" then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
     elseif up == "TARGET" and not ({
-      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
+      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
     })[tostring(peek() or ""):upper()] then
       local n = tostring(nextarg())
       return target_visible_from(n, (cur_dir() and cur_dir().src) or "")
@@ -1357,14 +1357,14 @@ eval_condition = function(args, qflags)
     elseif up == "POLICY" then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
     elseif up == "BOOL" then local v = nextarg(); return truthy(v)
     elseif up == "TEST" and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
-      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
+      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
     })[tostring(peek()):upper()]) then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
     end
     -- binary ops handled by caller; here tok is a value: peek for binop
     local op = peek()
     if op then
       local uop = tostring(op):upper()
-      local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
+      local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
       if binops[uop] then
         nextarg()
         local rhs = nextarg()
@@ -1401,6 +1401,10 @@ eval_condition = function(args, qflags)
           return false
         elseif uop == "VERSION_LESS" then return version_cmp(_ltok, _rtok) < 0
         elseif uop == "VERSION_GREATER" then return version_cmp(_ltok, _rtok) > 0
+        elseif uop == "STRGREATER" then return _ltok > _rtok
+        elseif uop == "STRLESS" then return _ltok < _rtok
+        elseif uop == "STRGREATER_EQUAL" then return _ltok >= _rtok
+        elseif uop == "STRLESS_EQUAL" then return _ltok <= _rtok
         elseif uop == "VERSION_GREATER_EQUAL" then return version_cmp(_ltok, _rtok) >= 0
         elseif uop == "VERSION_LESS_EQUAL" then return version_cmp(_ltok, _rtok) <= 0
         elseif uop == "VERSION_EQUAL" then return version_cmp(_ltok, _rtok) == 0
@@ -3692,7 +3696,7 @@ reg("add_executable", function(args)
 end)
 reg("add_custom_target", function(args)
   local name = args[1]
-  local command = {}; local depends = {}; local all = false; local byproducts = {}
+  local command = {}; local depends = {}; local all = false; local byproducts = {}; local workdir = nil
   local i = 2
   local mode = nil
   while i <= #args do
@@ -3702,7 +3706,7 @@ reg("add_custom_target", function(args)
     elseif a == "BYPRODUCTS" then mode = "BYPRODUCTS"; i = i + 1
     elseif a == "ALL" then all = true; i = i + 1
     elseif a == "USES_TERMINAL" or a == "COMMENT" or a == "WORKING_DIRECTORY" or a == "COMMAND_EXPAND_LISTS" then
-      if a == "COMMENT" or a == "WORKING_DIRECTORY" then i = i + 1 end
+      if a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 1 end
       i = i + 1
     elseif a == "VERBATIM" then i = i + 1
     else
@@ -3732,7 +3736,7 @@ reg("add_custom_target", function(args)
     if #_cur > 0 then _segments[#_segments+1] = _cur end
     if #_segments == 0 then _segments = {command} end
   end
-  customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir()}
+  customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir}
   custom_targets[tostring(name)] = true
 end)
 reg("add_custom_command", function(args)
@@ -5064,7 +5068,7 @@ local function parse_file(path)
         elseif e == "r" then parts[#parts+1] = "\r"; adv()
         elseif e == '"' then parts[#parts+1] = '"'; adv()
         elseif e == "\\" then parts[#parts+1] = "\\"; adv()
-        elseif e == ";" then parts[#parts+1] = "\\;"; adv()
+        elseif e == ";" then parts[#parts+1] = ";"; adv()
         elseif e == "$" then parts[#parts+1] = "\002"; adv()
         else parts[#parts+1] = e; adv() end
       else parts[#parts+1] = adv() end
