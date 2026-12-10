@@ -1368,7 +1368,7 @@ eval_condition = function(args, qflags)
     local tok_idx = pos - 1
     local tok_quoted = qflags and qflags[tok_idx] or false
     if tok == nil then return false end
-    if tok == "(" then
+    if tok == "(" and not tok_quoted then
       local v = parse_expr()
       if peek() == ")" then nextarg()
       else
@@ -1383,7 +1383,9 @@ eval_condition = function(args, qflags)
     end
     local up = tostring(tok):upper()
     -- Missing LHS: binary operator first evaluates false and consumes its operand (CMake incomplete-MATCHES behavior).
-    if up == "MATCHES" or up == "STREQUAL" or up == "EQUAL" or up == "LESS" or up == "GREATER" or up == "STRGREATER" or up == "STRLESS" or up == "STRGREATER_EQUAL" or up == "STRLESS_EQUAL" or up == "VERSION_LESS" or up == "VERSION_GREATER" or up == "VERSION_EQUAL" or up == "LESS_EQUAL" or up == "GREATER_EQUAL" or up == "VERSION_LESS_EQUAL" or up == "VERSION_GREATER_EQUAL" or up == "IN_LIST" then
+    -- A quoted token is a value, never an operator keyword, even when
+    -- its expanded text equals an operator name such as STREQUAL.
+    if not tok_quoted and (up == "MATCHES" or up == "STREQUAL" or up == "EQUAL" or up == "LESS" or up == "GREATER" or up == "STRGREATER" or up == "STRLESS" or up == "STRGREATER_EQUAL" or up == "STRLESS_EQUAL" or up == "VERSION_LESS" or up == "VERSION_GREATER" or up == "VERSION_EQUAL" or up == "LESS_EQUAL" or up == "GREATER_EQUAL" or up == "VERSION_LESS_EQUAL" or up == "VERSION_GREATER_EQUAL" or up == "IN_LIST") then
       if peek() ~= nil then nextarg() end
       return false
     end
