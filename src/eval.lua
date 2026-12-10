@@ -6508,6 +6508,15 @@ reg("pkg_check_modules", function(args)
   if required and not allfound then fatal("pkg_check_modules(" .. prefix .. " REQUIRED) failed for: " .. table.concat(pkgs, " ")) end
 end)
 reg("pkg_search_module", function(args) commands["pkg_check_modules"](args, nil) end)
+reg("pkg_get_variable", function(args)
+  local var = args[1]; local pkg = args[2]; local name = args[3]
+  local a = "--variable=" .. tostring(name) .. " " .. tostring(pkg)
+  local out, rc = repl.pkg_config(a)
+  if rc ~= 0 or not out then set_var(tostring(var), ""); cur_scope()[tostring(var)] = ""; return end
+  local v = tostring(out):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
+  set_var(tostring(var), v)
+  cur_scope()[tostring(var)] = v
+end)
 
 -- ============ install ============
 local function parse_install_args(args)
