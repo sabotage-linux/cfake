@@ -5694,7 +5694,7 @@ local function do_execute_nodes(nodes, lo, hi)
           if s.mode == "ITEMS" then
             for _, _tk in ipairs(s.toks) do
               local _ex = expand_vars(tostring(_tk))
-              for _part in tostring(_ex):gmatch("[^;]+") do if _part ~= "" then seq[#seq+1] = _part end end
+              for _, _part in ipairs(list_of(_ex)) do if _part ~= "" then seq[#seq+1] = _part end end
               if _ex == "" then seq[#seq+1] = "" end
             end
           elseif s.mode == "LISTS" then
@@ -5726,9 +5726,10 @@ local function do_execute_nodes(nodes, lo, hi)
           local _quoted = node.qflags and node.qflags[k]
           if _quoted then
             items[#items+1] = {v}
-          elseif v:find(";", 1, true) and not node.args[k]:find("\001", 1, true) then
-            for item in v:gmatch("[^;]+") do items[#items+1] = {item} end
-          elseif v ~= "" then items[#items+1] = {v} end
+          elseif v ~= "" then
+            -- Plain semicolons split; \; stays inside one element.
+            for _, _item in ipairs(list_of(v)) do items[#items+1] = {_item} end
+          end
         end
       end
       for _, _tup in ipairs(items) do
