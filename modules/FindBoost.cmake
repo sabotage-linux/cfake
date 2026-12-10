@@ -1,11 +1,18 @@
-# Boost headers-only probe. Success means <boost/version.hpp> compiles with
-# the compiler as configured. No include directory is invented: an empty
-# Boost_INCLUDE_DIRS means the default search path already reaches Boost.
+# Boost via compiler probe plus pkg-config.
+# The header probe uses the C++ compiler when CXX is enabled, else C.
+# Component libraries named in <PKG>_FIND_COMPONENTS become -lboost_<comp>
+# entries in Boost_LIBRARIES when the probe succeeds. No include directory
+# is invented: an empty Boost_INCLUDE_DIRS means the default search path
+# (or CXXFLAGS) already reaches Boost.
 if(DEFINED _CMAKE_REPL_FINDBOOST_INCLUDED)
   return()
 endif()
 set(_CMAKE_REPL_FINDBOOST_INCLUDED 1)
-check_include_file(boost/version.hpp HAVE_BOOST_VERSION_HPP)
+if(CMAKE_CXX_COMPILER_LOADED)
+  check_include_file_cxx(boost/version.hpp HAVE_BOOST_VERSION_HPP)
+else()
+  check_include_file(boost/version.hpp HAVE_BOOST_VERSION_HPP)
+endif()
 if(HAVE_BOOST_VERSION_HPP)
   set(Boost_FOUND TRUE)
   if(NOT DEFINED Boost_INCLUDE_DIRS)
@@ -20,6 +27,14 @@ if(HAVE_BOOST_VERSION_HPP)
     set(Boost_INCLUDE_DIR "${_BOOST_PC_INCLUDE_DIRS}")
     set(Boost_VERSION "${_BOOST_PC_VERSION}")
   endif()
+  foreach(_bc IN LISTS Boost_FIND_COMPONENTS)
+    string(TOUPPER "${_bc}" _BCU)
+    set(Boost_${_bc}_FOUND TRUE)
+    set(Boost_${_BCU}_FOUND TRUE)
+    set(Boost_${_bc}_LIBRARY "-lboost_${_bc}")
+    set(Boost_${_bc}_LIBRARIES "-lboost_${_bc}")
+    list(APPEND Boost_LIBRARIES "-lboost_${_bc}")
+  endforeach()
 endif()
 if(Boost_FOUND)
   set(Boost_FOUND TRUE)
