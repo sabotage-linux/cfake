@@ -305,6 +305,12 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_State *L = luaL_newstate();
   if (!L) { fprintf(stderr, "cfake: error: cannot create Lua state\n"); return 1; }
   luaL_openlibs(L);
+  /* Long configures allocate millions of short-lived strings and
+     tables. The default incremental GC lets the heap grow far
+     past the live set before collecting. Pin a tighter pause and
+     step multiplier so peak RSS tracks the live set. */
+  lua_gc(L, LUA_GCSETPAUSE, 110);
+  lua_gc(L, LUA_GCSETSTEPMUL, 140);
   /* eval.lua needs io/os itself. CMake scripts reach the host only through
      repl.execute (execute_process) and repl.probe_compile/link. Do not nil
      io/os here: the evaluator is trusted local code. */
