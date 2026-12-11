@@ -394,6 +394,8 @@ struct Job {
 Toolchain *g_job_tc = NULL;
 static Job *g_jobs_head = NULL, *g_jobs_tail = NULL;
 static int g_job_seq = 0;
+static int g_job_running_max = 0;
+static int g_job_submitted = 0;
 static int g_job_limit_cache = -1;
 static int g_job_limit_locked = 0;
 
@@ -423,6 +425,8 @@ int job_pending_count(void) {
   for (Job *j = g_jobs_head; j; j = j->next) if (j->state != 2) n++;
   return n;
 }
+int job_running_max(void) { return g_job_running_max; }
+int job_submitted_count(void) { return g_job_submitted; }
 static void job_enqueue(Job *j) {
   j->next = NULL;
   if (g_jobs_tail) g_jobs_tail->next = j; else g_jobs_head = j;
@@ -483,20 +487,17 @@ static void job_start(Job *j, Toolchain *tc) {
   }
   j->pid = pid;
   j->state = 1;
+  {
+    int _r = 0;
+    for (Job *_j = g_jobs_head; _j; _j = _j->next) if (_j->state == 1) _r++;
+    if (_r > g_job_running_max) g_job_running_max = _r;
+  }
 }
+static void job_harvest(void);
 static void job_pump(Toolchain *tc) {
   /* reap finished children, mark done. Non-blocking. Loop so a burst of
      completions frees slots immediately. */
-  int st; pid_t p;
-  while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
-    for (Job *j = g_jobs_head; j; j = j->next) {
-      if (j->pid == p && j->state == 1) {
-        j->state = 2;
-        j->rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-        break;
-      }
-    }
-  }
+  job_harvest();
   /* start queued jobs while slots are free */
   int running = job_running_count();
   Toolchain *eff = tc ? tc : g_job_tc;
@@ -509,6 +510,7 @@ static void job_pump(Toolchain *tc) {
   }
 }
 static Job *job_new(Toolchain *tc, int kind) {
+  g_job_submitted++;
   Job *j = calloc(1, sizeof *j);
   j->id = ++g_job_seq;
   j->kind = kind;
@@ -559,6 +561,18 @@ Job *job_submit_command(const char *cmd) {
   job_pump(g_job_tc);
   return j;
 }
+static void job_harvest(void) {
+  int st; pid_t p;
+  while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
+    for (Job *j = g_jobs_head; j; j = j->next) {
+      if (j->pid == p && j->state == 1) {
+        j->state = 2;
+        j->rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        break;
+      }
+    }
+  }
+}
 static char *read_capture(const char *path) {
   FILE *f = fopen(path, "r");
   if (!f) return xstrdup("");
@@ -575,27 +589,28 @@ static char *read_capture(const char *path) {
 }
 char *job_wait(Job *j, int *rc_out, char **err_out) {
   if (!j) { if (rc_out) *rc_out = -1; if (err_out) *err_out = xstrdup(""); return xstrdup(""); }
-  /* tc is gone by name here; job_start needs it only for probe kinds.
-     The toolchain is stashed in probe.c's static via job_pump's tc param.
-     We stored nothing, so keep a global set by submit. */
-  {
+  if (j->state == 0) {
     long _spins = 0;
-    while (j->state != 2) {
+    while (j->state == 0) {
       job_pump(g_job_tc);
-      if (j->state != 2) {
-        _spins++;
-        if (_spins > 5000) {
-          /* A queued or running job that never completes must not
-             spin the evaluator to OOM. After about ten seconds
-             wall time, give up with failure instead of looping. */
-          if (j->state == 1 && j->pid > 0) kill(j->pid, 9);
-          j->state = 2; j->rc = -1;
-          break;
-        }
-        struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000; /* 2 ms */
-        nanosleep(&ts, NULL);
-      }
+      if (j->state != 0) break;
+      _spins++;
+      if (_spins > 5000) { j->state = 2; j->rc = -1; break; }
+      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000;
+      nanosleep(&ts, NULL);
     }
+  }
+  if (j->state == 1 && j->pid > 0) {
+    int st = 0;
+    for (;;) {
+      pid_t _w = waitpid(j->pid, &st, 0);
+      if (_w == j->pid) { j->state = 2; j->rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1; break; }
+      if (_w < 0 && errno == EINTR) continue;
+      if (j->state != 2) { j->state = 2; j->rc = -1; }
+      break;
+    }
+    job_harvest();
+    job_pump(g_job_tc);
   }
   if (rc_out) *rc_out = j->rc;
   if (err_out) *err_out = read_capture(j->errpath);

@@ -294,6 +294,14 @@ static int l_job_limit_fn(lua_State *L) {
   lua_pushinteger(L, job_limit());
   return 1;
 }
+static int l_job_maxrun(lua_State *L) {
+  lua_pushinteger(L, job_running_max());
+  return 1;
+}
+static int l_job_submitted(lua_State *L) {
+  lua_pushinteger(L, job_submitted_count());
+  return 1;
+}
 static int l_job_drain(lua_State *L) {
   job_drain_all();
   return 0;
@@ -335,6 +343,8 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_job_wait); lua_setfield(L, -2, "job_wait");
   lua_pushcfunction(L, l_job_pending); lua_setfield(L, -2, "job_pending");
   lua_pushcfunction(L, l_job_limit_fn); lua_setfield(L, -2, "job_limit");
+  lua_pushcfunction(L, l_job_maxrun); lua_setfield(L, -2, "job_maxrun");
+  lua_pushcfunction(L, l_job_submitted); lua_setfield(L, -2, "job_submitted");
   lua_pushcfunction(L, l_job_drain); lua_setfield(L, -2, "job_drain");
   cfake_register_regex(L);
   lua_setglobal(L, "repl");

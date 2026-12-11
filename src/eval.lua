@@ -42,6 +42,7 @@ local function _prof_dump()
   io.stderr:write("PROFILE kindx_sum t=" .. string.format("%.2f", _sum) .. "\n")
   for _lk, _lv in pairs(S._list_calls or {}) do io.stderr:write("PROFILE listcnt " .. _lk .. " n=" .. tostring(_lv) .. "\n") end
   for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
+  if repl.job_maxrun then io.stderr:write("PROFILE jobpool submitted=" .. tostring(repl.job_submitted()) .. " maxrun=" .. tostring(repl.job_maxrun()) .. " limit=" .. tostring(repl.job_limit()) .. "\n") end
   io.stderr:write("PROFILE pkgmemo hit=" .. tostring(S._pkg_stats and S._pkg_stats.hit or 0) .. " miss=" .. tostring(S._pkg_stats and S._pkg_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
 end
@@ -1540,8 +1541,17 @@ eval_condition = function(args, qflags)
   local function nextarg() local a = args[pos]; pos = pos + 1; return a end
   local parse_expr
   local function _deref(x)
-    local v = get_var(tostring(x))
-    return tostring(v ~= nil and v or x)
+    local _xs = tostring(x)
+    if _xs == "" or _xs:find("[/\\; ]", 1, false) or _xs:find(";", 1, true) or _xs:sub(1,1) == "/" or _xs:sub(1,1) == "-" or _xs:sub(1,1) == '"' then return _xs end
+    if _xs:find("^%d+$") then return _xs end
+    local _up = _xs:upper()
+    if _up == "TRUE" or _up == "FALSE" or _up == "ON" or _up == "OFF" or _up == "YES" or _up == "NO" or _up == "NOTFOUND" then
+      local _cv = get_var(_xs)
+      if _cv == nil then return _xs end
+      return tostring(_cv)
+    end
+    local v = get_var(_xs)
+    return tostring(v ~= nil and v or _xs)
   end
   local function parse_primary()
     local tok = nextarg()
@@ -1686,7 +1696,13 @@ eval_condition = function(args, qflags)
     -- single token truthiness: expand variable name if tok is a defined var name?
     -- cmake: if(FOO) dereferences FOO. Our args were already ${}-expanded at command level,
     -- but bare names remain. Dereference one level if get_var(tok) exists and tok is not a constant.
-    local v = get_var(tostring(tok))
+    local _ts = tostring(tok)
+    local _const_up = _ts:upper()
+    if _const_up == "TRUE" or _const_up == "ON" or _const_up == "YES" or _const_up == "1" then return true end
+    if _const_up == "FALSE" or _const_up == "OFF" or _const_up == "NO" or _const_up == "0" or _const_up == "N" or _const_up == "IGNORE" or _const_up == "NOTFOUND" then return false end
+    if _ts:find("/", 1, true) or _ts:find(";", 1, true) or _ts:find(" ", 1, true) then return truthy(_ts) end
+    if tonumber(_ts) ~= nil then return truthy(_ts) end
+    local v = get_var(_ts)
     if v ~= nil then v = tostring(v)
       -- if tok itself is a true/false constant word, prefer literal
       local u = tostring(tok):upper()

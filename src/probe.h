@@ -55,6 +55,8 @@ void job_set_owned(Job *j);
 int job_owned(Job *j);
 void job_free(Job *j);
 int job_pending_count(void);
+int job_running_max(void);
+int job_submitted_count(void);
 void job_drain_all(void);
 char *probe_run(Toolchain *tc, const char *const *argv, int *rc);
 /* Run compiler -dM -E with user CPPFLAGS/CFLAGS (target) or without (host).
