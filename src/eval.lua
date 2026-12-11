@@ -2,9 +2,28 @@
 -- State: S = { vars (cache), scopes, targets, installs, customs, tests, defines, tc }
 local S = {}
 local _prof_t0 = os.clock()
-S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0, cmds = 0, cmds_t = 0, popens = 0, waits = 0, wait_t = 0, gc_t = 0}
+S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0, cmds = 0, cmds_t = 0, popens = 0, waits = 0, wait_t = 0, gc_t = 0, dc_calls = 0, dc_entries = 0}
 local function prof(mark)
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
+end
+local _prof_on = os.getenv("CFAKE_PROFILE") ~= nil
+local _kind_n = {}
+local _kind_t = {}
+local function _kind_of(cmd, isfn)
+  if cmd == "if" then return "if" end
+  if cmd == "foreach" then return "foreach" end
+  if cmd == "while" then return "while" end
+  if cmd == "block" then return "block" end
+  if cmd == "function" or cmd == "macro" then return cmd end
+  if isfn then return "userfn" end
+  return cmd or "?"
+end
+local function _prof_dump()
+  if not _prof_on then return end
+  local ks = {}
+  for k in pairs(_kind_n) do ks[#ks+1] = k end
+  table.sort(ks, function(a, b) return (_kind_t[b] or 0) < (_kind_t[a] or 0) end)
+  for _, k in ipairs(ks) do io.stderr:write("PROFILE kind " .. k .. " n=" .. tostring(_kind_n[k]) .. " t=" .. string.format("%.2f", _kind_t[k] or 0) .. "\n") end
 end
 local scopes
 local function _is_nodes_array(v)
@@ -13,6 +32,7 @@ local function _is_nodes_array(v)
   return type(n1) == "table" and rawget(n1, "cmd") ~= nil and rawget(n1, "args") ~= nil
 end
 local function deepcopy(v, seen)
+  S._prof_counts.dc_calls = S._prof_counts.dc_calls + 1
   if type(v) ~= "table" then return v end
   if rawget(v, "__future") == true then return v end
   if _is_nodes_array(v) then return v end
@@ -23,12 +43,12 @@ local function deepcopy(v, seen)
   for _si = 1, #scopes do if scopes[_si] == v then _live = true; break end end
   if _live then
     local t = {}
-    for k, x in pairs(v) do t[k] = x end
+    for k, x in pairs(v) do t[k] = x; S._prof_counts.dc_entries = S._prof_counts.dc_entries + 1 end
     return t
   end
   seen = seen or {}; if seen[v] then return seen[v] end
   local t = {}; seen[v] = t
-  for k, x in pairs(v) do t[k] = deepcopy(x, seen) end
+  for k, x in pairs(v) do t[k] = deepcopy(x, seen); S._prof_counts.dc_entries = S._prof_counts.dc_entries + 1 end
   return t
 end
 local policy_old
@@ -5696,11 +5716,19 @@ end
 do_execute_nodes = function(nodes, lo, hi)
   local i = lo
   local _gc_tick = 0
+  local _samp = _prof_on and 64 or 1000000000
+  local _prev_kind, _prev_t = nil, 0
+  local _acc_n, _acc_t = nil, 0
   while i <= hi do
     _gc_tick = _gc_tick + 1
     if _gc_tick >= 2000 then _gc_tick = 0; local _gt = os.clock(); collectgarbage("step", 200); S._prof_counts.gc_t = S._prof_counts.gc_t + (os.clock() - _gt) end
+    if _prof_on and _gc_tick % _samp == 0 then
+      local _now = os.clock()
+      if _prev_kind then _kind_t[_prev_kind] = (_kind_t[_prev_kind] or 0) + (_now - _prev_t); _prev_t = _now end
+    end
     local node = nodes[i]
     local cmd = node.cmd
+    if _prof_on then local _k = _kind_of(cmd, functions[cmd] ~= nil and commands[cmd] == nil); _kind_n[_k] = (_kind_n[_k] or 0) + 1; _prev_kind = _k; if _prev_t == 0 then _prev_t = os.clock() end end
     if cmd == "if" then
       -- evaluate branches
       local branches = {} -- {cond_args or "else", lo, hi}
@@ -7757,6 +7785,8 @@ function repl_main(srcdir, builddir, tc)
   _materialize_all()
   if os.getenv("CFAKE_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE counts cmds=" .. S._prof_counts.cmds .. " cmds_t=" .. string.format("%.2f", S._prof_counts.cmds_t) .. " popens=" .. S._prof_counts.popens .. " waits=" .. S._prof_counts.waits .. " wait_t=" .. string.format("%.2f", S._prof_counts.wait_t) .. " gc_t=" .. string.format("%.2f", S._prof_counts.gc_t) .. "\n") end
+  _prof_dump()
+  if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE deepcopy calls=" .. S._prof_counts.dc_calls .. " entries=" .. S._prof_counts.dc_entries .. "\n") end
   prof("eval-done")
   -- expose results to C emitter via globals
   _G.REPL_RESULT = {
