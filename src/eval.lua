@@ -6,19 +6,23 @@ S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0}
 local function prof(mark)
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
 end
+local scopes
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
   if rawget(v, "__future") == true then return v end
-  -- Scope values are strings or shared future tables. Copy the
-  -- table shell only, never recurse into values: a snapshot that
-  -- stored a live scope table by reference would clone the whole
-  -- scope graph on every function entry.
+  -- Scope snapshots must never alias a live scope table. Copy the
+  -- shell and share leaf values by reference; recurse only into
+  -- plain data tables that are not any live scope.
+  local _live = nil
+  for _si = 1, #scopes do if scopes[_si] == v then _live = true; break end end
+  if _live then
+    local t = {}
+    for k, x in pairs(v) do t[k] = x end
+    return t
+  end
   seen = seen or {}; if seen[v] then return seen[v] end
   local t = {}; seen[v] = t
-  for k, x in pairs(v) do
-    if type(x) == "table" and rawget(x, "__future") ~= true then t[k] = x
-    else t[k] = deepcopy(x, seen) end
-  end
+  for k, x in pairs(v) do t[k] = deepcopy(x, seen) end
   return t
 end
 local policy_old
@@ -110,7 +114,7 @@ end
 S._download_allowed = repl_download_allowed
 S.list_of = list_of
 -- scopes: stack of tables; cache is separate global table
-local scopes = {}
+scopes = {}
 local cache_vars = {}
 local policy_states = {}
 policy_old = function(name)
@@ -6379,6 +6383,8 @@ S.find_module_file = find_module_file
 local repl_find_fallback_fwd = nil
 local included_guards = {}
 local function do_include_file(path)
+  S._include_count = (S._include_count or 0) + 1
+  if os.getenv("CFAKE_PROFILE") and S._include_count % 2000 == 0 then io.stderr:write("PROFILE includes=" .. tostring(S._include_count) .. " path=" .. tostring(path) .. "\n") end
   local _includer = S._cur_node
   S._include_stack = S._include_stack or {}
   S._include_paths = S._include_paths or {}
