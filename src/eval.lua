@@ -2634,10 +2634,13 @@ local function is_dir(p)
   local h = io.popen("test -d '" .. tostring(p):gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
 end
 local _mkdir_done = {}
+local _mkdir_order = {}
 local function mkdir_p2(p)
   p = tostring(p)
   if _mkdir_done[p] then return end
   _mkdir_done[p] = true
+  _mkdir_order[#_mkdir_order+1] = p
+  while #_mkdir_order > 2048 do _mkdir_done[table.remove(_mkdir_order, 1)] = nil end
   if repl.mkdir_p then repl.mkdir_p(p); return end
   local q = p:gsub("'", "'\\''")
   local h = io.popen("mkdir -p -- '" .. q .. "'"); if h then h:close() end
@@ -6000,7 +6003,7 @@ do_execute_nodes = function(nodes, lo, hi)
       if not end_idx then error(cmd .. " without " .. endcmd) end
       local _fname_l = tostring(fname):lower()
       if functions[_fname_l] then functions["_" .. _fname_l] = functions[_fname_l] end
-      functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname, defnode = node}
+      functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname}
       i = end_idx + 1
     elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" or cmd == "endblock" then
       error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (" .. tostring(node.orig) .. "):\n  Flow control statements are not properly nested.", 0)
