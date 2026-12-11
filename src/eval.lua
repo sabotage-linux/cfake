@@ -6933,6 +6933,30 @@ reg("find_package", function(args)
     set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
     return
   end
+  if pkg == "Python" then
+    -- find_package(Python) is the FindPython3 module in upstream
+    -- (Python3 renamed). Treat it as an interpreter find so
+    -- Python_Interpreter_FOUND and Python_EXECUTABLE are set.
+    local _out, _rc = repl.execute({"sh", "-c", "command -v python3"})
+    if _rc == 0 and _out and _out:match("%S") then
+      local _path = tostring(_out):gsub("%s+$", "")
+      set_var("Python_EXECUTABLE", _path); cur_scope()["Python_EXECUTABLE"] = _path
+      set_var("Python_Interpreter_FOUND", "TRUE"); cur_scope()["Python_Interpreter_FOUND"] = "TRUE"
+      set_var("Python_FOUND", "TRUE"); cur_scope()["Python_FOUND"] = "TRUE"
+      set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
+      set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      if not targets["Python::Interpreter"] and not alias_map["Python::Interpreter"] then
+        local _it = add_target("Python::Interpreter", "EXECUTABLE", {})
+        _it.imported = true
+        _it.props.IMPORTED_LOCATION = _path
+      end
+      return
+    end
+    set_var("Python_FOUND", "FALSE"); cur_scope()["Python_FOUND"] = "FALSE"
+    set_var(up .. "_FOUND", "FALSE"); cur_scope()[up .. "_FOUND"] = "FALSE"
+    if required then fatal("find_package(Python) REQUIRED but not found (no python3 in PATH)") end
+    return
+  end
   if pkg == "Git" or pkg == "Hg" or pkg == "PythonInterp" or pkg == "Python3Interp" or pkg == "Perl" then
     local _prog = pkg; if pkg == "Hg" then _prog = "hg" elseif pkg == "Git" then _prog = "git" elseif pkg:find("Python") then _prog = "python3" end
     local _out, _rc = repl.execute({"sh", "-c", "command -v " .. shell_quote_early(_prog)})
