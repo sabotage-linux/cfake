@@ -578,11 +578,23 @@ char *job_wait(Job *j, int *rc_out, char **err_out) {
   /* tc is gone by name here; job_start needs it only for probe kinds.
      The toolchain is stashed in probe.c's static via job_pump's tc param.
      We stored nothing, so keep a global set by submit. */
-  while (j->state != 2) {
-    job_pump(g_job_tc);
-    if (j->state != 2) {
-      struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000; /* 2 ms */
-      nanosleep(&ts, NULL);
+  {
+    long _spins = 0;
+    while (j->state != 2) {
+      job_pump(g_job_tc);
+      if (j->state != 2) {
+        _spins++;
+        if (_spins > 5000) {
+          /* A queued or running job that never completes must not
+             spin the evaluator to OOM. After about ten seconds
+             wall time, give up with failure instead of looping. */
+          if (j->state == 1 && j->pid > 0) kill(j->pid, 9);
+          j->state = 2; j->rc = -1;
+          break;
+        }
+        struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000; /* 2 ms */
+        nanosleep(&ts, NULL);
+      }
     }
   }
   if (rc_out) *rc_out = j->rc;

@@ -1455,7 +1455,11 @@ eval_condition = function(args, qflags)
     elseif up == "IS_READABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "r") end; local h = io.popen("test -r '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "IS_WRITABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "w") end; local h = io.popen("test -w '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "IS_EXECUTABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "x") end; local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
-    elseif up == "POLICY" and not tok_quoted then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
+    elseif up == "POLICY" and not tok_quoted
+      and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")"
+           or not ({
+      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
+    })[tostring(peek() or ""):upper()]) then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
     elseif up == "BOOL" and not tok_quoted then local v = nextarg(); return truthy(v)
     elseif up == "TEST" and not tok_quoted and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
       EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
@@ -1466,7 +1470,10 @@ eval_condition = function(args, qflags)
     if op then
       local uop = tostring(op):upper()
       local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
-      if binops[uop] then
+      -- IN_LIST must reach its own branch below. The generic binop
+      -- branch dereferences the RHS list variable name as a value
+      -- and errors when the list variable is undefined in scope.
+      if binops[uop] and uop ~= "IN_LIST" then
         nextarg()
         local rhs = nextarg()
         if rhs == nil then
@@ -5608,7 +5615,7 @@ do_execute_nodes = function(nodes, lo, hi)
   local _gc_tick = 0
   while i <= hi do
     _gc_tick = _gc_tick + 1
-    if _gc_tick >= 2000 then _gc_tick = 0; collectgarbage("step", 200) end
+    if _gc_tick >= 100 then _gc_tick = 0; collectgarbage("collect"); collectgarbage("step", 200) end
     local node = nodes[i]
     local cmd = node.cmd
     if cmd == "if" then
