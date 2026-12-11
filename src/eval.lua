@@ -3579,8 +3579,13 @@ reg("get_property", function(args)
     for i = 3, #args do if args[i] == "SET" then _formatted = "SET" end end
     if _formatted == "SET" then
       set_var(outvar, (S.global_props and prop and S.global_props[prop] ~= nil) and "TRUE" or "FALSE")
+    elseif S.global_props and prop and S.global_props[prop] ~= nil then
+      set_var(outvar, S.global_props[prop])
     else
-      set_var(outvar, (S.global_props and prop and S.global_props[prop]) or "")
+      -- Unset property leaves the output variable undefined
+      -- (upstream). An empty value would make DEFINED true
+      -- and dynamic property names expand with an empty part.
+      cur_scope()[tostring(outvar)] = nil
     end
   elseif scope == "SOURCE" then
     local prop = nil
