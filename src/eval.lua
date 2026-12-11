@@ -10108,7 +10108,10 @@ function repl_emit_files(srcdir, builddir)
     for _, tn in ipairs(ex.targets or {}) do
       lines[#lines+1] = "# cfake-target: name=" .. tostring(tn) .. " type=UNKNOWN fallback=-l" .. tostring(tn) .. "\n"
     end
-    local f = assert(io.open(ex.file, "w")); f:write(table.concat(lines, "")); f:close()
+    local _ef = tostring(ex.file)
+    if _ef:sub(1,1) ~= "/" then _ef = builddir .. "/" .. _ef end
+    do local _d = dirname(_ef); if _d ~= "." and _d ~= "" then local _h = io.popen("mkdir -p -- '" .. _d:gsub("'", "'\\''") .. "'"); if _h then _h:close() end end end
+    local f = assert(io.open(_ef, "w")); f:write(table.concat(lines, "")); f:close()
   end
   for _, ex in ipairs(R.exports or {}) do
     if not ex.name then goto continue_export end
