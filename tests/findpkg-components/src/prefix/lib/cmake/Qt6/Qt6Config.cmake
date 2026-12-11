@@ -1,0 +1,5 @@
+set(Qt6_FOUND TRUE)
+message(STATUS "FPC umbrella comps=[${Qt6_FIND_COMPONENTS}] name=[${CMAKE_FIND_PACKAGE_NAME}]")
+foreach(_m ${Qt6_FIND_COMPONENTS})
+  find_package(Qt6${_m} ${Qt6_FIND_VERSION} QUIET CONFIG PATHS "${CMAKE_CURRENT_LIST_DIR}/..")
+endforeach()

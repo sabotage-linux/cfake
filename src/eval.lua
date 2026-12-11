@@ -6680,7 +6680,7 @@ reg("find_package", function(args)
   local pkg = tostring(args[1] or "")
   if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE find_package pkg=" .. pkg .. " nargs=" .. #args .. "\n") end
   local required = false; local quiet = false; local no_module = false; local search_paths = {}
-  local version = nil; local components = {}
+  local version = nil; local components = {}; local _fp_seen_components = false
   local mode = nil
   local i = 2
   while i <= #args do
@@ -6689,11 +6689,12 @@ reg("find_package", function(args)
     elseif a == "QUIET" or a == "NO_POLICY_SCOPE" then quiet = true; i = i + 1
     elseif a == "NO_MODULE" then no_module = true; quiet = true; i = i + 1
     elseif a == "COMPONENTS" then
+      _fp_seen_components = true
       i = i + 1
       while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS") do components[#components+1] = args[i]; i = i + 1 end
     elseif a == "OPTIONAL_COMPONENTS" then
       i = i + 1
-      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS") do i = i + 1 end
+      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS") do components[#components+1] = args[i]; i = i + 1 end
     elseif a:match("^[0-9]") then version = a; i = i + 1
     elseif a == "EXACT" then i = i + 1
     elseif a == "GLOBAL" or a == "REGISTRY_VIEW" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_DEFAULT_PATH" or a == "CONFIG" then i = i + 1
@@ -6724,6 +6725,8 @@ reg("find_package", function(args)
     cur_scope()[up .. "_FIND_COMPONENTS"] = join_list(components)
     cur_scope()[pkg .. "_FIND_VERSION"] = version or ""
     cur_scope()[pkg .. "_FIND_COMPONENTS"] = join_list(components)
+    cur_scope()[up .. "_FIND_OPTIONAL_COMPONENTS"] = join_list(components)
+    cur_scope()[pkg .. "_FIND_OPTIONAL_COMPONENTS"] = join_list(components)
     local ok, res = pcall(do_include_file, found_mod)
     if not ok then
       if tostring(res):find("__RETURN__", 1, true) then ok = true else error(res) end
@@ -6846,6 +6849,8 @@ reg("find_package", function(args)
     cur_scope()[up .. "_FIND_COMPONENTS"] = join_list(components)
     cur_scope()[pkg .. "_FIND_VERSION"] = version or ""
     cur_scope()[pkg .. "_FIND_COMPONENTS"] = join_list(components)
+    cur_scope()[up .. "_FIND_OPTIONAL_COMPONENTS"] = _fp_seen_components and "" or join_list(components)
+    cur_scope()[pkg .. "_FIND_OPTIONAL_COMPONENTS"] = _fp_seen_components and "" or join_list(components)
     cur_scope()[up .. "_FIND_QUIETLY"] = quiet and "TRUE" or "FALSE"
     cur_scope()[pkg .. "_FIND_QUIETLY"] = cur_scope()[up .. "_FIND_QUIETLY"]
     cur_scope()[up .. "_FIND_REQUIRED"] = required and "TRUE" or "FALSE"

@@ -1,0 +1,5 @@
+set(Qt6Gui_FOUND TRUE)
+if(NOT TARGET Qt6::Gui)
+  add_library(Qt6::Gui INTERFACE IMPORTED)
+  set_property(TARGET Qt6::Gui APPEND PROPERTY MODULE_PLUGIN_TYPES imageformats)
+endif()
