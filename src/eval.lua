@@ -261,16 +261,17 @@ local function target_visible_from(name, from_dir)
   return false
 end
 local function target_redefinable_from(name, from_dir)
-  -- A second creation is allowed only when the existing target is
-  -- not visible from the creating directory. Visibility for this
-  -- test follows directory scope: the creating directory and its
-  -- descendants see the target. Ancestors and siblings do not, so
-  -- they may create a scoped duplicate. find_package module code
-  -- in sibling directories relies on the scoped copy.
+  -- A global-tree target created in an ancestor directory blocks a
+  -- same-name creation in a descendant, so Qt module targets cannot
+  -- divide by directory. A same-name target created in a sibling
+  -- subtree stays redefinable from another sibling subtree, because
+  -- that sibling never sees the first copy. The scoped duplicate
+  -- path covers Find-module guards in sibling subdirectories.
   local _gt = targets[name]
   if _gt and _gt.dir_src then
     if from_dir == _gt.dir_src then return false end
     if from_dir:sub(1, #_gt.dir_src + 1) == _gt.dir_src .. "/" then return false end
+    if _gt.dir_src:sub(1, #from_dir + 1) == from_dir .. "/" then return false end
     return true
   end
   if _gt then return false end
@@ -3616,6 +3617,15 @@ end
 reg("get_target_property", function(args)
   local outvar, tname, prop = args[1], args[2], args[3]
   local t = targets[resolve_target(tname)]
+  if not t and tname then
+    local _ct = cur_dir() and cur_dir().src
+    if _ct then
+      for _k, _st in pairs(scoped_targets) do
+        local _sd, _sn = _k:match("^(.*)|([^|]+)$")
+        if _sn == tname and _sd == _ct then t = _st; break end
+      end
+    end
+  end
   if os.getenv("CFAKE_TRACE_TARGETS") and (prop == "TYPE" or prop == "MODULE_PLUGIN_TYPES") then io.stderr:write("TRACE gtp t=[" .. tostring(tname) .. "] prop=" .. tostring(prop) .. " found=" .. tostring(t ~= nil) .. " type=" .. tostring(t and t.type) .. " mpt=" .. tostring(t and t.props and t.props.MODULE_PLUGIN_TYPES) .. " known=[" .. tostring(get_var("QT_REPO_KNOWN_MODULES")) .. "] cur=" .. tostring((cur_dir() and cur_dir().src)) .. "\n") end
   if not t then set_var(outvar, tname .. "-NOTFOUND"); return end
   if prop == "LOCATION" then
