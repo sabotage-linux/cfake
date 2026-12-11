@@ -958,6 +958,7 @@ reg("cmake_parse_arguments", function(args, node)
   for k in pairs(opts) do set_var(prefix .. "_" .. k, optstate[k] or "FALSE") end
   for k in pairs(one) do if onestate[k] ~= nil then set_var(prefix .. "_" .. k, onestate[k]) else cur_scope()[prefix .. "_" .. k] = nil end end
   for k in pairs(multi) do if multistate[k] ~= nil then set_var(prefix .. "_" .. k, join_list(multistate[k])) else cur_scope()[prefix .. "_" .. k] = nil end end
+  if os.getenv("CFAKE_TRACE_TARGETS") and prefix == "arg" then io.stderr:write("TRACECPA values=[" .. table.concat(values, "|") .. "] unparsed=[" .. table.concat(unparsed, "|") .. "] opts=" .. tostring(optstate.MODULE_NAME or optstate.PACKAGE_BASE_NAME or "") .. " one=" .. tostring(onestate.MODULE_NAME or onestate.PACKAGE_BASE_NAME or "") .. "\n") end
   if #unparsed > 0 then set_var(prefix .. "_UNPARSED_ARGUMENTS", join_list(unparsed)) else cur_scope()[prefix .. "_UNPARSED_ARGUMENTS"] = nil end
   if #missing > 0 then set_var(prefix .. "_KEYWORDS_MISSING_VALUES", join_list(missing)) else cur_scope()[prefix .. "_KEYWORDS_MISSING_VALUES"] = nil end
 end)
@@ -5803,7 +5804,10 @@ do_execute_nodes = function(nodes, lo, hi)
             items[#items+1] = {v}
           elseif v ~= "" then
             -- Plain semicolons split; \; stays inside one element.
-            for _, _item in ipairs(list_of(v)) do items[#items+1] = {_item} end
+            -- Legacy foreach drops empty elements (CMP0007 NEW).
+            for _, _item in ipairs(list_of(v)) do
+              if _item ~= "" then items[#items+1] = {_item} end
+            end
           end
         end
       end
