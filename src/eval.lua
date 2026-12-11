@@ -3582,6 +3582,16 @@ reg("get_property", function(args)
     else
       set_var(outvar, (S.global_props and prop and S.global_props[prop]) or "")
     end
+  elseif scope == "SOURCE" then
+    local prop = nil
+    local _src = args[3]
+    for i = 4, #args do if args[i] == "PROPERTY" then prop = args[i+1] end end
+    local _sp = S.source_props or {}
+    local _v = nil
+    local _cands = {tostring(_src or ""), basename(tostring(_src or ""))}
+    if cur_dir() and cur_dir().src and _src then _cands[#_cands+1] = cur_dir().src .. "/" .. tostring(_src) end
+    for _, _c in ipairs(_cands) do if _sp[_c] and prop and _sp[_c][prop] ~= nil then _v = _sp[_c][prop]; break end end
+    set_var(outvar, _v or "")
   else set_var(outvar, "") end
 end)
 
