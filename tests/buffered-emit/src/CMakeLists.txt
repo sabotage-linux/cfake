@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(bufferedemit C CXX)
+# many targets force a large Makefile and many small writes
+foreach(i RANGE 1 60)
+  add_library(lib${i} STATIC lib${i}.c)
+  target_include_directories(lib${i} PRIVATE inc1 inc2 inc3)
+  target_compile_definitions(lib${i} PRIVATE DEF_${i}=1 BIGDEF="value with spaces")
+  target_compile_options(lib${i} PRIVATE -Wall -Wextra -O1)
+endforeach()
+add_executable(app main.c)
+target_link_libraries(app PRIVATE lib1 lib2 lib60)
