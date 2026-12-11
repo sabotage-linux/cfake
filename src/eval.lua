@@ -7233,10 +7233,24 @@ reg("pkg_check_modules", function(args)
     end
   end
   pkgs = _pkgs2
+  -- pkg-config parses "name >= ver" as ONE argv entry joined by
+  -- spaces only through shell word handling of a single quoted
+  -- argument. Three separate argv tokens fail on this pkg-config
+  -- build. Rejoin each (name, op, ver) triple into one quoted
+  -- shell word with spaces around the operator.
   local _pc_one = ""
-  for _, _pp in ipairs(pkgs) do
-    if _pp:match("^[<>=!~]") then _pc_one = _pc_one .. " '" .. _pp .. "'"
-    else _pc_one = _pc_one .. " " .. _pp end
+  do
+    local _pi2 = 1
+    while _pi2 <= #pkgs do
+      local _op2 = pkgs[_pi2+1]
+      if _op2 ~= nil and tostring(_op2):match("^[<>=!~]") and pkgs[_pi2+2] ~= nil then
+        _pc_one = _pc_one .. " '" .. tostring(pkgs[_pi2]) .. " " .. tostring(_op2) .. " " .. tostring(pkgs[_pi2+2]) .. "'"
+        _pi2 = _pi2 + 3
+      else
+        _pc_one = _pc_one .. " " .. tostring(pkgs[_pi2])
+        _pi2 = _pi2 + 1
+      end
+    end
   end
   local _pc_jobs = nil
   if _async_enabled() then
@@ -7275,8 +7289,21 @@ reg("pkg_check_modules", function(args)
   -- package name token. Modules read ${PC_FOO_INCLUDEDIR} style vars.
   do
     local _pcnames = {}
-    for _, _pn in ipairs(pkgs) do
-      if not _pn:match("^[<>=!~]") and not _pcnames[_pn] then _pcnames[_pn] = true; _pcnames[#_pcnames+1] = _pn end
+    local _pcseen = {}
+    do
+      local _qi = 1
+      while _qi <= #pkgs do
+        local _op3 = pkgs[_qi+1]
+        if _op3 ~= nil and tostring(_op3):match("^[<>=!~]") and pkgs[_qi+2] ~= nil then
+          local _nm3 = tostring(pkgs[_qi])
+          if not _pcseen[_nm3] then _pcseen[_nm3] = true; _pcnames[#_pcnames+1] = _nm3 end
+          _qi = _qi + 3
+        else
+          local _pns = tostring(pkgs[_qi])
+          if not _pcseen[_pns] then _pcseen[_pns] = true; _pcnames[#_pcnames+1] = _pns end
+          _qi = _qi + 1
+        end
+      end
     end
     for _, _pn in ipairs(_pcnames) do
       for _, _vn in ipairs({"includedir", "libdir", "prefix", "exec_prefix", "bindir", "datadir", "datarootdir", "includedir", "infodir", "mandir", "sysconfdir", "localstatedir", "sharedstatedir", "libexecdir"}) do
@@ -7291,8 +7318,32 @@ reg("pkg_check_modules", function(args)
   end
   do
     local _vout, _vrc
-    if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(pkgs, " ")))
-    else _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(pkgs, " ")) end
+    -- Version probe needs plain package names only. Constraint
+    -- tokens (name, op, ver triples) break --modversion parsing
+    -- on this pkg-config build. Filter to names like the
+    -- variable probe above.
+    local _vnames = {}
+    do
+      local _vi = 1
+      while _vi <= #pkgs do
+        local _op4 = pkgs[_vi+1]
+        if _op4 ~= nil and tostring(_op4):match("^[<>=!~]") and pkgs[_vi+2] ~= nil then
+          local _nm4 = tostring(pkgs[_vi])
+          local _dup4 = false
+          for _, _e in ipairs(_vnames) do if _e == _nm4 then _dup4 = true; break end end
+          if not _dup4 then _vnames[#_vnames+1] = _nm4 end
+          _vi = _vi + 3
+        else
+          local _nm4 = tostring(pkgs[_vi])
+          local _dup4 = false
+          for _, _e in ipairs(_vnames) do if _e == _nm4 then _dup4 = true; break end end
+          if not _dup4 then _vnames[#_vnames+1] = _nm4 end
+          _vi = _vi + 1
+        end
+      end
+    end
+    if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(_vnames, " ")))
+    else _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(_vnames, " ")) end
     if _vrc == 0 and _vout then
       local _vv = tostring(_vout):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
       local _parts = list_of(_vv)
