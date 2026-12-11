@@ -311,6 +311,10 @@ local function run_deferred_calls_for_dir(drec)
     local saved_nscopes = #scopes
     if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE defer run2 dir=" .. tostring(e.dir.src) .. " fn=" .. tostring(e.fn and (e.fn.name or type(e.fn))) .. "\n") end
     dir_stack[#dir_stack+1] = e.dir
+    -- The deferred call runs after the directory body. Its PARENT_SCOPE
+    -- writes must land in the live directory scope, not in a snapshot.
+    -- Push one live copy as the directory scope, then push a second
+    -- copy as the function scope with _fn_dir_scope on the live copy.
     scopes[#scopes+1] = deepcopy(e.scope)
     if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFER dir=" .. tostring(e.dir.src) .. " scope_cur=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_cur=" .. tostring(e.scope["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_listdir=" .. tostring(e.scope["CMAKE_CURRENT_LIST_DIR"]) .. " scope_listdir=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_LIST_DIR"]) .. " top_before=" .. tostring(dir_stack[#dir_stack-1] and dir_stack[#dir_stack-1].src) .. " ndir=" .. tostring(#dir_stack) .. " nscopes=" .. tostring(#scopes) .. "\n") end
     local _ok, _res = pcall(function()
@@ -334,7 +338,7 @@ local function run_deferred_calls_for_dir(drec)
           S._macro_bindings[#S._macro_bindings] = nil
           if not _rok and not tostring(_rres):find("__RETURN__", 1, true) then error(_rres) end
         else
-          scopes[#scopes+1] = deepcopy(e.scope)
+          scopes[#scopes+1] = deepcopy(scopes[#scopes])
           local _sc4 = scopes[#scopes]
           for _idx4, _pn4 in ipairs(f.params or {}) do _sc4[_pn4] = e.args[_idx4] end
           _sc4["ARGC"] = tostring(#e.args)
@@ -347,7 +351,23 @@ local function run_deferred_calls_for_dir(drec)
           S._fn_dir_scope = #scopes - 1
           local _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
           S._fn_dir_scope = _sf
+          -- The function scope holds PARENT_SCOPE writes in its
+          -- parent slot after the run. Capture them before the pop.
+          local _fnvals4 = {}
+          for _k4, _v4 in pairs(_sc4) do _fnvals4[_k4] = _v4 end
           table.remove(scopes)
+          -- Copy function-scope writes back into the live directory
+          -- scope only for out-vars the function set by name. The
+          -- snapshot copy above it holds the pre-call values.
+          local _live4 = scopes[#scopes]
+          local _snap4 = e.scope
+          for _k4, _v4 in pairs(_fnvals4) do
+            local _isparam4 = false
+            for _pp4 in ipairs(f.params or {}) do if _pp4 == _k4 then _isparam4 = true; break end end
+            if not _isparam4 and _k4 ~= "ARGC" and _k4 ~= "ARGV" and _k4 ~= "ARGN" and not _k4:match("^ARGV%d+$") then
+              if _snap4[_k4] ~= _v4 then _live4[_k4] = _v4 end
+            end
+          end
           if not _rok2 and not tostring(_rres2):find("__RETURN__", 1, true) then error(_rres2) end
         end
       elseif type(f) == "function" then
