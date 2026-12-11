@@ -7,9 +7,15 @@ local function prof(mark)
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
 end
 local scopes
+local function _is_nodes_array(v)
+  if type(v) ~= "table" then return false end
+  local n1 = rawget(v, 1)
+  return type(n1) == "table" and rawget(n1, "cmd") ~= nil and rawget(n1, "args") ~= nil
+end
 local function deepcopy(v, seen)
   if type(v) ~= "table" then return v end
   if rawget(v, "__future") == true then return v end
+  if _is_nodes_array(v) then return v end
   -- Scope snapshots must never alias a live scope table. Copy the
   -- shell and share leaf values by reference; recurse only into
   -- plain data tables that are not any live scope.
@@ -5690,7 +5696,7 @@ do_execute_nodes = function(nodes, lo, hi)
   local _gc_tick = 0
   while i <= hi do
     _gc_tick = _gc_tick + 1
-    if _gc_tick >= 100 then _gc_tick = 0; collectgarbage("collect"); collectgarbage("step", 200) end
+    if _gc_tick >= 2000 then _gc_tick = 0; collectgarbage("step", 200) end
     local node = nodes[i]
     local cmd = node.cmd
     if cmd == "if" then
@@ -7911,6 +7917,11 @@ end
 -- expand $<...> in a flags context for a given target: returns list of tokens
 -- Collect INTERFACE/PUBLIC includes/defines/opts propagated from linked targets.
 local _collect_cache = {}
+local _hdr_cache_n = 0
+local _hdr_direct_n = 0
+local _hdr_cache = nil
+local _hdr_direct = nil
+local _hdr_closure = nil
 local function collect_link_interface(t)
   if _collect_cache[t.name] then local _c = _collect_cache[t.name]; return _c[1], _c[2], _c[3], _c[4] end
   local incs, defs, opts, stds = {}, {}, {}, {}
@@ -9653,7 +9664,7 @@ function repl_emit_files(srcdir, builddir)
               for _, _canddir in ipairs(_canddirs) do
                 local _hpath = _canddir .. "/" .. inc
                 local _hp = _hdr_cache[_hpath]
-                if _hp == nil then _hp = read_all(_hpath); _hdr_cache[_hpath] = _hp or false end
+                if _hp == nil then _hp = read_all(_hpath); if (_hdr_cache_n or 0) < 4096 then _hdr_cache[_hpath] = _hp or false; _hdr_cache_n = (_hdr_cache_n or 0) + 1 end end
                 if _hp and _hp ~= false then return _hpath, _hp end
               end
               return nil
@@ -9664,7 +9675,7 @@ function repl_emit_files(srcdir, builddir)
                 _dn = {}
                 for _i2 in hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _dn[#_dn+1] = _i2 end
                 for _i2 in hp:gmatch("#%s*include%s*<([^>]+)>") do _dn[#_dn+1] = _i2 end
-                _hdr_direct[hpath] = _dn
+                if (_hdr_direct_n or 0) < 4096 then _hdr_direct[hpath] = _dn; _hdr_direct_n = (_hdr_direct_n or 0) + 1 end
               end
               return _dn
             end
