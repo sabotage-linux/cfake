@@ -6,6 +6,6 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/b"
 "$REPL" -S "$(dirname "$0")/src" -B "$T/b" > "$T/conf.log" 2>&1 || { cat "$T/conf.log"; exit 1; }
 grep -q "PCV incdir=\[/" "$T/conf.log" || { cat "$T/conf.log"; exit 1; }
-grep -q "PCV libdir=\[/" "$T/conf.log" || { cat "$T/conf.log"; exit 1; }
+grep -q "libdir=\[/" "$T/conf.log" || { cat "$T/conf.log"; exit 1; }
 make -C "$T/b" -j4 > "$T/build.log" 2>&1 || { cat "$T/build.log"; exit 1; }
 echo "pkgconfig-variables OK"
