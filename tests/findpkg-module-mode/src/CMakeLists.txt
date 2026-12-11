@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(findpkgmodemode NONE)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/find-modules")
+find_package(FakePkg MODULE REQUIRED)
+message(STATUS "FMM found=[${FakePkg_FOUND}] exec=[${FakePkg_EXECUTABLE}] interp=[${FakePkg_Interpreter_FOUND}]")
+if(NOT FakePkg_FOUND)
+  message(FATAL_ERROR "FMM not found")
+endif()

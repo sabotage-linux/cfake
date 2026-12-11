@@ -1,0 +1,5 @@
+message(STATUS "FDS sub TEST_ppoll=[${TEST_ppoll}] feat=[${QT_FEATURE_poll_ppoll}] def=[${_QT_FEATURE_DEFINITION_poll_ppoll}]")
+module_begin2()
+include(../features.cmake)
+module_end2()
+message(STATUS "FDS sub2 TEST_ppoll=[${TEST_ppoll}] feat=[${QT_FEATURE_poll_ppoll}]")

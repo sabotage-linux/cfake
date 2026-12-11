@@ -6136,7 +6136,8 @@ do_execute_nodes = function(nodes, lo, hi)
       -- except inside $<...> genex nesting and for protected \001 semicolons (quoted).
       local eargs = {}
       for _ai, a in ipairs(node.args) do
-        if (a ~= "(" and a ~= ")") or (node.qflags and node.qflags[_ai]) then
+        -- Unquoted parens reach ordinary commands as arguments.
+        -- Only if, elseif and while consume parens as grouping.
           if node.qflags and node.qflags[_ai] then
             eargs[#eargs+1] = restore_protected(expand_vars(tostring(a)))
           else
@@ -6164,7 +6165,6 @@ do_execute_nodes = function(nodes, lo, hi)
             for _, _pc in ipairs(_pieces) do eargs[#eargs+1] = _pc end
           end
           end
-        end
       end
       -- dispatch
       S._cur_node = node
@@ -6784,7 +6784,12 @@ reg("find_package", function(args)
       while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS" or args[i] == "MODULE" or args[i] == "CONFIG") do components[#components+1] = args[i]; i = i + 1 end
     elseif a:match("^[0-9]") then version = a; i = i + 1
     elseif a == "EXACT" then i = i + 1
-    elseif a == "GLOBAL" or a == "REGISTRY_VIEW" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_DEFAULT_PATH" or a == "CONFIG" or a == "MODULE" then i = i + 1
+    elseif a == "MODULE" then
+      -- MODULE keyword: force module mode. Clear the config-only
+      -- flag so the Find module below runs even after an earlier
+      -- plain find set no_module via a bare token path.
+      no_module = false; i = i + 1
+    elseif a == "GLOBAL" or a == "REGISTRY_VIEW" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_DEFAULT_PATH" or a == "CONFIG" then i = i + 1
     elseif a == "NAMES" or a == "PATHS" or a == "HINTS" or a == "PATH_SUFFIXES" or a == "REGISTRY_VIEW" then
       local _kw = a
       i = i + 1

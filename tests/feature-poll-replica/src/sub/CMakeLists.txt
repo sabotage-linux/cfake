@@ -1,0 +1,5 @@
+message(STATUS "FPR sub-entry ppoll=[${QT_FEATURE_poll_ppoll}] TEST=[${TEST_ppoll}] def=[${_QT_FEATURE_DEFINITION_poll_ppoll}]")
+qt_feature_module_begin(LIBRARY Core PUBLIC_FILE qtcore-config.h PRIVATE_FILE qtcore-config_p.h)
+include(../features.cmake)
+qt_feature_module_end(Core)
+message(STATUS "FPR sub ppoll=[${QT_FEATURE_poll_ppoll}] TEST=[${TEST_ppoll}]")
