@@ -226,7 +226,7 @@ end
 _materialize_future = function(v)
   if not _is_future(v) then return v end
   if rawget(v, "__future_done") then return rawget(v, "__value") end
-  local out, rc = repl.job_wait(v.job)
+  local out, rc, _err = repl.job_wait(v.job)
   local val = ""
   if v.kind == "bool" then val = (rc == 0) and "1" or ""
   elseif v.kind == "pkg" then
@@ -240,6 +240,13 @@ _materialize_future = function(v)
   else val = (rc == 0) and "1" or "" end
   rawset(v, "__future_done", true)
   rawset(v, "__value", val)
+  if v.outvar ~= nil and v.outvar ~= "" and v.kind == "bool" then
+    local _cap = ""
+    if type(out) == "string" then _cap = _cap .. out end
+    if type(_err) == "string" then _cap = _cap .. _err end
+    set_var(tostring(v.outvar), _cap)
+    if #scopes > 1 then scopes[#scopes-1][tostring(v.outvar)] = _cap end
+  end
   -- Drop job references at once. The userdata holds the only
   -- strong path to the C Job struct, so this lets the GC step
   -- free it now instead of at state teardown. Done after every
@@ -4823,16 +4830,24 @@ local function _materialize_all()
   for _, sc in ipairs(scopes) do sweep(sc) end
   if repl.job_pending and repl.job_pending() > 0 then repl.job_drain() end
 end
-local function _defer_check(var, fut)
+local function _defer_check(var, fut, outvar)
   if var == nil or var == "" then return end
   -- fut is either a future table or a plain boolean (sync fallback path).
   if type(fut) == "table" and rawget(fut, "__future") then
     fut.var = var
+    fut.outvar = outvar
     set_var(var, fut)
     if #scopes > 1 then scopes[#scopes-1][var] = fut end
   else
     set_check_result(var, fut and "1" or "")
+    if outvar ~= nil and outvar ~= "" then set_var(tostring(outvar), "") end
   end
+end
+local function _check_outvar(args, first)
+  for _i = first, #args do
+    if args[_i] == "OUTPUT_VARIABLE" then return args[_i+1] end
+  end
+  return nil
 end
 reg_check("check_include_file", function(args)
   local header, var = args[1], args[2]
@@ -4962,7 +4977,7 @@ reg_check("check_c_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
   if os.getenv("CFAKE_DEBUG_DIRCHECK") and tostring(code):find("DIR") then io.stderr:write("DIRCHECK var=" .. tostring(var) .. " extra=[" .. req_extra() .. "]\ncode:\n" .. tostring(code) .. "\n---\n") end
-  _defer_check(var, _submit_link(false, tostring(code), req_extra()))
+  _defer_check(var, _submit_link(false, tostring(code), req_extra()), _check_outvar(args, 3))
 end)
 reg_check("check_include_file_cxx", function(args)
   local header, var = args[1], args[2]
@@ -4991,7 +5006,7 @@ end)
 reg_check("check_cxx_source_compiles", function(args)
   local code, var = args[1], args[2]
   if get_var(var) ~= nil then return end
-  _defer_check(var, _submit_link(true, tostring(code), req_extra()))
+  _defer_check(var, _submit_link(true, tostring(code), req_extra()), _check_outvar(args, 3))
 end)
 reg_check("check_c_source_runs", function(args)
   -- NEVER run target binary under cross; natively compile-only (documented divergence)
@@ -5009,7 +5024,7 @@ reg_check("check_source_compiles", function(args)
   local lang, code, var = args[1], args[2], args[3]
   if get_var(var) ~= nil then return end
   local is_cxx = tostring(lang):upper():find("CXX") ~= nil
-  _defer_check(var, _submit_link(is_cxx, tostring(code), req_extra()))
+  _defer_check(var, _submit_link(is_cxx, tostring(code), req_extra()), _check_outvar(args, 4))
 end)
 reg_check("check_type_size", function(args)
   -- check_type_size(type var [BUILTIN_TYPES_ONLY] [LANGUAGE lang])
@@ -6943,7 +6958,7 @@ local function find_kind(args, kind)
   local var = args[1]
   local _cached = get_var(var)
   if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then return end
-  local names = {}; local paths = {}
+  local names = {}; local paths = {}; local suffixes = {}
   local i = 2; local mode = nil
   while i <= #args do
     local a = args[i]
@@ -6951,9 +6966,12 @@ local function find_kind(args, kind)
     elseif a == "NAMES" then mode = "NAMES"; i = i + 1
     elseif a == "REQUIRED" then i = i + 1 -- ignore
     elseif a == "NO_DEFAULT_PATH" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMP0144" then i = i + 1
-    elseif a == "PATH_SUFFIXES" then i = i + 1; while i <= #args and args[i] ~= "NAMES" and args[i] ~= "PATHS" and args[i] ~= "HINTS" do i = i + 1 end
+    elseif a == "PATH_SUFFIXES" then
+      mode = "SUFFIXES"; i = i + 1
     else
-      if mode == "PATHS" then paths[#paths+1] = a else names[#names+1] = a end
+      if mode == "PATHS" then paths[#paths+1] = a
+      elseif mode == "SUFFIXES" then suffixes[#suffixes+1] = a
+      else names[#names+1] = a end
       i = i + 1
     end
   end
@@ -6996,11 +7014,18 @@ local function find_kind(args, kind)
     set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
   elseif kind == "path" then
     -- Script-named HINTS/PATHS dirs first: a module that passes pkg-config
-    -- dirs explicitly expects that exact dir back.
+    -- dirs explicitly expects that exact dir back. PATH_SUFFIXES append
+    -- below each hint dir; upstream returns the suffixed dir.
     for _, d in ipairs(paths) do
       for _, _pd in ipairs(list_of(tostring(d))) do
         for _, n in ipairs(names) do
           if file_exists(_pd .. "/" .. tostring(n)) then set_var(var, _pd); cur_scope()[var] = _pd; return end
+        end
+        for _, _suf in ipairs(suffixes) do
+          for _, n in ipairs(names) do
+            local _cand = _pd .. "/" .. tostring(_suf)
+            if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); cur_scope()[var] = _cand; return end
+          end
         end
       end
     end
