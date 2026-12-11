@@ -5309,7 +5309,24 @@ reg("try_compile", function(args)
     local _bin = args[2] and tostring(args[2]) ~= "" and tostring(args[2]) or ((cur_dir().bin or REPL_BUILDDIR) .. "/cfake-trycompile-proj")
     if _bin:sub(1,1) ~= "/" then _bin = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _bin end
     local _exe = REPL_EXE_PATH or "cfake"
-    local _cmd = "mkdir -p -- " .. shell_quote_early(_bin) .. " && cd -- " .. shell_quote_early(_bin) .. " && " .. shell_quote_early(_exe) .. " " .. shell_quote_early(srcdir_tc) .. " > cfake-tc-conf.out 2>&1 && make -j4 >> cfake-tc-conf.out 2>&1; _tcr=$?; cat cfake-tc-conf.out 2>/dev/null; echo cfake-tc-rc=$_tcr"
+    -- Forward -D defines from CMAKE_FLAGS to the sub-configure. The
+    -- loose-source path folds them into extra_parts above. Without
+    -- forwarding, project-form tests lose TEST_FUNC style defines
+    -- and fail at compile time with a syntax error.
+    local _fwd = {}
+    for _fi = 1, #args do
+      if args[_fi] == "CMAKE_FLAGS" then
+        for _fj = _fi + 1, #args do
+          local _fa = tostring(args[_fj] or "")
+          if _fa == "OUTPUT_VARIABLE" or _fa == "COMPILE_DEFINITIONS" or _fa == "LINK_LIBRARIES" or _fa == "LINK_OPTIONS" or _fa == "WORKING_DIRECTORY" or _fa == "LOG_DESCRIPTION" then break end
+          if _fa:sub(1, 2) == "-D" then _fwd[#_fwd+1] = _fa end
+        end
+        break
+      end
+    end
+    local _fwds = ""
+    for _, _fv in ipairs(_fwd) do _fwds = _fwds .. " " .. shell_quote_early(_fv) end
+    local _cmd = "mkdir -p -- " .. shell_quote_early(_bin) .. " && cd -- " .. shell_quote_early(_bin) .. " && " .. shell_quote_early(_exe) .. _fwds .. " " .. shell_quote_early(srcdir_tc) .. " > cfake-tc-conf.out 2>&1 && make -j4 >> cfake-tc-conf.out 2>&1; _tcr=$?; cat cfake-tc-conf.out 2>/dev/null; echo cfake-tc-rc=$_tcr"
     local _out, _rc = repl.execute({"sh", "-c", _cmd})
     _tc_cap = _out or ""
     local _mrc = _tc_cap:match("cfake%-tc%-rc=(%d+)")
