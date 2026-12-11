@@ -1,0 +1,5 @@
+get_cmake_property(vs VARIABLES)
+message(STATUS "SCV sub vars=[${vs}]")
+if(NOT vs MATCHES "AAA")
+  message(FATAL_ERROR "SCV sub missing AAA")
+endif()

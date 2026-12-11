@@ -197,6 +197,48 @@ local function cache_note_strings(name, strings, explicit)
   end
   cache_meta[name] = m
 end
+-- Chained scopes. A child scope holds only its own writes. Reads walk
+-- the scope stack from the innermost scope outward, then the cache.
+-- Writes land in the innermost scope only. Each scope table keeps a
+-- parallel _own set of keys written directly in that scope, so pair
+-- scans and scope pops list exactly the own writes. The _fn flag marks
+-- function scopes for _fn_dir_scope derivation and PARENT_SCOPE routing.
+local _UNDEF = {}
+local function _scope_new(fnflag)
+  return {_own = {}, _fn = fnflag and true or false}
+end
+local function _scope_set(sc, name, value)
+  sc[name] = value
+  sc._own[name] = true
+end
+local function _scope_has_own(sc, name)
+  return rawget(sc._own, name) ~= nil
+end
+local function _scope_del(sc, name)
+  sc[name] = nil
+  sc._own[name] = nil
+end
+local function _scope_write_index()
+  local base = S._fn_dir_scope
+  if base then return base end
+  for _i = #scopes - 1, 1, -1 do
+    if not scopes[_i]._fn then return _i end
+  end
+  return 1
+end
+local function _scope_lookup(name)
+  for _i = #scopes, 1, -1 do
+    local sc = scopes[_i]
+    local v = sc[name]
+    if v ~= nil then return v, _i end
+  end
+  return nil, nil
+end
+local function _scope_visible(name)
+  local v, _idx = _scope_lookup(name)
+  if v ~= nil then return v end
+  return cache_vars[name]
+end
 local function knob_note_compare(varname, value)
   -- Record an inferred allowed value from a comparison such as
   -- if(VAR STREQUAL "Release") or if(VAR MATCHES "^Debug$").
@@ -212,11 +254,14 @@ local _is_future, _materialize_future, _queue_future
 local eval_condition
 local function get_var(name)
   if name == nil or name == "" then return nil end
-  local cs = cur_scope()
-  if cs and cs[name] ~= nil then
+  for _i = #scopes, 1, -1 do
+    local cs = scopes[_i]
     local v = cs[name]
-    if _is_future(v) then local mv = _materialize_future(v); cs[name] = mv; return mv end
-    return v
+    if v == _UNDEF then return nil end
+    if v ~= nil then
+      if _is_future(v) then local mv = _materialize_future(v); _scope_set(cs, name, mv); return mv end
+      return v
+    end
   end
   local cv = cache_vars[name]
   if _is_future(cv) then local mv = _materialize_future(cv); cache_vars[name] = mv; return mv end
@@ -234,12 +279,19 @@ local function set_var(name, value, parent)
     -- called from a macro body writes into the macro caller scope:
     -- the recorded index already excludes macro frames because the
     -- entry index is captured before the macro depth increment.
-    local base = S._fn_dir_scope or (#scopes - 1)
-    local idx = base
-    if idx < 1 then scopes[1][name] = value else scopes[idx][name] = value end
-  else cur_scope()[name] = value end
+    local idx = _scope_write_index()
+    _scope_set(scopes[idx], name, value)
+  else _scope_set(cur_scope(), name, value) end
 end
-local function is_defined(name) return get_var(name) ~= nil end
+local function is_defined(name)
+  if name == nil or name == "" then return false end
+  for _i = #scopes, 1, -1 do
+    local _v = scopes[_i][name]
+    if _v == _UNDEF then return false end
+    if _v ~= nil then return true end
+  end
+  return cache_vars[name] ~= nil
+end
 -- Deferred probe results. check_* queues its probe and stores a future
 -- table {__future=true, job=ud, kind=..., var=...} in the result variable.
 -- The first get_var/expand read materializes it (write-through), so later
@@ -273,7 +325,7 @@ _materialize_future = function(v)
     if type(out) == "string" then _cap = _cap .. out end
     if type(_err) == "string" then _cap = _cap .. _err end
     set_var(tostring(v.outvar), _cap)
-    if #scopes > 1 then scopes[#scopes-1][tostring(v.outvar)] = _cap end
+    if #scopes > 1 then _scope_set(scopes[_scope_write_index()], tostring(v.outvar), _cap) end
   end
   -- Drop job references at once. The userdata holds the only
   -- strong path to the C Job struct, so this lets the GC step
@@ -355,21 +407,23 @@ local function run_deferred_calls_for_dir(drec)
     if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE defer run2 dir=" .. tostring(e.dir.src) .. " fn=" .. tostring(e.fn and (e.fn.name or type(e.fn))) .. "\n") end
     dir_stack[#dir_stack+1] = e.dir
     -- The deferred call runs after the directory body. Its PARENT_SCOPE
-    -- writes must land in the live directory scope, not in a snapshot.
-    -- Push one live copy as the directory scope, then push a second
-    -- copy as the function scope with _fn_dir_scope on the live copy.
-    scopes[#scopes+1] = deepcopy(e.scope)
+    -- writes must land in the live directory scope. e.scope IS that live
+    -- scope (stored by reference at registration). Snapshot its own
+    -- writes so the pop restores the pre-call state.
+    local _snap_own = {}
+    for _k in pairs(e.scope._own) do _snap_own[_k] = e.scope[_k] end
+    scopes[#scopes+1] = e.scope
     if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFER dir=" .. tostring(e.dir.src) .. " scope_cur=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_cur=" .. tostring(e.scope["CMAKE_CURRENT_SOURCE_DIR"]) .. " reg_listdir=" .. tostring(e.scope["CMAKE_CURRENT_LIST_DIR"]) .. " scope_listdir=" .. tostring(scopes[#scopes]["CMAKE_CURRENT_LIST_DIR"]) .. " top_before=" .. tostring(dir_stack[#dir_stack-1] and dir_stack[#dir_stack-1].src) .. " ndir=" .. tostring(#dir_stack) .. " nscopes=" .. tostring(#scopes) .. "\n") end
     local _ok, _res = pcall(function()
       local f = e.fn
       if type(f) == "table" then
-        for _idx4, _pn4 in ipairs(f.params or {}) do scopes[#scopes][_pn4] = e.args[_idx4] end
-        scopes[#scopes]["ARGC"] = tostring(#e.args)
-        scopes[#scopes]["ARGV"] = table.concat(e.args, ";")
-        for _ai4 = 0, #e.args - 1 do scopes[#scopes]["ARGV" .. _ai4] = e.args[_ai4 + 1] or "" end
+        for _idx4, _pn4 in ipairs(f.params or {}) do _scope_set(scopes[#scopes], _pn4, e.args[_idx4]) end
+        _scope_set(scopes[#scopes], "ARGC", tostring(#e.args))
+        _scope_set(scopes[#scopes], "ARGV", table.concat(e.args, ";"))
+        for _ai4 = 0, #e.args - 1 do _scope_set(scopes[#scopes], "ARGV" .. _ai4, e.args[_ai4 + 1] or "") end
         local _rest4 = {}
         for _k4 = #(f.params or {}) + 1, #e.args do _rest4[#_rest4+1] = e.args[_k4] end
-        scopes[#scopes]["ARGN"] = table.concat(_rest4, ";")
+        _scope_set(scopes[#scopes], "ARGN", table.concat(_rest4, ";"))
         if f.is_macro then
           local _mf = {}
           for _idx4, _pn4 in ipairs(f.params or {}) do _mf[_pn4] = e.args[_idx4] end
@@ -381,36 +435,20 @@ local function run_deferred_calls_for_dir(drec)
           S._macro_bindings[#S._macro_bindings] = nil
           if not _rok and not tostring(_rres):find("__RETURN__", 1, true) then error(_rres) end
         else
-          scopes[#scopes+1] = deepcopy(scopes[#scopes])
+          scopes[#scopes+1] = _scope_new(true)
           local _sc4 = scopes[#scopes]
-          for _idx4, _pn4 in ipairs(f.params or {}) do _sc4[_pn4] = e.args[_idx4] end
-          _sc4["ARGC"] = tostring(#e.args)
-          _sc4["ARGV"] = table.concat(e.args, ";")
-          for _ai4 = 0, #e.args - 1 do _sc4["ARGV" .. _ai4] = e.args[_ai4 + 1] or "" end
+          for _idx4, _pn4 in ipairs(f.params or {}) do _scope_set(_sc4, _pn4, e.args[_idx4]) end
+          _scope_set(_sc4, "ARGC", tostring(#e.args))
+          _scope_set(_sc4, "ARGV", table.concat(e.args, ";"))
+          for _ai4 = 0, #e.args - 1 do _scope_set(_sc4, "ARGV" .. _ai4, e.args[_ai4 + 1] or "") end
           local _rest5 = {}
           for _k5 = #(f.params or {}) + 1, #e.args do _rest5[#_rest5+1] = e.args[_k5] end
-          _sc4["ARGN"] = table.concat(_rest5, ";")
+          _scope_set(_sc4, "ARGN", table.concat(_rest5, ";"))
           local _sf = S._fn_dir_scope
           S._fn_dir_scope = #scopes - 1
           local _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
           S._fn_dir_scope = _sf
-          -- The function scope holds PARENT_SCOPE writes in its
-          -- parent slot after the run. Capture them before the pop.
-          local _fnvals4 = {}
-          for _k4, _v4 in pairs(_sc4) do _fnvals4[_k4] = _v4 end
           table.remove(scopes)
-          -- Copy function-scope writes back into the live directory
-          -- scope only for out-vars the function set by name. The
-          -- snapshot copy above it holds the pre-call values.
-          local _live4 = scopes[#scopes]
-          local _snap4 = e.scope
-          for _k4, _v4 in pairs(_fnvals4) do
-            local _isparam4 = false
-            for _pp4 in ipairs(f.params or {}) do if _pp4 == _k4 then _isparam4 = true; break end end
-            if not _isparam4 and _k4 ~= "ARGC" and _k4 ~= "ARGV" and _k4 ~= "ARGN" and not _k4:match("^ARGV%d+$") then
-              if _snap4[_k4] ~= _v4 then _live4[_k4] = _v4 end
-            end
-          end
           if not _rok2 and not tostring(_rres2):find("__RETURN__", 1, true) then error(_rres2) end
         end
       elseif type(f) == "function" then
@@ -418,6 +456,8 @@ local function run_deferred_calls_for_dir(drec)
       end
     end)
     while #scopes > saved_nscopes do table.remove(scopes) end
+    for _k in pairs(e.scope._own) do if _snap_own[_k] == nil then _scope_del(e.scope, _k) end end
+    for _k, _v in pairs(_snap_own) do _scope_set(e.scope, _k, _v) end
     table.remove(dir_stack)
     if not _ok then error(_res) end
   end
@@ -821,20 +861,19 @@ reg("set", function(args, ctx)
     -- scopes too, or a parent directory keeps reading its stale
     -- normal value after a child FORCE update.
     for _si = 1, #scopes do
-      if scopes[_si][name] ~= nil then scopes[_si][name] = cache_vars[name] end
+      if _scope_has_own(scopes[_si], name) then _scope_set(scopes[_si], name, cache_vars[name]) end
     end
     if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then io.stderr:write("TRACE cacheknown set val=[" .. tostring(cache_vars[name]) .. "] cur=" .. tostring(cur_dir() and cur_dir().src) .. " nscopes=" .. tostring(#scopes) .. " shadows=" .. tostring((function() local _n = 0; for _si = 1, #scopes do if scopes[_si][name] ~= nil then _n = _n + 1 end end; return _n end)()) .. "\n") end
-    cur_scope()[name] = cache_vars[name]
+    _scope_set(cur_scope(), name, cache_vars[name])
     return
   end
   local vals = {}
   for _, a in ipairs(rest) do vals[#vals+1] = tostring(a) end
   if #vals == 0 then
     if parent then
-      local idx = #scopes - 1
-      if idx < 1 then scopes[1][name] = nil else scopes[idx][name] = nil end
+      _scope_set(scopes[_scope_write_index()], name, _UNDEF)
     else
-      cur_scope()[name] = nil
+      _scope_set(cur_scope(), name, _UNDEF)
     end
     return
   end
@@ -857,16 +896,15 @@ reg("unset", function(args)
     -- Upstream unset(VAR CACHE) also removes the normal variable
     -- in the current scope. Enclosing directory shadows go too,
     -- or parents keep reading the stale normal value.
-    for _si = 1, #scopes do scopes[_si][name] = nil end
+    for _si = 1, #scopes do if _scope_has_own(scopes[_si], name) then _scope_del(scopes[_si], name) end end
     if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then io.stderr:write("TRACE unsetcache known cur=" .. tostring(cur_dir() and cur_dir().src) .. "\n") end
     return
   end
   if args[2] == "PARENT_SCOPE" then
-    local idx = #scopes - 1
-    if idx < 1 then scopes[1][name] = nil else scopes[idx][name] = nil end
+    _scope_set(scopes[_scope_write_index()], name, _UNDEF)
     return
   end
-  cur_scope()[name] = nil
+  _scope_set(cur_scope(), name, _UNDEF)
 end)
 
 reg("option", function(args)
@@ -906,7 +944,7 @@ reg("cmake_dependent_option", function(args)
   if cache_vars[name] == nil then
     if ok then cache_vars[name] = tostring(def) else cache_vars[name] = tostring(force_val) end
   end
-  if not ok then cur_scope()[name] = tostring(force_val) end
+  if not ok then _scope_set(cur_scope(), name, tostring(force_val)) end
 end)
 
 -- cmake_parse_arguments(<prefix> "<opts>" "<one>" "<multi>" args...)
@@ -1036,11 +1074,11 @@ reg("cmake_parse_arguments", function(args, node)
     end
   end
   for k in pairs(opts) do set_var(prefix .. "_" .. k, optstate[k] or "FALSE") end
-  for k in pairs(one) do if onestate[k] ~= nil then set_var(prefix .. "_" .. k, onestate[k]) else cur_scope()[prefix .. "_" .. k] = nil end end
-  for k in pairs(multi) do if multistate[k] ~= nil then set_var(prefix .. "_" .. k, join_list(multistate[k])) else cur_scope()[prefix .. "_" .. k] = nil end end
+  for k in pairs(one) do if onestate[k] ~= nil then set_var(prefix .. "_" .. k, onestate[k]) else _scope_set(cur_scope(), prefix .. "_" .. k, _UNDEF) end end
+  for k in pairs(multi) do if multistate[k] ~= nil then set_var(prefix .. "_" .. k, join_list(multistate[k])) else _scope_set(cur_scope(), prefix .. "_" .. k, _UNDEF) end end
   if os.getenv("CFAKE_TRACE_TARGETS") and prefix == "arg" then io.stderr:write("TRACECPA values=[" .. table.concat(values, "|") .. "] unparsed=[" .. table.concat(unparsed, "|") .. "] opts=" .. tostring(optstate.MODULE_NAME or optstate.PACKAGE_BASE_NAME or "") .. " one=" .. tostring(onestate.MODULE_NAME or onestate.PACKAGE_BASE_NAME or "") .. "\n") end
-  if #unparsed > 0 then set_var(prefix .. "_UNPARSED_ARGUMENTS", join_list(unparsed)) else cur_scope()[prefix .. "_UNPARSED_ARGUMENTS"] = nil end
-  if #missing > 0 then set_var(prefix .. "_KEYWORDS_MISSING_VALUES", join_list(missing)) else cur_scope()[prefix .. "_KEYWORDS_MISSING_VALUES"] = nil end
+  if #unparsed > 0 then set_var(prefix .. "_UNPARSED_ARGUMENTS", join_list(unparsed)) else _scope_set(cur_scope(), prefix .. "_UNPARSED_ARGUMENTS", _UNDEF) end
+  if #missing > 0 then set_var(prefix .. "_KEYWORDS_MISSING_VALUES", join_list(missing)) else _scope_set(cur_scope(), prefix .. "_KEYWORDS_MISSING_VALUES", _UNDEF) end
 end)
 -- FeatureSummary commands (normally from include(FeatureSummary); ECM docs call them bare)
 reg("add_feature_info", function(args) end)
@@ -1142,7 +1180,7 @@ reg("check_required_components", function(args)
   local comps = list_of(get_var(up .. "_FIND_COMPONENTS") or "")
   for _, c in ipairs(comps) do
     local cf = get_var(up .. "_" .. c:upper() .. "_FOUND")
-    if cf == nil then cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = get_var(up .. "_FOUND") or "FALSE" end
+    if cf == nil then _scope_set(cur_scope(), up .. "_" .. c:upper() .. "_FOUND", get_var(up .. "_FOUND") or "FALSE") end
   end
 end)
 -- FLEX_TARGET(name input output [COMPILE_FLAGS flags] [OPTIONS ...] [DEFINES ...])
@@ -1229,7 +1267,7 @@ reg("cmake_policy", function(args)
     if outvar then
       local v = policy_states[args[2]]
       if v == nil then v = policy_old(args[2]) and "OLD" or "NEW" end
-      cur_scope()[outvar] = v
+      _scope_set(cur_scope(), outvar, v)
     end
   elseif sub == "PUSH" then
     local snap = {}
@@ -1871,9 +1909,9 @@ reg("list", function(args)
     end
     for _i = 3, #args do
       if popped[_i - 2] ~= nil then set_var(args[_i], popped[_i - 2])
-      else cur_scope()[tostring(args[_i])] = nil end
+      else _scope_set(cur_scope(), tostring(args[_i]), _UNDEF) end
     end
-    if #lst == 0 then cur_scope()[tostring(var)] = nil
+    if #lst == 0 then _scope_set(cur_scope(), tostring(var), _UNDEF)
     else set_var(var, join_list(lst)) end
   end
 end)
@@ -2997,8 +3035,16 @@ reg("file", function(args)
       else srcs[#srcs+1] = _ca; _ci = _ci + 1 end
     end
     if dest then
+      if dest:sub(1,1) ~= "/" then dest = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. dest end
       mkdir_p2(dest)
-      for _, src in ipairs(srcs) do
+      for _, src0 in ipairs(srcs) do
+        local src = tostring(src0)
+        if src:sub(1,1) ~= "/" then
+          local _cand1 = (cur_dir().src or "") .. "/" .. src
+          local _cand2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. src
+          if file_exists(_cand1) or is_dir(_cand1) then src = _cand1
+          elseif file_exists(_cand2) or is_dir(_cand2) then src = _cand2 end
+        end
         if is_dir(src) then
           local h = io.popen("cp -a -- '" .. src:gsub("'", "'\\''") .. "/.' '" .. dest:gsub("'", "'\\''") .. "/' 2>/dev/null"); if h then h:close() end
         else copy_file(src, dest .. "/" .. basename(src)) end
@@ -3626,18 +3672,29 @@ reg("get_property", function(args)
       -- Unset property leaves the output variable undefined
       -- (upstream). An empty value would make DEFINED true
       -- and dynamic property names expand with an empty part.
-      cur_scope()[tostring(outvar)] = nil
+      _scope_set(cur_scope(), tostring(outvar), _UNDEF)
     end
   elseif scope == "SOURCE" then
     local prop = nil
     local _src = args[3]
-    for i = 4, #args do if args[i] == "PROPERTY" then prop = args[i+1] end end
+    local _want_set = false
+    for i = 4, #args do
+      if args[i] == "PROPERTY" then prop = args[i+1]
+      elseif args[i] == "SET" then _want_set = true end
+    end
     local _sp = S.source_props or {}
     local _v = nil
-    local _cands = {tostring(_src or ""), basename(tostring(_src or ""))}
-    if cur_dir() and cur_dir().src and _src then _cands[#_cands+1] = cur_dir().src .. "/" .. tostring(_src) end
+    local _srcs = tostring(_src or "")
+    local _cands = {_srcs, basename(_srcs)}
+    if cur_dir() and cur_dir().src and _src then _cands[#_cands+1] = cur_dir().src .. "/" .. _srcs end
     for _, _c in ipairs(_cands) do if _sp[_c] and prop and _sp[_c][prop] ~= nil then _v = _sp[_c][prop]; break end end
-    set_var(outvar, _v or "")
+    if _want_set then
+      set_var(outvar, (_v ~= nil and _v ~= "") and "TRUE" or "FALSE")
+    elseif _v == nil then
+      _scope_set(cur_scope(), tostring(outvar), _UNDEF)
+    else
+      set_var(outvar, _v)
+    end
   else set_var(outvar, "") end
 end)
 
@@ -3652,9 +3709,9 @@ reg("get_cmake_property", function(args)
     local _seen = {}
     local function _addtab(tab)
       if type(tab) ~= "table" then return end
-      for k in pairs(tab) do if not _seen[tostring(k)] then _seen[tostring(k)] = true; _names[#_names+1] = tostring(k) end end
+      for k in pairs(tab) do if k ~= "_own" and k ~= "_fn" and not _seen[tostring(k)] then _seen[tostring(k)] = true; _names[#_names+1] = tostring(k) end end
     end
-    _addtab(cur_scope())
+    for _, _sc in ipairs(scopes) do _addtab(_sc) end
     _addtab(cache_vars)
     table.sort(_names)
     set_var(outvar, join_list(_names))
@@ -3808,10 +3865,15 @@ reg("get_source_file_property", function(args)
   local outvar, src, prop = args[1], args[2], args[3]
   local sp = S.source_props or {}
   local v = nil
-  local cands = {tostring(src or ""), basename(tostring(src or ""))}
+  local _srcs = tostring(src or "")
+  local cands = {_srcs, basename(_srcs)}
+  if cur_dir() and cur_dir().src then cands[#cands+1] = cur_dir().src .. "/" .. _srcs end
   for _, c in ipairs(cands) do if sp[c] and sp[c][prop] ~= nil then v = sp[c][prop]; break end end
-  if v == nil then cur_scope()[tostring(outvar)] = nil
-  else set_var(outvar, v) end
+  if v == nil then
+    set_var(outvar, "NOTFOUND")
+  else
+    set_var(outvar, v)
+  end
 end)
 reg("set_source_files_properties", function(args)
   S.source_props = S.source_props or {}
@@ -3870,8 +3932,8 @@ reg("project", function(args)
   set_var(name .. "_SOURCE_DIR", cur.src)
   set_var(name .. "_BINARY_DIR", cur.bin)
   if #scopes > 1 then
-    scopes[#scopes-1][name .. "_SOURCE_DIR"] = cur.src
-    scopes[#scopes-1][name .. "_BINARY_DIR"] = cur.bin
+    _scope_set(scopes[_scope_write_index()], name .. "_SOURCE_DIR", cur.src)
+    _scope_set(scopes[_scope_write_index()], name .. "_BINARY_DIR", cur.bin)
   end
   set_var(name .. "_VERSION", version)
   -- version parts
@@ -4837,7 +4899,7 @@ local function reg_check(name, fn) reg(name, fn) end
 local function set_check_result(var, value)
   if var == nil or var == "" then return end
   set_var(var, value)
-  if #scopes > 1 then scopes[#scopes-1][var] = value end
+  if #scopes > 1 then _scope_set(scopes[_scope_write_index()], var, value) end
 end
 -- Async probe submission. Each helper submits a job and returns a future
 -- table; the caller stores it with set_check_result-style deferral.
@@ -4861,7 +4923,7 @@ local function _materialize_all()
     end
   end
   sweep(cache_vars)
-  for _, sc in ipairs(scopes) do sweep(sc) end
+  for _, sc in ipairs(scopes) do for _k in pairs(sc._own) do local _v = sc[_k]; if _is_future(_v) then sc[_k] = _materialize_future(_v) end end end
   if repl.job_pending and repl.job_pending() > 0 then repl.job_drain() end
 end
 local function _defer_check(var, fut, outvar)
@@ -4871,7 +4933,7 @@ local function _defer_check(var, fut, outvar)
     fut.var = var
     fut.outvar = outvar
     set_var(var, fut)
-    if #scopes > 1 then scopes[#scopes-1][var] = fut end
+    if #scopes > 1 then _scope_set(scopes[_scope_write_index()], var, fut) end
   else
     set_check_result(var, fut and "1" or "")
     if outvar ~= nil and outvar ~= "" then set_var(tostring(outvar), "") end
@@ -5827,15 +5889,16 @@ do_execute_nodes = function(nodes, lo, hi)
         error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (foreach):\n  " .. msg, 0)
       end
       local function _loop_snap(name)
-        return {had = cur_scope()[name] ~= nil, val = cur_scope()[name], visible = get_var(name)}
+        local _cs = cur_scope()
+        return {had = _scope_has_own(_cs, name), val = _cs[name], visible = get_var(name)}
       end
       local function _loop_restore(name, snap)
         if policy_old("CMP0124") then
-          cur_scope()[name] = snap.visible ~= nil and snap.visible or ""
+          _scope_set(cur_scope(), name, snap.visible ~= nil and snap.visible or "")
         elseif snap.had then
-          cur_scope()[name] = snap.val
+          _scope_set(cur_scope(), name, snap.val)
         else
-          cur_scope()[name] = nil
+          _scope_set(cur_scope(), name, _UNDEF)
         end
       end
       local _leg_snap = _loop_snap(var)
@@ -5930,7 +5993,7 @@ do_execute_nodes = function(nodes, lo, hi)
             tuples[#tuples+1] = _tuple
           end
           for _, _tup in ipairs(tuples) do
-            for _vn, _vv in pairs(_tup.vars) do cur_scope()[_vn] = _vv end
+            for _vn, _vv in pairs(_tup.vars) do _scope_set(cur_scope(), _vn, _vv) end
             _tup._had = {}
             for _vn in pairs(_tup.vars) do _tup._had[_vn] = true end
             local ok2, res2 = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
@@ -5965,7 +6028,7 @@ do_execute_nodes = function(nodes, lo, hi)
         end
         local _seq_snap = _loop_snap(loop_vars[1] or var)
         for _, _item in ipairs(seq) do
-          cur_scope()[loop_vars[1] or var] = _item
+          _scope_set(cur_scope(), loop_vars[1] or var, _item)
           local ok2, res2 = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
           if not ok2 then
             if tostring(res2):find("__BREAK__", 1, true) then break end
@@ -5993,7 +6056,7 @@ do_execute_nodes = function(nodes, lo, hi)
         end
       end
       for _, _tup in ipairs(items) do
-        if type(_tup) == "table" then cur_scope()[var] = _tup[1] else cur_scope()[var] = _tup end
+        if type(_tup) == "table" then _scope_set(cur_scope(), var, _tup[1]) else _scope_set(cur_scope(), var, _tup) end
         local ok, res = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
         if not ok then
           if tostring(res):find("__BREAK__", 1, true) then break end
@@ -6081,15 +6144,15 @@ do_execute_nodes = function(nodes, lo, hi)
         saved_functions = {}
         for _k, _v in pairs(functions) do saved_functions[_k] = _v end
       end
-      if vars_scope then scopes[#scopes+1] = deepcopy(cur_scope()) end
+      if vars_scope then scopes[#scopes+1] = _scope_new(false) end
       local okb, resb = pcall(do_execute_nodes, nodes, i + 1, end_idx - 1)
       if vars_scope then
         if okb or tostring(resb):find("__BREAK__", 1, true) or tostring(resb):find("__CONTINUE__", 1, true) then
-          local blk = cur_scope()
           local par = scopes[#scopes - 1]
           if par then
             for _, _vn in ipairs(propagate) do
-              if blk[_vn] ~= nil then par[_vn] = blk[_vn] else par[_vn] = nil end
+              local _vv = _scope_visible(_vn)
+              if _vv ~= nil then _scope_set(par, _vn, _vv) else _scope_del(par, _vn) end
             end
           end
         end
@@ -6220,16 +6283,16 @@ do_execute_nodes = function(nodes, lo, hi)
         local f = fn
         local saved = {}
         local push_scope = not f.is_macro
-        if push_scope then scopes[#scopes+1] = deepcopy(cur_scope()) end
+        if push_scope then scopes[#scopes+1] = _scope_new(true) end
         if os.getenv("CFAKE_DEBUG_SCOPES") then io.stderr:write("SCOPEDBG call " .. tostring(f.name) .. " depth=" .. tostring(#scopes) .. " startIdx=" .. tostring(cur_scope()["startIdx"]) .. "\n") end
         local sc = cur_scope()
         if not f.is_macro then
           local _defnode = f.defnode or (f.nodes and f.nodes[f.lo - 1])
-          sc["CMAKE_CURRENT_FUNCTION"] = f.name
+          _scope_set(sc, "CMAKE_CURRENT_FUNCTION", f.name)
           if _defnode then
-            sc["CMAKE_CURRENT_FUNCTION_LIST_FILE"] = _defnode.file
-            sc["CMAKE_CURRENT_FUNCTION_LIST_DIR"] = dirname(tostring(_defnode.file))
-            sc["CMAKE_CURRENT_FUNCTION_LIST_LINE"] = tostring(_defnode.line)
+            _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_FILE", _defnode.file)
+            _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_DIR", dirname(tostring(_defnode.file)))
+            _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_LINE", tostring(_defnode.line))
           end
         end
         if f.is_macro then
@@ -6237,19 +6300,22 @@ do_execute_nodes = function(nodes, lo, hi)
           -- caller scope, so a nested macro reusing a param name must not
           -- clobber the outer value after it returns.
           saved = {}
-          for _, pname in ipairs(f.params) do
-            saved[pname] = {had = sc[pname] ~= nil, val = sc[pname]}
+          local function _msnap(_nm)
+            return {had = _scope_has_own(sc, _nm), val = sc[_nm]}
           end
-          saved["ARGC"] = {had = sc["ARGC"] ~= nil, val = sc["ARGC"]}
-          saved["ARGV"] = {had = sc["ARGV"] ~= nil, val = sc["ARGV"]}
-          saved["ARGN"] = {had = sc["ARGN"] ~= nil, val = sc["ARGN"]}
+          for _, pname in ipairs(f.params) do
+            saved[pname] = _msnap(pname)
+          end
+          saved["ARGC"] = _msnap("ARGC")
+          saved["ARGV"] = _msnap("ARGV")
+          saved["ARGN"] = _msnap("ARGN")
           for _ai2 = 0, #eargs - 1 do
             local _k = "ARGV" .. _ai2
-            saved[_k] = {had = sc[_k] ~= nil, val = sc[_k]}
+            saved[_k] = _msnap(_k)
           end
-          saved["ARGV0"] = {had = sc["ARGV0"] ~= nil, val = sc["ARGV0"]}
+          saved["ARGV0"] = _msnap("ARGV0")
         end
-        for idx, pname in ipairs(f.params) do sc[pname] = eargs[idx] end
+        for idx, pname in ipairs(f.params) do _scope_set(sc, pname, eargs[idx]) end
         local _macro_frame = nil
         if f.is_macro then
           _macro_frame = {}
@@ -6266,14 +6332,14 @@ do_execute_nodes = function(nodes, lo, hi)
           _saved_macro_bindings = S._macro_bindings
           S._macro_bindings = {}
         end
-        sc["ARGC"] = tostring(#eargs)
-        sc["ARGV"] = table.concat(eargs, ";")
-        for _ai2 = 0, #eargs - 1 do sc["ARGV" .. _ai2] = eargs[_ai2 + 1] or "" end
+        _scope_set(sc, "ARGC", tostring(#eargs))
+        _scope_set(sc, "ARGV", table.concat(eargs, ";"))
+        for _ai2 = 0, #eargs - 1 do _scope_set(sc, "ARGV" .. _ai2, eargs[_ai2 + 1] or "") end
         local rest = {}
         for k = #f.params + 1, #eargs do rest[#rest+1] = eargs[k] end
-        sc["ARGN"] = table.concat(rest, ";")
-        sc["ARGC"] = tostring(#eargs)
-        sc["ARGV0"] = eargs[1] or ""
+        _scope_set(sc, "ARGN", table.concat(rest, ";"))
+        _scope_set(sc, "ARGC", tostring(#eargs))
+        _scope_set(sc, "ARGV0", eargs[1] or "")
         -- also ${fname}_ARGC style not needed
         S._call_stack = S._call_stack or {}
         S._call_stack[#S._call_stack+1] = node
@@ -6314,13 +6380,13 @@ do_execute_nodes = function(nodes, lo, hi)
             if eargs[_idx2] ~= _pn2 then
               local _sv = saved[_pn2]
               if _sv then
-                if _sv.had then _msc[_pn2] = _sv.val else _msc[_pn2] = nil end
+                if _sv.had then _scope_set(_msc, _pn2, _sv.val) else _scope_del(_msc, _pn2) end
               end
             end
           end
           for _k, _sv in pairs(saved) do
             if _k == "ARGC" or _k == "ARGV" or _k == "ARGN" or _k == "ARGV0" or _k:match("^ARGV%d+$") then
-              if _sv.had then _msc[_k] = _sv.val else _msc[_k] = nil end
+              if _sv.had then _scope_set(_msc, _k, _sv.val) else _scope_del(_msc, _k) end
             end
           end
         end
@@ -6445,7 +6511,7 @@ do_execute_nodes = function(nodes, lo, hi)
                 _tdir = _found or _tdir
               end
               local _drec = {src = _tdir.src, bin = _tdir.bin, defines = _tdir.defines, includes = _tdir.includes, link_libs = _tdir.link_libs, compile_opts = _tdir.compile_opts, link_opts = _tdir.link_opts, linkdirs = _tdir.linkdirs, dir_props = _tdir.dir_props}
-              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _drec, scope = deepcopy(cur_scope())}
+              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _drec, scope = cur_scope()}
             end
           elseif _cl1 == "CALL" then
             local _ccmd = tostring(eargs[2] or ""):lower()
@@ -6473,15 +6539,15 @@ do_execute_nodes = function(nodes, lo, hi)
                 end
                 if not _ok3 and not tostring(_res3):find("__RETURN__", 1, true) then error(_res3) end
               else
-                scopes[#scopes+1] = deepcopy(cur_scope())
+                scopes[#scopes+1] = _scope_new(true)
                 local _sc3 = cur_scope()
-                for _idx3, _pn in ipairs(_cfn.params) do _sc3[_pn] = _cargs[_idx3] end
-                _sc3["ARGC"] = tostring(#_cargs)
-                _sc3["ARGV"] = table.concat(_cargs, ";")
-                for _ai3 = 0, #_cargs - 1 do _sc3["ARGV" .. _ai3] = _cargs[_ai3 + 1] or "" end
+                for _idx3, _pn in ipairs(_cfn.params) do _scope_set(_sc3, _pn, _cargs[_idx3]) end
+                _scope_set(_sc3, "ARGC", tostring(#_cargs))
+                _scope_set(_sc3, "ARGV", table.concat(_cargs, ";"))
+                for _ai3 = 0, #_cargs - 1 do _scope_set(_sc3, "ARGV" .. _ai3, _cargs[_ai3 + 1] or "") end
                 local _rest3 = {}
                 for _k3 = #_cfn.params + 1, #_cargs do _rest3[#_rest3+1] = _cargs[_k3] end
-                _sc3["ARGN"] = table.concat(_rest3, ";")
+                _scope_set(_sc3, "ARGN", table.concat(_rest3, ";"))
                 local _savedfb = S._fn_dir_scope
                 S._fn_dir_scope = #scopes - 1
                 local _ok4, _res4 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi)
@@ -6586,24 +6652,24 @@ local function do_include_file(path)
   S._policy_include_depth = (S._policy_include_depth or 0) + 1
   if _includer then S._include_stack[#S._include_stack + 1] = _includer end
   if os.getenv("CFAKE_TRACE_TARGETS") then local _cn = S._cur_node; io.stderr:write("TRACE include path=" .. tostring(path) .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. "\n") end
-  local _prev_list = cur_scope()["CMAKE_CURRENT_LIST_FILE"]
-  local _prev_dir = cur_scope()["CMAKE_CURRENT_LIST_DIR"]
-  local _prev_root_list = scopes[1]["CMAKE_CURRENT_LIST_FILE"]
-  local _prev_root_dir = scopes[1]["CMAKE_CURRENT_LIST_DIR"]
-  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = path
-  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
-  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = path
-  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
+  local _prev_list = get_var("CMAKE_CURRENT_LIST_FILE")
+  local _prev_dir = get_var("CMAKE_CURRENT_LIST_DIR")
+  local _prev_root_list = scopes[1].CMAKE_CURRENT_LIST_FILE
+  local _prev_root_dir = scopes[1].CMAKE_CURRENT_LIST_DIR
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", path)
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_DIR", dirname(path))
+  _scope_set(scopes[1], "CMAKE_CURRENT_LIST_FILE", path)
+  _scope_set(scopes[1], "CMAKE_CURRENT_LIST_DIR", dirname(path))
   local nodes = parse_file(path)
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
   S._include_paths = S._include_paths or {}
   S._include_paths[path] = nil
   if _includer and S._include_stack then S._include_stack[#S._include_stack] = nil end
   S._policy_include_depth = S._policy_include_depth - 1
-  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = _prev_list
-  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
-  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = _prev_root_list
-  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = _prev_root_dir
+  if _prev_list ~= nil then _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", _prev_list) else _scope_del(cur_scope(), "CMAKE_CURRENT_LIST_FILE") end
+  if _prev_dir ~= nil then _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_DIR", _prev_dir) else _scope_del(cur_scope(), "CMAKE_CURRENT_LIST_DIR") end
+  if _prev_root_list ~= nil then _scope_set(scopes[1], "CMAKE_CURRENT_LIST_FILE", _prev_root_list) else _scope_del(scopes[1], "CMAKE_CURRENT_LIST_FILE") end
+  if _prev_root_dir ~= nil then _scope_set(scopes[1], "CMAKE_CURRENT_LIST_DIR", _prev_root_dir) else _scope_del(scopes[1], "CMAKE_CURRENT_LIST_DIR") end
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then return end
     local _res = tostring(res)
@@ -6681,8 +6747,8 @@ local function enter_subdir(src_sub, bin_rel)
   bin_dir = norm(bin_dir); src_dir = norm(src_dir)
   mkdir_p2(bin_dir)
   subdirs[#subdirs+1] = bin_dir
-  -- new scope: copy of parent vars (cmake directory scope inheritance)
-  scopes[#scopes+1] = deepcopy(cur_scope())
+  -- new scope: chained child (cmake directory scope inheritance)
+  scopes[#scopes+1] = _scope_new(false)
   local _child = {src = src_dir, bin = bin_dir, defines = {}, includes = {}, link_libs = {}, dir_props = {}}
   if parent and parent.dir_props then for _k, _v in pairs(parent.dir_props) do _child.dir_props[_k] = _v end end
   if parent then
@@ -6695,12 +6761,12 @@ local function enter_subdir(src_sub, bin_rel)
   if not file_exists(listfile) then error("add_subdirectory: no CMakeLists.txt in " .. src_dir) end
   local nodes = parse_file(listfile)
   -- set per-dir vars
-  cur_scope()["CMAKE_CURRENT_SOURCE_DIR"] = src_dir
-  cur_scope()["CMAKE_CURRENT_BINARY_DIR"] = bin_dir
-  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = src_dir
-  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = listfile
-  cur_scope()["CMAKE_SOURCE_DIR"] = REPL_SRCDIR
-  cur_scope()["CMAKE_BINARY_DIR"] = REPL_BUILDDIR
+  _scope_set(cur_scope(), "CMAKE_CURRENT_SOURCE_DIR", src_dir)
+  _scope_set(cur_scope(), "CMAKE_CURRENT_BINARY_DIR", bin_dir)
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_DIR", src_dir)
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", listfile)
+  _scope_set(cur_scope(), "CMAKE_SOURCE_DIR", REPL_SRCDIR)
+  _scope_set(cur_scope(), "CMAKE_BINARY_DIR", REPL_BUILDDIR)
   local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
   if ok then
     local _dok2, _dres2 = pcall(run_deferred_calls_for_dir, _child)
@@ -6753,8 +6819,8 @@ local function repl_find_fallback(pkg, up, version)
     set_var(up .. "_LIBRARY", _firstlib)
     set_var(up .. "_CFLAGS", join_list(incflags))
     set_var(up .. "_LDFLAGS", join_list(linkflags))
-    set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
-    set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+    set_var(up .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up .. "_FOUND", "TRUE")
+    set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
     -- imported-style target for target_link_libraries(<pkg>) consumers
     local tname = pkg
     if not targets[tname] and not alias_map[tname] then
@@ -6788,8 +6854,8 @@ local function repl_find_fallback(pkg, up, version)
       set_var(up .. "_INCLUDE_DIR", "")
       set_var(up .. "_CFLAGS", "")
       set_var(up .. "_LDFLAGS", "-l" .. cand)
-      set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
-      set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      set_var(up .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up .. "_FOUND", "TRUE")
+      set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
       local tname = pkg
       if not targets[tname] and not alias_map[tname] then
         local tt = add_target(tname, "UNKNOWN", {})
@@ -6856,12 +6922,12 @@ reg("find_package", function(args)
   end
   if found_mod then
     -- set standard vars before include so module can use version/components
-    cur_scope()[up .. "_FIND_VERSION"] = version or ""
-    cur_scope()[up .. "_FIND_COMPONENTS"] = join_list(components)
-    cur_scope()[pkg .. "_FIND_VERSION"] = version or ""
-    cur_scope()[pkg .. "_FIND_COMPONENTS"] = join_list(components)
-    cur_scope()[up .. "_FIND_OPTIONAL_COMPONENTS"] = join_list(components)
-    cur_scope()[pkg .. "_FIND_OPTIONAL_COMPONENTS"] = join_list(components)
+    _scope_set(cur_scope(), up .. "_FIND_VERSION", version or "")
+    _scope_set(cur_scope(), up .. "_FIND_COMPONENTS", join_list(components))
+    _scope_set(cur_scope(), pkg .. "_FIND_VERSION", version or "")
+    _scope_set(cur_scope(), pkg .. "_FIND_COMPONENTS", join_list(components))
+    _scope_set(cur_scope(), up .. "_FIND_OPTIONAL_COMPONENTS", join_list(components))
+    _scope_set(cur_scope(), pkg .. "_FIND_OPTIONAL_COMPONENTS", join_list(components))
     local ok, res = pcall(do_include_file, found_mod)
     if not ok then
       if tostring(res):find("__RETURN__", 1, true) then ok = true else error(res) end
@@ -6879,16 +6945,16 @@ reg("find_package", function(args)
     end
     if fv == nil then
       -- guess from <pkg>_INCLUDE_DIRS/<pkg>_LIBRARIES presence
-      if get_var(up .. "_INCLUDE_DIR") or get_var(up .. "_INCLUDE_DIRS") or get_var(up .. "_LIBRARY") or get_var(up .. "_LIBRARIES") then cur_scope()[fvar] = "TRUE"; fv = "TRUE" end
+      if get_var(up .. "_INCLUDE_DIR") or get_var(up .. "_INCLUDE_DIRS") or get_var(up .. "_LIBRARY") or get_var(up .. "_LIBRARIES") then _scope_set(cur_scope(), fvar, "TRUE"); fv = "TRUE" end
     end
     if required and not truthy(fv) then fatal("find_package(" .. pkg .. ") REQUIRED but not found (module " .. found_mod .. " did not set " .. fvar .. ")") end
     -- propagate components found flags
     for _, c in ipairs(components) do
       local cf = get_var(up .. "_" .. c:upper() .. "_FOUND")
-      if cf == nil then cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = fv or "FALSE" end
+      if cf == nil then _scope_set(cur_scope(), up .. "_" .. c:upper() .. "_FOUND", fv or "FALSE") end
     end
-    set_var(pkg .. "_FOUND", fv or "FALSE"); cur_scope()[pkg .. "_FOUND"] = fv or "FALSE"
-    set_var(up .. "_FOUND", fv or "FALSE"); cur_scope()[up .. "_FOUND"] = fv or "FALSE"
+    set_var(pkg .. "_FOUND", fv or "FALSE"); _scope_set(cur_scope(), pkg .. "_FOUND", fv or "FALSE")
+    set_var(up .. "_FOUND", fv or "FALSE"); _scope_set(cur_scope(), up .. "_FOUND", fv or "FALSE")
     return
   end
   -- our own export descriptions: <set>Targets.cmake with cfake-target lines.
@@ -6936,8 +7002,8 @@ reg("find_package", function(args)
             end
           end
           if any then
-            set_var(up2 .. "_FOUND", "TRUE"); cur_scope()[up2 .. "_FOUND"] = "TRUE"
-            set_var(pkg2 .. "_FOUND", "TRUE"); cur_scope()[pkg2 .. "_FOUND"] = "TRUE"
+            set_var(up2 .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up2 .. "_FOUND", "TRUE")
+            set_var(pkg2 .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg2 .. "_FOUND", "TRUE")
             if not data2:find("pkgconfig=", 1, true) then repl_find_fallback(pkg2, up2, version) end
             return true
           end
@@ -6979,24 +7045,24 @@ reg("find_package", function(args)
     if cfg then break end
   end
   if cfg then
-    cur_scope()["CMAKE_FIND_PACKAGE_NAME"] = pkg
-    cur_scope()[up .. "_FIND_VERSION"] = version or ""
-    cur_scope()[up .. "_FIND_COMPONENTS"] = join_list(components)
-    cur_scope()[pkg .. "_FIND_VERSION"] = version or ""
-    cur_scope()[pkg .. "_FIND_COMPONENTS"] = join_list(components)
-    cur_scope()[up .. "_FIND_OPTIONAL_COMPONENTS"] = _fp_seen_components and "" or join_list(components)
-    cur_scope()[pkg .. "_FIND_OPTIONAL_COMPONENTS"] = _fp_seen_components and "" or join_list(components)
-    cur_scope()[up .. "_FIND_QUIETLY"] = quiet and "TRUE" or "FALSE"
-    cur_scope()[pkg .. "_FIND_QUIETLY"] = cur_scope()[up .. "_FIND_QUIETLY"]
-    cur_scope()[up .. "_FIND_REQUIRED"] = required and "TRUE" or "FALSE"
-    cur_scope()[pkg .. "_FIND_REQUIRED"] = cur_scope()[up .. "_FIND_REQUIRED"]
+    _scope_set(cur_scope(), "CMAKE_FIND_PACKAGE_NAME", pkg)
+    _scope_set(cur_scope(), up .. "_FIND_VERSION", version or "")
+    _scope_set(cur_scope(), up .. "_FIND_COMPONENTS", join_list(components))
+    _scope_set(cur_scope(), pkg .. "_FIND_VERSION", version or "")
+    _scope_set(cur_scope(), pkg .. "_FIND_COMPONENTS", join_list(components))
+    _scope_set(cur_scope(), up .. "_FIND_OPTIONAL_COMPONENTS", _fp_seen_components and "" or join_list(components))
+    _scope_set(cur_scope(), pkg .. "_FIND_OPTIONAL_COMPONENTS", _fp_seen_components and "" or join_list(components))
+    _scope_set(cur_scope(), up .. "_FIND_QUIETLY", quiet and "TRUE" or "FALSE")
+    _scope_set(cur_scope(), pkg .. "_FIND_QUIETLY", get_var(up .. "_FIND_QUIETLY"))
+    _scope_set(cur_scope(), up .. "_FIND_REQUIRED", required and "TRUE" or "FALSE")
+    _scope_set(cur_scope(), pkg .. "_FIND_REQUIRED", get_var(up .. "_FIND_REQUIRED"))
     for _, _c in ipairs(components) do
-      cur_scope()[up .. "_FIND_REQUIRED_" .. _c] = required and "TRUE" or "FALSE"
-      cur_scope()[pkg .. "_FIND_REQUIRED_" .. _c] = cur_scope()[up .. "_FIND_REQUIRED_" .. _c]
+      _scope_set(cur_scope(), up .. "_FIND_REQUIRED_" .. _c, required and "TRUE" or "FALSE")
+      _scope_set(cur_scope(), pkg .. "_FIND_REQUIRED_" .. _c, get_var(up .. "_FIND_REQUIRED_" .. _c))
     end
     do_include_file(cfg)
-    cur_scope()[up .. "_FOUND"] = "TRUE"; set_var(up .. "_FOUND", "TRUE")
-    set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+    _scope_set(cur_scope(), up .. "_FOUND", "TRUE"); set_var(up .. "_FOUND", "TRUE")
+    set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
     return
   end
   if pkg == "Python" then
@@ -7006,11 +7072,11 @@ reg("find_package", function(args)
     local _out, _rc = repl.execute({"sh", "-c", "command -v python3"})
     if _rc == 0 and _out and _out:match("%S") then
       local _path = tostring(_out):gsub("%s+$", "")
-      set_var("Python_EXECUTABLE", _path); cur_scope()["Python_EXECUTABLE"] = _path
-      set_var("Python_Interpreter_FOUND", "TRUE"); cur_scope()["Python_Interpreter_FOUND"] = "TRUE"
-      set_var("Python_FOUND", "TRUE"); cur_scope()["Python_FOUND"] = "TRUE"
-      set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
-      set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      set_var("Python_EXECUTABLE", _path); _scope_set(cur_scope(), "Python_EXECUTABLE", _path)
+      set_var("Python_Interpreter_FOUND", "TRUE"); _scope_set(cur_scope(), "Python_Interpreter_FOUND", "TRUE")
+      set_var("Python_FOUND", "TRUE"); _scope_set(cur_scope(), "Python_FOUND", "TRUE")
+      set_var(up .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up .. "_FOUND", "TRUE")
+      set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
       if not targets["Python::Interpreter"] and not alias_map["Python::Interpreter"] then
         local _it = add_target("Python::Interpreter", "EXECUTABLE", {})
         _it.imported = true
@@ -7018,8 +7084,8 @@ reg("find_package", function(args)
       end
       return
     end
-    set_var("Python_FOUND", "FALSE"); cur_scope()["Python_FOUND"] = "FALSE"
-    set_var(up .. "_FOUND", "FALSE"); cur_scope()[up .. "_FOUND"] = "FALSE"
+    set_var("Python_FOUND", "FALSE"); _scope_set(cur_scope(), "Python_FOUND", "FALSE")
+    set_var(up .. "_FOUND", "FALSE"); _scope_set(cur_scope(), up .. "_FOUND", "FALSE")
     if required then fatal("find_package(Python) REQUIRED but not found (no python3 in PATH)") end
     return
   end
@@ -7030,8 +7096,8 @@ reg("find_package", function(args)
       local _path = tostring(_out):gsub("%s+$", "")
       if pkg == "Git" then set_var("GIT_EXECUTABLE", _path); set_var("GIT_FOUND", "TRUE") end
       if pkg == "Hg" then set_var("HG_EXECUTABLE", _path); set_var("HG_FOUND", "TRUE") end
-      set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
-      set_var(pkg .. "_FOUND", "TRUE"); cur_scope()[pkg .. "_FOUND"] = "TRUE"
+      set_var(up .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up .. "_FOUND", "TRUE")
+      set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
       return
     end
   end
@@ -7048,11 +7114,11 @@ reg("find_package", function(args)
     set_var(up .. "_INCLUDE_DIRS", join_list(incdirs))
     set_var(up .. "_INCLUDE_DIR", incdirs[1] or "")
     set_var(up .. "_LIBRARIES", join_list(libs))
-    set_var(up .. "_FOUND", "TRUE"); cur_scope()[up .. "_FOUND"] = "TRUE"
+    set_var(up .. "_FOUND", "TRUE"); _scope_set(cur_scope(), up .. "_FOUND", "TRUE")
     set_var(pkg .. "_FOUND", "TRUE")
     return
   end
-  set_var(up .. "_FOUND", "FALSE"); cur_scope()[up .. "_FOUND"] = "FALSE"
+  set_var(up .. "_FOUND", "FALSE"); _scope_set(cur_scope(), up .. "_FOUND", "FALSE")
   set_var(pkg .. "_FOUND", "FALSE")
   if required then fatal("find_package(" .. pkg .. ") REQUIRED but not found (no Find module, no config, pkg-config failed)") end
 end)
@@ -7088,7 +7154,7 @@ local function find_kind(args, kind)
       out = (out or ""):gsub("%s+$", "")
       if rc == 0 and out ~= "" then set_var(var, out); return end
     end
-    set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
+    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
     return
   elseif kind == "library" then
     for _, n in ipairs(names) do
@@ -7118,7 +7184,7 @@ local function find_kind(args, kind)
       end
      end
     end
-    set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
+    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "path" then
     -- Script-named HINTS/PATHS dirs first: a module that passes pkg-config
     -- dirs explicitly expects that exact dir back. PATH_SUFFIXES append
@@ -7126,12 +7192,12 @@ local function find_kind(args, kind)
     for _, d in ipairs(paths) do
       for _, _pd in ipairs(list_of(tostring(d))) do
         for _, n in ipairs(names) do
-          if file_exists(_pd .. "/" .. tostring(n)) then set_var(var, _pd); cur_scope()[var] = _pd; return end
+          if file_exists(_pd .. "/" .. tostring(n)) then set_var(var, _pd); _scope_set(cur_scope(), var, _pd); return end
         end
         for _, _suf in ipairs(suffixes) do
           for _, n in ipairs(names) do
             local _cand = _pd .. "/" .. tostring(_suf)
-            if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); cur_scope()[var] = _cand; return end
+            if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); _scope_set(cur_scope(), var, _cand); return end
           end
         end
       end
@@ -7158,9 +7224,9 @@ local function find_kind(args, kind)
           if _pc then for _tok in _pc:gmatch("%S+") do if _tok:sub(1,2) == "-I" and file_exists(_tok:sub(3) .. "/" .. tostring(n)) then _found_dir = _tok:sub(3); break end end end
           if _found_dir then break end
         end
-        if _found_dir then set_var(var, _found_dir); cur_scope()[var] = _found_dir; return end
+        if _found_dir then set_var(var, _found_dir); _scope_set(cur_scope(), var, _found_dir); return end
         set_var(var, ".")
-        cur_scope()[var] = "."
+        _scope_set(cur_scope(), var, ".")
         return
       end
     end
@@ -7169,13 +7235,13 @@ local function find_kind(args, kind)
         if file_exists(d .. "/" .. tostring(n)) then set_var(var, d); return end
       end
     end
-    set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
+    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "file" then
     for _, n in ipairs(names) do
       if file_exists(tostring(n)) then set_var(var, tostring(n)); return end
       for _, d in ipairs(paths) do if file_exists(d .. "/" .. tostring(n)) then set_var(var, d .. "/" .. tostring(n)); return end end
     end
-    set_var(var, var .. "-NOTFOUND"); cur_scope()[var] = var .. "-NOTFOUND"
+    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   end
 end
 reg("find_library", function(args) find_kind(args, "library") end)
@@ -7224,7 +7290,7 @@ reg("find_package_handle_standard_args", function(args)
     if not _okv then allfound = false end
   end
   set_var(up .. "_FOUND", allfound and "TRUE" or "FALSE")
-  cur_scope()[up .. "_FOUND"] = allfound and "TRUE" or "FALSE"
+  _scope_set(cur_scope(), up .. "_FOUND", allfound and "TRUE" or "FALSE")
   set_var(pkg .. "_FOUND", allfound and "TRUE" or "FALSE")
   if handle_comps then
     local comps = list_of(get_var(up .. "_FIND_COMPONENTS") or get_var(pkg .. "_FIND_COMPONENTS"))
@@ -7234,17 +7300,17 @@ reg("find_package_handle_standard_args", function(args)
       if not truthy(cv) then
         -- synthesize from <UP>_<COMP>_LIBRARY style vars
         if get_var(up .. "_" .. c:upper() .. "_LIBRARY") or get_var(up .. "_" .. c:upper() .. "_INCLUDE_DIR") then
-          cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = "TRUE"
-        else allc = false; cur_scope()[up .. "_" .. c:upper() .. "_FOUND"] = "FALSE" end
+          _scope_set(cur_scope(), up .. "_" .. c:upper() .. "_FOUND", "TRUE")
+        else allc = false; _scope_set(cur_scope(), up .. "_" .. c:upper() .. "_FOUND", "FALSE") end
       end
     end
-    if not allc then set_var(up .. "_FOUND", "FALSE"); cur_scope()[up .. "_FOUND"] = "FALSE" end
+    if not allc then set_var(up .. "_FOUND", "FALSE"); _scope_set(cur_scope(), up .. "_FOUND", "FALSE") end
   end
   if _found_var then
     local _fv = get_var(up .. "_FOUND")
     if handle_comps then _fv = get_var(up .. "_FOUND") end
     set_var(_found_var, _fv or "FALSE")
-    cur_scope()[_found_var] = _fv or "FALSE"
+    _scope_set(cur_scope(), _found_var, _fv or "FALSE")
   end
   if args[2] == "REQUIRED" then end
   if not allfound then
@@ -7399,7 +7465,7 @@ reg("pkg_check_modules", function(args)
     end
   end
   set_var(prefix .. "_FOUND", allfound and "TRUE" or "FALSE")
-  cur_scope()[prefix .. "_FOUND"] = allfound and "TRUE" or "FALSE"
+  _scope_set(cur_scope(), prefix .. "_FOUND", allfound and "TRUE" or "FALSE")
   if imported_target and allfound then
     -- PkgConfig::PREFIX imported target (upstream FindPkgConfig).
     -- INTERFACE properties reuse the collected flag lists. Link emit
@@ -7424,10 +7490,10 @@ reg("pkg_get_variable", function(args)
   local var = args[1]; local pkg = args[2]; local name = args[3]
   local a = "--variable=" .. tostring(name) .. " " .. tostring(pkg)
   local out, rc = repl.pkg_config(a)
-  if rc ~= 0 or not out then set_var(tostring(var), ""); cur_scope()[tostring(var)] = ""; return end
+  if rc ~= 0 or not out then set_var(tostring(var), ""); _scope_set(cur_scope(), tostring(var), ""); return end
   local v = tostring(out):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
   set_var(tostring(var), v)
-  cur_scope()[tostring(var)] = v
+  _scope_set(cur_scope(), tostring(var), v)
 end)
 
 -- ============ install ============
@@ -7530,34 +7596,34 @@ end)
 -- ============ builtin variables / init ============
 local function init_state(tc, defines)
   S.tc = tc or {}
-  scopes = {{}} -- root scope
+  scopes = {_scope_new(false)} -- root scope
   cache_vars = {}
   cache_meta = {}
   cache_order = {}
   -- predefine from -D
   for k, v in pairs(defines or {}) do
     cache_vars[k] = tostring(v)
-    scopes[1][k] = tostring(v)
+    _scope_set(scopes[1], k, tostring(v))
     cache_note(k, nil, "", "define")
   end
   local root = scopes[1]
-  root["CMAKE_SOURCE_DIR"] = REPL_SRCDIR
-  root["CMAKE_BINARY_DIR"] = REPL_BUILDDIR
-  root["CMAKE_CURRENT_SOURCE_DIR"] = REPL_SRCDIR
-  root["CMAKE_CURRENT_BINARY_DIR"] = REPL_BUILDDIR
-  root["CMAKE_CURRENT_LIST_DIR"] = REPL_SRCDIR
-  root["CMAKE_CURRENT_LIST_FILE"] = REPL_SRCDIR .. "/CMakeLists.txt"
-  root["CMAKE_PROJECT_NAME"] = ""
-  root["CMAKE_VERSION"] = "3.31.8"
-  root["CMAKE_MAJOR_VERSION"] = "3"
-  root["CMAKE_MINOR_VERSION"] = "31"
-  root["CMAKE_PATCH_VERSION"] = "8"
-  root["CMAKE_COMMAND"] = REPL_EXE_PATH or "cfake"
-  root["CMAKE_ROOT"] = cache_vars["CMAKE_ROOT"] or (REPL_SHARE or "")
-  root["CMAKE_MODULES_DIR"] = root["CMAKE_ROOT"] .. "/modules"
-  root["CMAKE_CTEST_COMMAND"] = "ctest"
-  root["CMAKE_MAKE_PROGRAM"] = "make"
-  root["CMAKE_INSTALL_PREFIX"] = cache_vars["CMAKE_INSTALL_PREFIX"] or "/usr/local"
+  _scope_set(root, "CMAKE_SOURCE_DIR", REPL_SRCDIR)
+  _scope_set(root, "CMAKE_BINARY_DIR", REPL_BUILDDIR)
+  _scope_set(root, "CMAKE_CURRENT_SOURCE_DIR", REPL_SRCDIR)
+  _scope_set(root, "CMAKE_CURRENT_BINARY_DIR", REPL_BUILDDIR)
+  _scope_set(root, "CMAKE_CURRENT_LIST_DIR", REPL_SRCDIR)
+  _scope_set(root, "CMAKE_CURRENT_LIST_FILE", REPL_SRCDIR .. "/CMakeLists.txt")
+  _scope_set(root, "CMAKE_PROJECT_NAME", "")
+  _scope_set(root, "CMAKE_VERSION", "3.31.8")
+  _scope_set(root, "CMAKE_MAJOR_VERSION", "3")
+  _scope_set(root, "CMAKE_MINOR_VERSION", "31")
+  _scope_set(root, "CMAKE_PATCH_VERSION", "8")
+  _scope_set(root, "CMAKE_COMMAND", REPL_EXE_PATH or "cfake")
+  _scope_set(root, "CMAKE_ROOT", cache_vars["CMAKE_ROOT"] or (REPL_SHARE or ""))
+  _scope_set(root, "CMAKE_MODULES_DIR", root["CMAKE_ROOT"] .. "/modules")
+  _scope_set(root, "CMAKE_CTEST_COMMAND", "ctest")
+  _scope_set(root, "CMAKE_MAKE_PROGRAM", "make")
+  _scope_set(root, "CMAKE_INSTALL_PREFIX", cache_vars["CMAKE_INSTALL_PREFIX"] or "/usr/local")
   -- normalize prefix: "/" and "/." -> ""
   local function norm_prefix(p)
     if p == "/" or p == "/." then return "" end
@@ -7566,28 +7632,28 @@ local function init_state(tc, defines)
     if p == "." then return "" end
     return p
   end
-  root["CMAKE_INSTALL_PREFIX"] = norm_prefix(root["CMAKE_INSTALL_PREFIX"] or "")
+  _scope_set(root, "CMAKE_INSTALL_PREFIX", norm_prefix(root["CMAKE_INSTALL_PREFIX"] or ""))
   cache_vars["CMAKE_INSTALL_PREFIX"] = root["CMAKE_INSTALL_PREFIX"]
   -- compiler / flags from env (blog5): required first, user last at emit time.
-  root["CMAKE_AR"] = tc.AR or "ar"
-  root["CMAKE_RANLIB"] = tc.RANLIB or "ranlib"
-  root["CMAKE_C_COMPILER"] = tc.CC or "cc"
-  root["CMAKE_CXX_COMPILER"] = tc.CXX or "c++"
-  root["CMAKE_C_COMPILER_ID"] = cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or "Unknown"
-  root["CMAKE_CXX_COMPILER_ID"] = cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or "Unknown"
-  root["CMAKE_C_COMPILER_SIMULATE_ID"] = cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or tc.CMAKE_C_COMPILER_SIMULATE_ID or ""
-  root["CMAKE_CXX_COMPILER_SIMULATE_ID"] = cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or tc.CMAKE_CXX_COMPILER_SIMULATE_ID or ""
-  root["CMAKE_C_COMPILER_VERSION"] = cache_vars["CMAKE_C_COMPILER_VERSION"] or tc.CMAKE_C_COMPILER_VERSION or ""
-  root["CMAKE_CXX_COMPILER_VERSION"] = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or tc.CMAKE_CXX_COMPILER_VERSION or ""
-  root["CMAKE_C_FLAGS"] = tc.CFLAGS or ""
-  root["CMAKE_CXX_FLAGS"] = tc.CXXFLAGS or ""
-  root["CMAKE_EXE_LINKER_FLAGS"] = tc.LDFLAGS or ""
-  root["CMAKE_SHARED_LINKER_FLAGS"] = tc.LDFLAGS or ""
-  root["CMAKE_MODULE_LINKER_FLAGS"] = tc.LDFLAGS or ""
-  root["CMAKE_BUILD_TYPE"] = cache_vars["CMAKE_BUILD_TYPE"] or ""
-  root["BUILD_SHARED_LIBS"] = cache_vars["BUILD_SHARED_LIBS"] or "OFF"
-  root["CMAKE_VERBOSE_MAKEFILE"] = cache_vars["CMAKE_VERBOSE_MAKEFILE"] or "OFF"
-  root["CMAKE_FIND_ROOT_PATH"] = cache_vars["CMAKE_FIND_ROOT_PATH"] or ""
+  _scope_set(root, "CMAKE_AR", tc.AR or "ar")
+  _scope_set(root, "CMAKE_RANLIB", tc.RANLIB or "ranlib")
+  _scope_set(root, "CMAKE_C_COMPILER", tc.CC or "cc")
+  _scope_set(root, "CMAKE_CXX_COMPILER", tc.CXX or "c++")
+  _scope_set(root, "CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or "Unknown")
+  _scope_set(root, "CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or "Unknown")
+  _scope_set(root, "CMAKE_C_COMPILER_SIMULATE_ID", cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or tc.CMAKE_C_COMPILER_SIMULATE_ID or "")
+  _scope_set(root, "CMAKE_CXX_COMPILER_SIMULATE_ID", cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or tc.CMAKE_CXX_COMPILER_SIMULATE_ID or "")
+  _scope_set(root, "CMAKE_C_COMPILER_VERSION", cache_vars["CMAKE_C_COMPILER_VERSION"] or tc.CMAKE_C_COMPILER_VERSION or "")
+  _scope_set(root, "CMAKE_CXX_COMPILER_VERSION", cache_vars["CMAKE_CXX_COMPILER_VERSION"] or tc.CMAKE_CXX_COMPILER_VERSION or "")
+  _scope_set(root, "CMAKE_C_FLAGS", tc.CFLAGS or "")
+  _scope_set(root, "CMAKE_CXX_FLAGS", tc.CXXFLAGS or "")
+  _scope_set(root, "CMAKE_EXE_LINKER_FLAGS", tc.LDFLAGS or "")
+  _scope_set(root, "CMAKE_SHARED_LINKER_FLAGS", tc.LDFLAGS or "")
+  _scope_set(root, "CMAKE_MODULE_LINKER_FLAGS", tc.LDFLAGS or "")
+  _scope_set(root, "CMAKE_BUILD_TYPE", cache_vars["CMAKE_BUILD_TYPE"] or "")
+  _scope_set(root, "BUILD_SHARED_LIBS", cache_vars["BUILD_SHARED_LIBS"] or "OFF")
+  _scope_set(root, "CMAKE_VERBOSE_MAKEFILE", cache_vars["CMAKE_VERBOSE_MAKEFILE"] or "OFF")
+  _scope_set(root, "CMAKE_FIND_ROOT_PATH", cache_vars["CMAKE_FIND_ROOT_PATH"] or "")
   -- Platform identity (target vs host) comes from C probes of the compilers'
   -- own predefined macros (CC for target, HOSTCC for host). Never uname:
   -- uname describes the machine running cfake, which is the host even
@@ -7598,62 +7664,62 @@ local function init_state(tc, defines)
   local _sysproc = cache_vars["CMAKE_SYSTEM_PROCESSOR"] or tc.TARGET_PROCESSOR or "unknown"
   local _sysver = cache_vars["CMAKE_SYSTEM_VERSION"] or ""
   local _explicit_system = cache_vars["CMAKE_SYSTEM_NAME"] ~= nil
-  root["CMAKE_SYSTEM_NAME"] = _sysname
-  root["CMAKE_SYSTEM_PROCESSOR"] = _sysproc
-  root["CMAKE_SYSTEM_VERSION"] = _sysver
-  root["CMAKE_SYSTEM"] = (_sysver ~= "" and (_sysname .. "-" .. _sysver)) or _sysname
-  root["CMAKE_HOST_SYSTEM_NAME"] = tc.HOST_NAME or _sysname
-  root["CMAKE_HOST_SYSTEM_PROCESSOR"] = tc.HOST_PROCESSOR or _sysproc
-  root["CMAKE_HOST_SYSTEM_VERSION"] = ""
-  root["CMAKE_HOST_SYSTEM"] = root["CMAKE_HOST_SYSTEM_NAME"]
-  root["CMAKE_CROSSCOMPILING"] = (_explicit_system or tc.CROSSCOMPILING) and "TRUE" or "FALSE"
+  _scope_set(root, "CMAKE_SYSTEM_NAME", _sysname)
+  _scope_set(root, "CMAKE_SYSTEM_PROCESSOR", _sysproc)
+  _scope_set(root, "CMAKE_SYSTEM_VERSION", _sysver)
+  _scope_set(root, "CMAKE_SYSTEM", (_sysver ~= "" and (_sysname .. "-" .. _sysver)) or _sysname)
+  _scope_set(root, "CMAKE_HOST_SYSTEM_NAME", tc.HOST_NAME or _sysname)
+  _scope_set(root, "CMAKE_HOST_SYSTEM_PROCESSOR", tc.HOST_PROCESSOR or _sysproc)
+  _scope_set(root, "CMAKE_HOST_SYSTEM_VERSION", "")
+  _scope_set(root, "CMAKE_HOST_SYSTEM", root["CMAKE_HOST_SYSTEM_NAME"])
+  _scope_set(root, "CMAKE_CROSSCOMPILING", (_explicit_system or tc.CROSSCOMPILING) and "TRUE" or "FALSE")
   local _is_apple = (_sysname == "Darwin")
   local _is_win = (_sysname == "Windows" or _sysname == "CYGWIN" or _sysname == "MSYS")
   local _is_unix = not (_sysname == "Windows" or _sysname == "DOS" or _sysname == "OS2")
-  root["CMAKE_HOST_UNIX"] = (root["CMAKE_HOST_SYSTEM_NAME"] ~= "Windows" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "MSYS" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "CYGWIN") and "1" or "0"
-  root["CMAKE_HOST_WIN32"] = (root["CMAKE_HOST_SYSTEM_NAME"] == "Windows" or root["CMAKE_HOST_SYSTEM_NAME"] == "CYGWIN" or root["CMAKE_HOST_SYSTEM_NAME"] == "MSYS") and "1" or "0"
-  root["UNIX"] = _is_unix and "TRUE" or "FALSE"
-  root["APPLE"] = _is_apple and "TRUE" or "FALSE"
-  root["WIN32"] = _is_win and "TRUE" or "FALSE"
-  root["CYGWIN"] = (_sysname == "CYGWIN") and "TRUE" or "FALSE"
-  root["MSYS"] = (_sysname == "MSYS") and "TRUE" or "FALSE"
-  root["MINGW"] = (_sysname == "Windows" and tc.TARGET_MACROS and tc.TARGET_MACROS:find("__MINGW", 1, true) ~= nil) and "TRUE" or "FALSE"
-  root["MSVC"] = "FALSE"
-  root["HAIKU"] = (_sysname == "Haiku") and "TRUE" or "FALSE"
-  root["ANDROID"] = (_sysname == "Android") and "TRUE" or "FALSE"
-  root["QNX"] = (_sysname == "QNX") and "TRUE" or "FALSE"
-  root["PROJECT_IS_TOP_LEVEL"] = "TRUE"
-  root["PROJECT_SOURCE_DIR"] = root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR
-  root["PROJECT_BINARY_DIR"] = root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR
-  root["CMAKE_COMPILER_IS_GNUCXX"] = (root["CMAKE_CXX_COMPILER_ID"] == "GNU" or root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_SIMULATE_ID"] == "GNU") and "1" or ""
-  root["CMAKE_COMPILER_IS_GNUCC"] = (root["CMAKE_C_COMPILER_ID"] == "GNU" or root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_SIMULATE_ID"] == "GNU") and "1" or ""
-  root["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = (root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU"
-  root["CMAKE_C_OUTPUT_EXTENSION"] = ".o"
-  root["CMAKE_SHARED_LIBRARY_PREFIX"] = "lib"
-  root["CMAKE_SHARED_LIBRARY_SUFFIX"] = ".so"
-  root["CMAKE_SHARED_LIBRARY_C_FLAGS"] = "-fPIC"
-  root["CMAKE_SHARED_LIBRARY_CXX_FLAGS"] = "-fPIC"
-  root["CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS"] = ""
-  root["CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS"] = ""
-  root["CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG"] = "-Wl,-rpath,"
-  root["CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG"] = "-Wl,-rpath,"
-  root["CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG_SEP"] = ":"
-  root["CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG_SEP"] = ":"
-  root["CMAKE_MODULE_LIBRARY_PREFIX"] = "lib"
-  root["CMAKE_MODULE_LIBRARY_SUFFIX"] = ".so"
-  root["CMAKE_C_COMPILER_ID"] = cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or root["CMAKE_C_COMPILER_ID"] or "Unknown"
-  root["CMAKE_CXX_COMPILER_ID"] = cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or root["CMAKE_CXX_COMPILER_ID"] or "Unknown"
-  root["CMAKE_STATIC_LIBRARY_PREFIX"] = "lib"
-  root["CMAKE_STATIC_LIBRARY_SUFFIX"] = ".a"
-  root["CMAKE_CFG_INTDIR"] = "."
-  root["CMAKE_GENERATOR"] = "Unix Makefiles"
-  root["CMAKE_EXECUTABLE_SUFFIX"] = ""
-  root["CMAKE_CXX_OUTPUT_EXTENSION"] = ".o"
-  root["CMAKE_C_IMPLICIT_LINK_LIBRARIES"] = ""
-  root["CMAKE_CXX_IMPLICIT_LINK_LIBRARIES"] = ""
-  root["CMAKE_SIZEOF_VOID_P"] = (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4")
-  if tc.TARGET_PROCESSOR == "unknown" then root["CMAKE_SIZEOF_VOID_P"] = "8" end
-  root["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = (root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU"
+  _scope_set(root, "CMAKE_HOST_UNIX", (root["CMAKE_HOST_SYSTEM_NAME"] ~= "Windows" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "MSYS" and root["CMAKE_HOST_SYSTEM_NAME"] ~= "CYGWIN") and "1" or "0")
+  _scope_set(root, "CMAKE_HOST_WIN32", (root["CMAKE_HOST_SYSTEM_NAME"] == "Windows" or root["CMAKE_HOST_SYSTEM_NAME"] == "CYGWIN" or root["CMAKE_HOST_SYSTEM_NAME"] == "MSYS") and "1" or "0")
+  _scope_set(root, "UNIX", _is_unix and "TRUE" or "FALSE")
+  _scope_set(root, "APPLE", _is_apple and "TRUE" or "FALSE")
+  _scope_set(root, "WIN32", _is_win and "TRUE" or "FALSE")
+  _scope_set(root, "CYGWIN", (_sysname == "CYGWIN") and "TRUE" or "FALSE")
+  _scope_set(root, "MSYS", (_sysname == "MSYS") and "TRUE" or "FALSE")
+  _scope_set(root, "MINGW", (_sysname == "Windows" and tc.TARGET_MACROS and tc.TARGET_MACROS:find("__MINGW", 1, true) ~= nil) and "TRUE" or "FALSE")
+  _scope_set(root, "MSVC", "FALSE")
+  _scope_set(root, "HAIKU", (_sysname == "Haiku") and "TRUE" or "FALSE")
+  _scope_set(root, "ANDROID", (_sysname == "Android") and "TRUE" or "FALSE")
+  _scope_set(root, "QNX", (_sysname == "QNX") and "TRUE" or "FALSE")
+  _scope_set(root, "PROJECT_IS_TOP_LEVEL", "TRUE")
+  _scope_set(root, "PROJECT_SOURCE_DIR", root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR)
+  _scope_set(root, "PROJECT_BINARY_DIR", root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR)
+  _scope_set(root, "CMAKE_COMPILER_IS_GNUCXX", (root["CMAKE_CXX_COMPILER_ID"] == "GNU" or root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_SIMULATE_ID"] == "GNU") and "1" or "")
+  _scope_set(root, "CMAKE_COMPILER_IS_GNUCC", (root["CMAKE_C_COMPILER_ID"] == "GNU" or root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_SIMULATE_ID"] == "GNU") and "1" or "")
+  _scope_set(root, "CMAKE_C_COMPILER_FRONTEND_VARIANT", (root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU")
+  _scope_set(root, "CMAKE_C_OUTPUT_EXTENSION", ".o")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_PREFIX", "lib")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_SUFFIX", ".so")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_C_FLAGS", "-fPIC")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_CXX_FLAGS", "-fPIC")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS", "")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS", "")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG", "-Wl,-rpath,")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG", "-Wl,-rpath,")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG_SEP", ":")
+  _scope_set(root, "CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG_SEP", ":")
+  _scope_set(root, "CMAKE_MODULE_LIBRARY_PREFIX", "lib")
+  _scope_set(root, "CMAKE_MODULE_LIBRARY_SUFFIX", ".so")
+  _scope_set(root, "CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or root["CMAKE_C_COMPILER_ID"] or "Unknown")
+  _scope_set(root, "CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or root["CMAKE_CXX_COMPILER_ID"] or "Unknown")
+  _scope_set(root, "CMAKE_STATIC_LIBRARY_PREFIX", "lib")
+  _scope_set(root, "CMAKE_STATIC_LIBRARY_SUFFIX", ".a")
+  _scope_set(root, "CMAKE_CFG_INTDIR", ".")
+  _scope_set(root, "CMAKE_GENERATOR", "Unix Makefiles")
+  _scope_set(root, "CMAKE_EXECUTABLE_SUFFIX", "")
+  _scope_set(root, "CMAKE_CXX_OUTPUT_EXTENSION", ".o")
+  _scope_set(root, "CMAKE_C_IMPLICIT_LINK_LIBRARIES", "")
+  _scope_set(root, "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES", "")
+  _scope_set(root, "CMAKE_SIZEOF_VOID_P", (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4"))
+  if tc.TARGET_PROCESSOR == "unknown" then _scope_set(root, "CMAKE_SIZEOF_VOID_P", "8") end
+  _scope_set(root, "CMAKE_CXX_COMPILER_FRONTEND_VARIANT", (root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU")
   -- per-config flag variables carry upstream defaults for script visibility (Q1 refined:
   -- emit injects nothing unless the project explicitly sets CMAKE_<LANG>_FLAGS_<CONFIG>).
   S._cfg_defaults = {}
@@ -7665,7 +7731,7 @@ local function init_state(tc, defines)
       S._cfg_defaults[_k] = _cfg_def[cfg] or ""
     end
   end
-  root["CMAKE_EXPORT_COMPILE_COMMANDS"] = cache_vars["CMAKE_EXPORT_COMPILE_COMMANDS"] or "OFF"
+  _scope_set(root, "CMAKE_EXPORT_COMPILE_COMMANDS", cache_vars["CMAKE_EXPORT_COMPILE_COMMANDS"] or "OFF")
   -- builtin knobs for --list-vars (kind=builtin; user -D wins via cache_vars)
   cache_note("CMAKE_INSTALL_PREFIX", "PATH", "Install prefix (default /usr/local; empty = sabotage-style)", "builtin")
   cache_note("CMAKE_BUILD_TYPE", "STRING", "Kept as a variable only; adds no flags (use CFLAGS/CXXFLAGS)", "builtin", nil,
@@ -7824,14 +7890,12 @@ function repl_script(scriptfile, workdir, tc)
   do
     local _dl = cache_vars["CFAKE_ALLOW_NETWORK"]
     if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
-    if _dl ~= nil and _dl ~= "" then cache_vars["CFAKE_ALLOW_NETWORK"] = tostring(_dl); cur_scope()["CFAKE_ALLOW_NETWORK"] = tostring(_dl) end
+    if _dl ~= nil and _dl ~= "" then cache_vars["CFAKE_ALLOW_NETWORK"] = tostring(_dl); _scope_set(cur_scope(), "CFAKE_ALLOW_NETWORK", tostring(_dl)) end
   end
-  cur_scope()["CMAKE_CURRENT_LIST_FILE"] = scriptfile
-  cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(scriptfile)
-  cur_scope()["CMAKE_SCRIPT_MODE_FILE"] = scriptfile
-  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = scriptfile
-  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = dirname(scriptfile)
-  scopes[1]["CMAKE_SCRIPT_MODE_FILE"] = scriptfile
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", scriptfile)
+  _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_DIR", dirname(scriptfile))
+  _scope_set(scopes[1], "CMAKE_CURRENT_LIST_FILE", scriptfile)
+  _scope_set(scopes[1], "CMAKE_CURRENT_LIST_DIR", dirname(scriptfile))
   set_var("CMAKE_SCRIPT_MODE_FILE", scriptfile)
   set_var("CMAKE_EXECUTABLE_SUFFIX", "")
   local nodes = parse_file(scriptfile)

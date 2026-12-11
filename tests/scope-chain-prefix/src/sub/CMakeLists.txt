@@ -1,0 +1,6 @@
+message(STATUS "SCP sub prefix=[${CMAKE_PREFIX_PATH}] marker=[${MY_MARKER}] modpath=[${CMAKE_MODULE_PATH}]")
+if(NOT CMAKE_PREFIX_PATH)
+  message(FATAL_ERROR "SCP sub prefix lost")
+endif()
+list(PREPEND CMAKE_PREFIX_PATH "/child/build/lib/cmake")
+message(STATUS "SCP sub2 prefix=[${CMAKE_PREFIX_PATH}]")

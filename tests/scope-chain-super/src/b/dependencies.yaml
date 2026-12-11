@@ -1,0 +1,6 @@
+a:
+  ref: HEAD
+  required: true
+base:
+  ref: HEAD
+  required: true

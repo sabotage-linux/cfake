@@ -1,0 +1,5 @@
+file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/footxt" "sub\n")
+file(COPY "footxt" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/out2")
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/out2/footxt")
+  message(FATAL_ERROR "FCR sub footxt missing")
+endif()
