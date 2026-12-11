@@ -2643,11 +2643,20 @@ local function mkdir_p2(p)
   local h = io.popen("mkdir -p -- '" .. q .. "'"); if h then h:close() end
 end
 local _read_cache = {}
+local _read_cache_order = {}
+local _READ_CACHE_MAX = 512
 read_all = function(p)
   S._prof_counts.reads = S._prof_counts.reads + 1
   local _c = _read_cache[p]
   if _c ~= nil then if _c == false then return nil else return _c end end
-  local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close(); _read_cache[p] = s; return s
+  local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close()
+  _read_cache[p] = s
+  _read_cache_order[#_read_cache_order+1] = p
+  while #_read_cache_order > _READ_CACHE_MAX do
+    local _old = table.remove(_read_cache_order, 1)
+    _read_cache[_old] = nil
+  end
+  return s
 end
 local function read_cache_invalidate(p) _read_cache[p] = nil end
 local substitute_config
