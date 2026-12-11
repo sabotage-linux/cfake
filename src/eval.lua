@@ -232,12 +232,20 @@ _materialize_future = function(v)
   elseif v.kind == "pkg" then
     if rc == 0 and out and out:match("%S") then val = out else val = nil end
   elseif v.kind == "chain2" then
-    local _o2, _rc2 = repl.job_wait(v.job2)
+    local _job2 = v.job2
+    local _o2, _rc2 = nil, -1
+    if _job2 ~= nil then _o2, _rc2 = repl.job_wait(_job2) end
     if rc == 0 then val = "1" else val = (_rc2 == 0) and "1" or "" end
   elseif v.kind == "exec" then val = out or ""
   else val = (rc == 0) and "1" or "" end
   rawset(v, "__future_done", true)
   rawset(v, "__value", val)
+  -- Drop job references at once. The userdata holds the only
+  -- strong path to the C Job struct, so this lets the GC step
+  -- free it now instead of at state teardown. Done after every
+  -- wait so chain2 keeps both jobs alive until both complete.
+  rawset(v, "job", nil)
+  rawset(v, "job2", nil)
   return val
 end
 _queue_future = function(job, kind, varname)
@@ -5597,7 +5605,10 @@ local function nesting_error(nd)
 end
 do_execute_nodes = function(nodes, lo, hi)
   local i = lo
+  local _gc_tick = 0
   while i <= hi do
+    _gc_tick = _gc_tick + 1
+    if _gc_tick >= 2000 then _gc_tick = 0; collectgarbage("step", 200) end
     local node = nodes[i]
     local cmd = node.cmd
     if cmd == "if" then
