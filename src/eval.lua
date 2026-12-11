@@ -745,7 +745,13 @@ reg("set", function(args, ctx)
     end
     cache_note(name, ctype, cdoc, "cache")
     if cache_vars[name] == nil or force then cache_vars[name] = val end
-    -- A cache set also sets the normal variable in the current scope.
+    -- The normal variable shadows the cache entry in every scope.
+    -- A cache write must update or clear the shadow in enclosing
+    -- scopes too, or a parent directory keeps reading its stale
+    -- normal value after a child FORCE update.
+    for _si = 1, #scopes do
+      if scopes[_si][name] ~= nil then scopes[_si][name] = cache_vars[name] end
+    end
     cur_scope()[name] = cache_vars[name]
     return
   end
@@ -3587,6 +3593,7 @@ end
 reg("get_target_property", function(args)
   local outvar, tname, prop = args[1], args[2], args[3]
   local t = targets[resolve_target(tname)]
+  if os.getenv("CFAKE_TRACE_TARGETS") and (prop == "TYPE" or prop == "MODULE_PLUGIN_TYPES") then io.stderr:write("TRACE gtp t=[" .. tostring(tname) .. "] prop=" .. tostring(prop) .. " found=" .. tostring(t ~= nil) .. " type=" .. tostring(t and t.type) .. " mpt=" .. tostring(t and t.props and t.props.MODULE_PLUGIN_TYPES) .. " known=[" .. tostring(get_var("QT_REPO_KNOWN_MODULES")) .. "] cur=" .. tostring((cur_dir() and cur_dir().src)) .. "\n") end
   if not t then set_var(outvar, tname .. "-NOTFOUND"); return end
   if prop == "LOCATION" then
     set_var(outvar, compute_target_location(t, get_var("CMAKE_BUILD_TYPE") or ""))
