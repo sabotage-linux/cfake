@@ -3691,6 +3691,10 @@ reg("get_target_property", function(args)
     set_var(outvar, join_list(t.opts_priv or {}))
   elseif prop == "LINK_LIBRARIES" then
     set_var(outvar, join_list(t.link_libs or {}))
+  elseif prop == "SOURCE_DIR" then
+    set_var(outvar, t.dir_src or "")
+  elseif prop == "BINARY_DIR" then
+    set_var(outvar, t.dir_bin or "")
   elseif prop == "INTERFACE_LINK_LIBRARIES" then
     local _parts = {}
     for _, _x in ipairs(t.link_libs or {}) do _parts[#_parts+1] = tostring(_x) end
