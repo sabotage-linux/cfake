@@ -6760,13 +6760,13 @@ reg("find_package", function(args)
     elseif a == "COMPONENTS" then
       _fp_seen_components = true
       i = i + 1
-      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS") do components[#components+1] = args[i]; i = i + 1 end
+      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS" or args[i] == "MODULE" or args[i] == "CONFIG") do components[#components+1] = args[i]; i = i + 1 end
     elseif a == "OPTIONAL_COMPONENTS" then
       i = i + 1
-      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS") do components[#components+1] = args[i]; i = i + 1 end
+      while i <= #args and not (args[i] == "REQUIRED" or args[i] == "QUIET" or args[i] == "COMPONENTS" or args[i] == "OPTIONAL_COMPONENTS" or args[i] == "MODULE" or args[i] == "CONFIG") do components[#components+1] = args[i]; i = i + 1 end
     elseif a:match("^[0-9]") then version = a; i = i + 1
     elseif a == "EXACT" then i = i + 1
-    elseif a == "GLOBAL" or a == "REGISTRY_VIEW" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_DEFAULT_PATH" or a == "CONFIG" then i = i + 1
+    elseif a == "GLOBAL" or a == "REGISTRY_VIEW" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_DEFAULT_PATH" or a == "CONFIG" or a == "MODULE" then i = i + 1
     elseif a == "NAMES" or a == "PATHS" or a == "HINTS" or a == "PATH_SUFFIXES" or a == "REGISTRY_VIEW" then
       local _kw = a
       i = i + 1
@@ -7144,7 +7144,18 @@ reg("find_package_handle_standard_args", function(args)
   local allfound = true
   for _, v in ipairs(reqvars) do
     local val = get_var(v)
-    if val == nil or tostring(val) == "" or tostring(val):find("NOTFOUND") then allfound = false end
+    -- A list value counts as found when any element is a real
+    -- path or flag. Upstream tests the variable value as a
+    -- whole; a NOTFOUND element inside a longer list must not
+    -- fail the package when real entries exist beside it.
+    local _okv = false
+    if val ~= nil and tostring(val) ~= "" then
+      for _, _el in ipairs(list_of(tostring(val))) do
+        if _el ~= "" and not _el:find("NOTFOUND", 1, true) then _okv = true; break end
+      end
+      if not _okv and not tostring(val):find("NOTFOUND", 1, true) and tostring(val) ~= "" then _okv = true end
+    end
+    if not _okv then allfound = false end
   end
   set_var(up .. "_FOUND", allfound and "TRUE" or "FALSE")
   cur_scope()[up .. "_FOUND"] = allfound and "TRUE" or "FALSE"

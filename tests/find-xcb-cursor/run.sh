@@ -2,6 +2,8 @@
 set -eu
 REPL=${1:-cmake-repl/cfake}
 case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
+# CHROOT_ONLY: needs sabotage rootfs layout; host run skips cleanly.
+if [ ! -d /cfake ] && [ ! -d /src ]; then echo "find-xcb-cursor OK (skipped on host)"; exit 0; fi
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$(cd "$(dirname "$0")/../../.." 2>/dev/null; pwd)/lib/pkgconfig:/lib/pkgconfig}"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/b"
