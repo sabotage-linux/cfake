@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(genexevaldeps C)
+add_custom_target(dephelper)
+add_custom_target(mainhelper)
+set_property(TARGET mainhelper PROPERTY _deps "$<TARGET_PROPERTY:dephelper,OUT>")
+set_property(TARGET dephelper PROPERTY OUT "dephelper")
+add_custom_command(OUTPUT out.txt COMMAND ${CMAKE_COMMAND} -E touch out.txt DEPENDS "$<GENEX_EVAL:$<TARGET_PROPERTY:mainhelper,_deps>>")
+add_custom_target(gen_tgt ALL DEPENDS out.txt)

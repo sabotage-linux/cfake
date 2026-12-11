@@ -511,6 +511,12 @@ local function expand_genex_in_string(s, ctx_target)
     if inner:match("^BUILD_INTERFACE:") then return expand_vars(inner:match("^BUILD_INTERFACE:(.*)$") or "") end
     if inner:match("^INSTALL_INTERFACE:") then return "" end
     if inner:match("^LINK_ONLY:") then return expand_genex_simple(inner:match("^LINK_ONLY:(.*)$") or "") end
+    if inner:match("^GENEX_EVAL:") then
+      local _ge = inner:match("^GENEX_EVAL:(.*)$") or ""
+      local _gv = expand_genex_in_string(_ge, ctx_target)
+      _gv = expand_vars(_gv)
+      return expand_genex_in_string(_gv, ctx_target)
+    end
     if inner:match("^TARGET_PROPERTY:") then
       local tn2, prop2 = inner:match("^TARGET_PROPERTY:([^,]+),(.+)$")
       local tt2 = tn2 and targets[resolve_target(tn2)]
@@ -9062,13 +9068,16 @@ function repl_emit_files(srcdir, builddir)
       local _flat_out_deps = {}
       for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flat_out_deps[#_flat_out_deps+1] = part end end
       for _, d in ipairs(_flat_out_deps) do
-        local dd = tostring(d)
+        local dd = expand_genex_in_string(tostring(d), nil)
+        for _, _dp in ipairs(list_of(dd)) do
+        dd = tostring(_dp)
         local rt = targets[resolve_target(dd)]
         if rt and not rt.imported and rt.type ~= "INTERFACE" then deps[#deps+1] = "$(" .. resolve_target(dd) .. "_OUT)"
         elseif custom_targets[dd] then deps[#deps+1] = dd
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
         elseif file_exists((c.dir and c.dir.src or builddir) .. "/" .. dd) then deps[#deps+1] = (c.dir and c.dir.src or builddir) .. "/" .. dd
         else deps[#deps+1] = dd end
+        end
       end
       for _, _cd in ipairs(command_target_dep(c)) do deps[#deps+1] = _cd end
       mk:write(table.concat(outs, " ") .. ": " .. table.concat(deps, " ") .. "\n")
@@ -9119,7 +9128,9 @@ function repl_emit_files(srcdir, builddir)
       for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flatdeps[#_flatdeps+1] = part end end
       c.depends = _flatdeps
       for _, d in ipairs(c.depends or {}) do
-        local dd = tostring(d)
+        local dd = expand_genex_in_string(tostring(d), nil)
+        for _, _dp2 in ipairs(list_of(dd)) do
+        dd = tostring(_dp2)
         local rt = targets[resolve_target(dd)]
         if rt and not rt.imported and rt.type ~= "INTERFACE" then deps[#deps+1] = "$(" .. resolve_target(dd) .. "_OUT)"
         elseif custom_targets[dd] then deps[#deps+1] = dd
@@ -9128,6 +9139,7 @@ function repl_emit_files(srcdir, builddir)
         elseif generated[rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
         else deps[#deps+1] = dd end
+        end
       end
       for _, _cd in ipairs(command_target_dep(c)) do deps[#deps+1] = _cd end
       mk:write(c.name .. ": " .. table.concat(deps, " ") .. "\n")
