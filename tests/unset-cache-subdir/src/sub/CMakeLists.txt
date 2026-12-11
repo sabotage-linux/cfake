@@ -1,0 +1,6 @@
+message(STATUS "UCS sub before=[${KNOWN}]")
+unset(KNOWN CACHE)
+message(STATUS "UCS sub after=[${KNOWN}]")
+if(DEFINED KNOWN)
+  message(FATAL_ERROR "UCS sub still defined")
+endif()

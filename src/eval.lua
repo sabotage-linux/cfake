@@ -744,6 +744,7 @@ reg("set", function(args, ctx)
       if a == "CACHE" then ctype = rest[i+1] or "STRING"; cdoc = rest[i+2] or "" end
     end
     cache_note(name, ctype, cdoc, "cache")
+    if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then local _cn9 = S._cur_node; io.stderr:write("TRACE cacheknown-write val=[" .. tostring(val) .. "] force=" .. tostring(force) .. " file=" .. tostring(_cn9 and _cn9.file) .. ":" .. tostring(_cn9 and _cn9.line) .. "\n") end
     if cache_vars[name] == nil or force then cache_vars[name] = val end
     -- The normal variable shadows the cache entry in every scope.
     -- A cache write must update or clear the shadow in enclosing
@@ -752,6 +753,7 @@ reg("set", function(args, ctx)
     for _si = 1, #scopes do
       if scopes[_si][name] ~= nil then scopes[_si][name] = cache_vars[name] end
     end
+    if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then io.stderr:write("TRACE cacheknown set val=[" .. tostring(cache_vars[name]) .. "] cur=" .. tostring(cur_dir() and cur_dir().src) .. " nscopes=" .. tostring(#scopes) .. " shadows=" .. tostring((function() local _n = 0; for _si = 1, #scopes do if scopes[_si][name] ~= nil then _n = _n + 1 end end; return _n end)()) .. "\n") end
     cur_scope()[name] = cache_vars[name]
     return
   end
@@ -780,7 +782,15 @@ reg("unset", function(args)
       return
     end
   end
-  if args[2] == "CACHE" then cache_vars[name] = nil; cache_meta[name] = nil; return end
+  if args[2] == "CACHE" then
+    cache_vars[name] = nil; cache_meta[name] = nil
+    -- Upstream unset(VAR CACHE) also removes the normal variable
+    -- in the current scope. Enclosing directory shadows go too,
+    -- or parents keep reading the stale normal value.
+    for _si = 1, #scopes do scopes[_si][name] = nil end
+    if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then io.stderr:write("TRACE unsetcache known cur=" .. tostring(cur_dir() and cur_dir().src) .. "\n") end
+    return
+  end
   if args[2] == "PARENT_SCOPE" then
     local idx = #scopes - 1
     if idx < 1 then scopes[1][name] = nil else scopes[idx][name] = nil end
