@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.5)
+project(compiletestlibs C CXX)
+include(CheckCXXSourceCompiles)
+add_library(XCB::XCB UNKNOWN IMPORTED)
+set_target_properties(XCB::XCB PROPERTIES IMPORTED_LOCATION "/lib/libxcb.so" INTERFACE_INCLUDE_DIRECTORIES "/usr/include")
+add_library(XCB::CURSOR UNKNOWN IMPORTED)
+set_target_properties(XCB::CURSOR PROPERTIES IMPORTED_LOCATION "/lib/libxcb-cursor.so" INTERFACE_INCLUDE_DIRECTORIES "/usr/include" INTERFACE_LINK_LIBRARIES "XCB::XCB")
+set(CMAKE_REQUIRED_LIBRARIES XCB::CURSOR XCB::XCB)
+check_cxx_source_compiles("#include <xcb/xcb.h>
+#include <xcb/xcb_cursor.h>
+int main(){return 0;}" HAVE_XCB_EXT)
+message(STATUS "CTL have=[${HAVE_XCB_EXT}]")
+if(NOT HAVE_XCB_EXT)
+  message(FATAL_ERROR "CTL probe failed")
+endif()

@@ -4873,11 +4873,29 @@ local function req_extra()
       if _lb:find("::", 1, true) then
         local _rt = targets[resolve_target(_lb)]
         if _rt and _rt.imported then
-          local _ill = _rt.props.INTERFACE_LINK_LIBRARIES or ""
+          -- Imported target probe: link the imported location
+          -- first, then its interface link libraries. Includes
+          -- from INTERFACE_INCLUDE_DIRECTORIES ride along so
+          -- header probes compile. Interface libs may name
+          -- other targets; resolve those recursively.
           local _loc = _rt.props.IMPORTED_LOCATION or ""
-          if _ill ~= "" then for _, _x in ipairs(list_of(_ill)) do parts[#parts+1] = tostring(_x) end
-          elseif _loc ~= "" then parts[#parts+1] = _loc
-          else parts[#parts+1] = "-l" .. _lb:gsub("^.*::", ""):gsub("^lib", "") end
+          if _loc ~= "" then parts[#parts+1] = '"' .. _loc .. '"' end
+          local _iid = _rt.props.INTERFACE_INCLUDE_DIRECTORIES or ""
+          if _iid ~= "" then for _, _x in ipairs(list_of(_iid)) do if tostring(_x) ~= "" then parts[#parts+1] = "-I" .. tostring(_x) end end end
+          for _, _x in ipairs(_rt.includes_pub or {}) do parts[#parts+1] = "-I" .. tostring(_x) end
+          local _ill = _rt.props.INTERFACE_LINK_LIBRARIES or ""
+          if _ill ~= "" then
+            for _, _x in ipairs(list_of(_ill)) do
+              local _xs = tostring(_x)
+              if _xs:find("::", 1, true) then
+                local _rt2 = targets[resolve_target(_xs)]
+                local _loc2 = (_rt2 and _rt2.props.IMPORTED_LOCATION) or ""
+                if _loc2 ~= "" then parts[#parts+1] = '"' .. _loc2 .. '"'
+                else parts[#parts+1] = "-l" .. _xs:gsub("^.*::", ""):gsub("^lib", "") end
+              else parts[#parts+1] = _xs end
+            end
+          end
+          if _loc == "" and _ill == "" then parts[#parts+1] = "-l" .. _lb:gsub("^.*::", ""):gsub("^lib", "") end
         else parts[#parts+1] = "-l" .. _lb:gsub("^.*::", ""):gsub("^lib", "") end
       elseif _lb:sub(1,2) == "-l" or _lb:sub(1,2) == "-L" or _lb:sub(1,1) == "/" or _lb:sub(1,1) == "-" then parts[#parts+1] = _lb
       else parts[#parts+1] = "-l" .. _lb end
