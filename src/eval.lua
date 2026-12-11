@@ -9570,6 +9570,43 @@ function repl_emit_files(srcdir, builddir)
       end
     end
     if _ep_on then _ep_t1 = os.clock(); _ep_head = _ep_head + (_ep_t1 - _ep_t0) end
+    local _target_incflags = t._incflags_target
+    if _target_incflags == nil then
+      _target_incflags = ""
+      for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then _target_incflags = _target_incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
+      for _, d in ipairs(incs) do
+        if d == "" then
+        elseif d == "." then _target_incflags = _target_incflags .. " -I" .. (t.dir_src)
+        elseif norm_slash_dot(d) ~= d then _target_incflags = _target_incflags .. " -I" .. make_escape(norm_slash_dot(d))
+        else _target_incflags = _target_incflags .. " -I" .. make_escape(d) end
+      end
+      t._incflags_target = _target_incflags
+    end
+    local _target_defs = t._defflags_target
+    if _target_defs == nil then
+      _target_defs = ""
+      for _, d in ipairs(defs) do
+        local _dt = tostring(d)
+        if _dt ~= "" and _dt ~= "-D" and _dt ~= "-U" then
+          if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then _target_defs = _target_defs .. " " .. shell_quote_recipe(_dt)
+          elseif _dt:sub(1,1) == "-" then _target_defs = _target_defs .. " " .. shell_quote_recipe(_dt)
+          elseif _dt:find("/", 1, true) and _dt:find("=", 1, true) == nil and _dt:sub(1,1) == "/" then
+          else _target_defs = _target_defs .. " " .. shell_quote_recipe("-D" .. _dt) end
+        end
+      end
+      t._defflags_target = _target_defs
+    end
+    local _direct_cache = {}
+    local function _direct_of_t(hp)
+      local _dn = _direct_cache[hp]
+      if not _dn then
+        _dn = {}
+        for _i2 in hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _dn[#_dn+1] = _i2 end
+        for _i2 in hp:gmatch("#%s*include%s*<([^>]+)>") do _dn[#_dn+1] = _i2 end
+        _direct_cache[hp] = _dn
+      end
+      return _dn
+    end
     -- per-source rules
     for _, s in ipairs(t.sources or {}) do
       if _ep_on then _ep_nsrc = _ep_nsrc + 1 end
@@ -9601,19 +9638,7 @@ function repl_emit_files(srcdir, builddir)
         local odir = dirname(obj)
         local comp = host and (cls == "CXX" and "$(HOSTCXX)" or "$(HOSTCC)") or (cls == "CXX" and "$(CXX)" or "$(CC)")
         local uflags = cls == "CXX" and "$(CXXFLAGS)" or "$(CFLAGS)"
-        local incflags = t._incflags_cache
-        if incflags == nil then
-          incflags = ""
-          for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then incflags = incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
-          for _, d in ipairs(incs) do
-            if d == "" then -- skip empty (spurious -I with next arg eaten)
-            elseif d == "." then incflags = incflags .. " -I" .. (t.dir_src)
-            elseif norm_slash_dot(d) ~= d then incflags = incflags .. " -I" .. make_escape(norm_slash_dot(d))
-            elseif d:sub(1,1) == "/" or d:find("/", 1, true) then incflags = incflags .. " -I" .. make_escape(d)
-            else incflags = incflags .. " -I" .. make_escape(d) end
-          end
-          t._incflags_cache = incflags
-        end
+        local incflags = _target_incflags
         local defflags = ""
         do
           S._genex_lang = cls
@@ -9626,8 +9651,11 @@ function repl_emit_files(srcdir, builddir)
           for _, _x in ipairs(dir_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
           local _has_genex = false
           for _, _x in ipairs(_raw_defs) do if tostring(_x):find("$<", 1, true) then _has_genex = true; break end end
+          if not _has_genex then
+            defflags = _target_defs
+          end
           local _use_defs = _has_genex and expand_tokens_for_target(_raw_defs, t.name) or defs
-          for _, d in ipairs(_use_defs) do
+          for _, d in ipairs(_has_genex and _use_defs or {}) do
             if tostring(d) ~= "" then
               -- A define is one argument even when its value holds spaces
               -- (quoted string values such as a timestamp). Splitting on
@@ -9791,11 +9819,15 @@ function repl_emit_files(srcdir, builddir)
             _incnames[basename(_inc)] = true
           end
           local _ep_g0 = _ep_on and os.clock() or 0
-          local _tsrc_gen = {}
-          for _, _ts in ipairs(t.sources or {}) do
-            local _tsa = tostring(_ts)
-            if _tsa:sub(1,1) ~= "/" then _tsa = t.dir_bin .. "/" .. _tsa end
-            _tsrc_gen[rel_or_abs(builddir, _tsa)] = true
+          local _tsrc_gen = t._tsrc_gen_set
+          if not _tsrc_gen then
+            _tsrc_gen = {}
+            for _, _ts in ipairs(t.sources or {}) do
+              local _tsa = tostring(_ts)
+              if _tsa:sub(1,1) ~= "/" then _tsa = t.dir_bin .. "/" .. _tsa end
+              _tsrc_gen[rel_or_abs(builddir, _tsa)] = true
+            end
+            t._tsrc_gen_set = _tsrc_gen
           end
           if _ep_on then _ep_tgt = _ep_tgt + (os.clock() - _ep_g0) end
           _hdr_cache = _hdr_cache or {}
@@ -9839,15 +9871,7 @@ function repl_emit_files(srcdir, builddir)
               return _r
             end
             local function _direct_of(hpath, hp)
-              if not hp then hp = read_all(hpath) or "" end
-              local _dn = _hdr_direct[hpath]
-              if not _dn then
-                _dn = {}
-                for _i2 in hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _dn[#_dn+1] = _i2 end
-                for _i2 in hp:gmatch("#%s*include%s*<([^>]+)>") do _dn[#_dn+1] = _i2 end
-                if (_hdr_direct_n or 0) < 4096 then _hdr_direct[hpath] = _dn; _hdr_direct_n = (_hdr_direct_n or 0) + 1 end
-              end
-              return _dn
+              return _direct_of_t(hp or read_all(hpath) or "")
             end
             local function _closure_names(hpath, hp)
               local _c = _tcache[hpath]
@@ -9895,12 +9919,21 @@ function repl_emit_files(srcdir, builddir)
             end
             if _ep_on then _ep_hclosure = _ep_hclosure + (os.clock() - _ep_c0) end
           end
-          for _incn in pairs(_incnames) do
-            local _lst = _gen_by_base[basename(_incn)]
-            if _lst then for _, _g in ipairs(_lst) do if not _own_genouts[_g] then gdeps = gdeps .. " " .. _g end end end
-          end
-          for _g in pairs(_tsrc_gen) do
-            if generated[_g] and not _own_genouts[_g] then gdeps = gdeps .. " " .. _g end
+          do
+            local _gseen = {}
+            local _gparts = {}
+            for _incn in pairs(_incnames) do
+              local _lst = _gen_by_base[basename(_incn)]
+              if _lst then
+                for _, _g in ipairs(_lst) do
+                  if not _own_genouts[_g] and not _gseen[_g] then _gseen[_g] = true; _gparts[#_gparts+1] = _g end
+                end
+              end
+            end
+            for _g in pairs(_tsrc_gen) do
+              if generated[_g] and not _own_genouts[_g] and not _gseen[_g] then _gseen[_g] = true; _gparts[#_gparts+1] = _g end
+            end
+            if #_gparts > 0 then gdeps = " " .. table.concat(_gparts, " ") end
           end
         end
         local _odeps = deps_on_str(t)
