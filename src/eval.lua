@@ -6458,6 +6458,8 @@ local function do_include_file(path)
   if os.getenv("CFAKE_TRACE_TARGETS") then local _cn = S._cur_node; io.stderr:write("TRACE include path=" .. tostring(path) .. " at " .. tostring(_cn and _cn.file) .. ":" .. tostring(_cn and _cn.line) .. "\n") end
   local _prev_list = cur_scope()["CMAKE_CURRENT_LIST_FILE"]
   local _prev_dir = cur_scope()["CMAKE_CURRENT_LIST_DIR"]
+  local _prev_root_list = scopes[1]["CMAKE_CURRENT_LIST_FILE"]
+  local _prev_root_dir = scopes[1]["CMAKE_CURRENT_LIST_DIR"]
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = path
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = dirname(path)
   scopes[1]["CMAKE_CURRENT_LIST_FILE"] = path
@@ -6470,8 +6472,8 @@ local function do_include_file(path)
   S._policy_include_depth = S._policy_include_depth - 1
   cur_scope()["CMAKE_CURRENT_LIST_FILE"] = _prev_list
   cur_scope()["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
-  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = _prev_list
-  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = _prev_dir
+  scopes[1]["CMAKE_CURRENT_LIST_FILE"] = _prev_root_list
+  scopes[1]["CMAKE_CURRENT_LIST_DIR"] = _prev_root_dir
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then return end
     local _res = tostring(res)

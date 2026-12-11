@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.5)
+project(inclist NONE)
+message(STATUS "ILR top0 dir=[${CMAKE_CURRENT_LIST_DIR}] file=[${CMAKE_CURRENT_LIST_FILE}]")
+include(helpers.cmake)
+message(STATUS "ILR top1 dir=[${CMAKE_CURRENT_LIST_DIR}] file=[${CMAKE_CURRENT_LIST_FILE}]")
+add_subdirectory(sub)
+message(STATUS "ILR top2 dir=[${CMAKE_CURRENT_LIST_DIR}]")
