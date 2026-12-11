@@ -42,6 +42,7 @@ local function _prof_dump()
   io.stderr:write("PROFILE kindx_sum t=" .. string.format("%.2f", _sum) .. "\n")
   for _lk, _lv in pairs(S._list_calls or {}) do io.stderr:write("PROFILE listcnt " .. _lk .. " n=" .. tostring(_lv) .. "\n") end
   for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
+  io.stderr:write("PROFILE pkgmemo hit=" .. tostring(S._pkg_stats and S._pkg_stats.hit or 0) .. " miss=" .. tostring(S._pkg_stats and S._pkg_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
 end
 -- Per-node exclusive accounting. Each command visit pushes
@@ -7429,6 +7430,31 @@ reg("find_dependency", function(args)
   -- used inside Config files: find_package(pkg ...)
   commands["find_package"](args, nil)
 end)
+local _pkg_memo = {}
+local _pkg_stats = {hit=0, miss=0}
+S._pkg_stats = _pkg_stats
+local function _pkg_cached(args_str)
+  local _h = _pkg_memo[args_str]
+  if _h ~= nil then _pkg_stats.hit = _pkg_stats.hit + 1; return _h.out, _h.rc end
+  _pkg_stats.miss = _pkg_stats.miss + 1
+  return nil, nil
+end
+local function _pkg_store(args_str, out, rc)
+  _pkg_memo[args_str] = {out = out or "", rc = rc or -1}
+end
+local function _pkg_run(args_str)
+  local _o, _r = _pkg_cached(args_str)
+  if _o ~= nil then return _o, _r end
+  if _async_enabled() then
+    local _j = repl.pkg_config_async(args_str)
+    local _out2, _rc2 = repl.job_wait(_j)
+    _pkg_store(args_str, _out2, _rc2)
+    return _out2, _rc2
+  end
+  local _out3, _rc3 = repl.pkg_config(args_str)
+  _pkg_store(args_str, _out3, _rc3)
+  return _out3, _rc3
+end
 reg("pkg_check_modules", function(args)
   -- pkg_check_modules(PREFIX [REQUIRED] [QUIET] pkg1 pkg2...)
   local prefix = args[1]
@@ -7474,14 +7500,17 @@ reg("pkg_check_modules", function(args)
       end
     end
   end
-  local _pc_jobs = nil
-  if _async_enabled() then
-    _pc_jobs = {repl.pkg_config_async("--cflags --libs" .. _pc_one)}
-  end
+  local _pc_all_args = "--cflags --libs" .. _pc_one
   for _pi, p in ipairs(pkgs) do
     local out, rc
-    if _pi == 1 and _pc_jobs then out, rc = repl.job_wait(_pc_jobs[1])
-    elseif _pi == 1 then out, rc = repl.pkg_config("--cflags --libs" .. _pc_one)
+    if _pi == 1 then
+      local _co, _crc = _pkg_cached(_pc_all_args)
+      if _co ~= nil then out, rc = _co, _crc
+      elseif _async_enabled() then
+        out, rc = repl.job_wait(repl.pkg_config_async(_pc_all_args)); _pkg_store(_pc_all_args, out, rc)
+      else
+        out, rc = repl.pkg_config(_pc_all_args); _pkg_store(_pc_all_args, out, rc)
+      end
     else out, rc = "", 0 end
     if rc ~= 0 or not out then allfound = false
     elseif _pi > 1 and out == "" then -- constraint tokens share the first call result
@@ -7529,7 +7558,7 @@ reg("pkg_check_modules", function(args)
     end
     for _, _pn in ipairs(_pcnames) do
       for _, _vn in ipairs({"includedir", "libdir", "prefix", "exec_prefix", "bindir", "datadir", "datarootdir", "includedir", "infodir", "mandir", "sysconfdir", "localstatedir", "sharedstatedir", "libexecdir"}) do
-        local _vo, _vrc = repl.pkg_config("--variable=" .. _vn .. " " .. _pn)
+        local _vo, _vrc = _pkg_run("--variable=" .. _vn .. " " .. _pn)
         if _vrc == 0 and _vo and _vo ~= "" then
           local _vv = tostring(_vo):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
 
@@ -7564,8 +7593,7 @@ reg("pkg_check_modules", function(args)
         end
       end
     end
-    if _async_enabled() then _vout, _vrc = repl.job_wait(repl.pkg_config_async("--modversion " .. table.concat(_vnames, " ")))
-    else _vout, _vrc = repl.pkg_config("--modversion " .. table.concat(_vnames, " ")) end
+    _vout, _vrc = _pkg_run("--modversion " .. table.concat(_vnames, " "))
     if _vrc == 0 and _vout then
       local _vv = tostring(_vout):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
       local _parts = list_of(_vv)
@@ -7597,7 +7625,7 @@ reg("pkg_search_module", function(args) commands["pkg_check_modules"](args, nil)
 reg("pkg_get_variable", function(args)
   local var = args[1]; local pkg = args[2]; local name = args[3]
   local a = "--variable=" .. tostring(name) .. " " .. tostring(pkg)
-  local out, rc = repl.pkg_config(a)
+  local out, rc = _pkg_run(a)
   if rc ~= 0 or not out then set_var(tostring(var), ""); _scope_set(cur_scope(), tostring(var), ""); return end
   local v = tostring(out):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]+", ";")
   set_var(tostring(var), v)
