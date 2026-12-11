@@ -9,6 +9,20 @@ end
 local _prof_on = os.getenv("CFAKE_PROFILE") ~= nil
 local _kind_n = {}
 local _kind_t = {}
+-- Exclusive kind time. _prof_stack holds one frame per live
+-- do_execute_nodes call: {kind_t0, child_t}. A frame charges its
+-- span minus child spans to its own kind at exit. Child spans
+-- charge at their own exits. No span charges twice.
+local _prof_stack = {}
+local _prof_turn = 0
+local _ep2_on = _prof_on
+local _ep2 = {if_scan=0, if_expand=0, if_cond=0, near_scan=0, expand_tok=0, call_setup=0, file_t=0, list_sub=0}
+local _list_sub = {}
+local function _list_acc(sub, t0)
+  if not _ep2_on or not t0 then return end
+  _list_sub[sub] = (_list_sub[sub] or 0) + (os.clock() - t0)
+end
+local _ep2_n = {if_scan=0, near_scan=0, call_setup=0, file_t=0}
 local function _kind_of(cmd, isfn)
   if cmd == "if" then return "if" end
   if cmd == "foreach" then return "foreach" end
@@ -23,7 +37,53 @@ local function _prof_dump()
   local ks = {}
   for k in pairs(_kind_n) do ks[#ks+1] = k end
   table.sort(ks, function(a, b) return (_kind_t[b] or 0) < (_kind_t[a] or 0) end)
-  for _, k in ipairs(ks) do io.stderr:write("PROFILE kind " .. k .. " n=" .. tostring(_kind_n[k]) .. " t=" .. string.format("%.2f", _kind_t[k] or 0) .. "\n") end
+  local _sum = 0
+  for _, k in ipairs(ks) do _sum = _sum + (_kind_t[k] or 0); io.stderr:write("PROFILE kindx " .. k .. " n=" .. tostring(_kind_n[k]) .. " t=" .. string.format("%.2f", _kind_t[k] or 0) .. "\n") end
+  io.stderr:write("PROFILE kindx_sum t=" .. string.format("%.2f", _sum) .. "\n")
+  for _lk, _lv in pairs(S._list_calls or {}) do io.stderr:write("PROFILE listcnt " .. _lk .. " n=" .. tostring(_lv) .. "\n") end
+  for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
+  io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
+end
+-- Per-node exclusive accounting. Each command visit pushes
+-- {kind, t0, child}. Nested command visits push their own frames.
+-- A frame charges span minus child spans at exit. Every span
+-- charges exactly once. Sampled ticks inside long leaf handlers
+-- charge the delta to the innermost frame kind and add the delta
+-- to that frame child total, so no span charges twice.
+local function _prof_push(kind)
+  if not _ep2_on then return end
+  _prof_stack[#_prof_stack+1] = {kind = kind, t0 = os.clock(), child = 0, last = os.clock()}
+end
+local function _prof_pop()
+  if not _ep2_on then return end
+  local _fr = _prof_stack[#_prof_stack]
+  if not _fr then return end
+  _prof_stack[#_prof_stack] = nil
+  local _now = os.clock()
+  local _span = _now - _fr.t0
+  local _excl = _span - (_fr.child or 0)
+  if _excl < 0 then _excl = 0 end
+  local _k = _fr.kind or "root"
+  _kind_t[_k] = (_kind_t[_k] or 0) + _excl
+  local _par = _prof_stack[#_prof_stack]
+  if _par then _par.child = (_par.child or 0) + _span end
+end
+local function _prof_tick()
+  if not _ep2_on then return end
+  _prof_turn = _prof_turn + 1
+  if _prof_turn % 16 ~= 0 then return end
+  local _fr = _prof_stack[#_prof_stack]
+  if not _fr then return end
+  local _now = os.clock()
+  local _d = _now - (_fr.last or _fr.t0)
+  if _d <= 0 then return end
+  _kind_t[_fr.kind or "root"] = (_kind_t[_fr.kind or "root"] or 0) + _d
+  _fr.child = (_fr.child or 0) + _d
+  _fr.last = _now
+end
+local function _prof_acc(name, t0)
+  if not _ep2_on or not t0 then return end
+  _ep2[name] = (_ep2[name] or 0) + (os.clock() - t0)
 end
 local scopes
 local function _is_nodes_array(v)
@@ -57,6 +117,7 @@ local function list_of(v)
   if type(v) == "table" then return v end
   local s = tostring(v)
   if s == "" then return {} end
+  if not s:find(";", 1, true) and not s:find("\001", 1, true) and not s:find("\\;", 1, true) then return {s} end
   -- split on unescaped ';' (a ';' preceded by '\' or stored as \001 is literal)
   local parts = {}
   local cur = {}
@@ -94,6 +155,8 @@ local function join_list(t)
   local out = {}
   for i, x in ipairs(t) do
     local e = tostring(x)
+    if not e:find(";", 1, true) and not e:find("\001", 1, true) and not e:find("\\;", 1, true) then out[i] = e
+    else
     local res = {}
     local j = 1
     while j <= #e do
@@ -109,6 +172,7 @@ local function join_list(t)
       end
     end
     out[i] = table.concat(res)
+    end
   end
   return table.concat(out, ";")
 end
@@ -836,16 +900,16 @@ reg("set", function(args, ctx)
       return
     end
   end
-  local rest = {}
-  for i = 2, #args do rest[#rest+1] = args[i] end
-  -- check PARENT_SCOPE
   local parent = false
-  if rest[#rest] == "PARENT_SCOPE" then parent = true; rest[#rest] = nil end
+  if args[#args] == "PARENT_SCOPE" then parent = true end
+  local _last = parent and (#args - 1) or #args
   local is_cache = false; local force = false
-  for i, a in ipairs(rest) do
-    if a == "CACHE" then is_cache = true end
-    if a == "FORCE" then force = true end
+  for i = 2, _last do
+    if args[i] == "CACHE" then is_cache = true end
+    if args[i] == "FORCE" then force = true end
   end
+  local rest = {}
+  for i = 2, _last do rest[#rest+1] = args[i] end
   if is_cache then
     -- set(VAR val CACHE TYPE "doc" [FORCE]) | set(VAR CACHE TYPE "doc")
     local val = ""
@@ -872,8 +936,7 @@ reg("set", function(args, ctx)
     _scope_set(cur_scope(), name, cache_vars[name])
     return
   end
-  local vals = {}
-  for _, a in ipairs(rest) do vals[#vals+1] = tostring(a) end
+  local vals = rest
   if #vals == 0 then
     if parent then
       _scope_set(scopes[_scope_write_index()], name, _UNDEF)
@@ -1670,6 +1733,8 @@ end
 -- list()
 reg("list", function(args)
   local sub = tostring(args[1] or ""):upper()
+  if _ep2_on then S._list_calls = S._list_calls or {}; S._list_calls[sub] = (S._list_calls[sub] or 0) + 1 end
+  local _t_l0 = _ep2_on and os.clock() or 0
   local var = args[2]
   local function list_error(msg)
     local _cn = S._cur_node
@@ -1683,14 +1748,28 @@ reg("list", function(args)
     else list_error("list index: " .. tostring(math.floor(idx)) .. " out of range (" .. tostring(-n) .. ", " .. tostring(n - 1) .. ")") end
   end
   if sub == "APPEND" then
-    local cur = list_of(get_var(var))
-    -- CMake lists are semicolon separated strings. A quoted argument
-    -- holding semicolons contributes several elements (upstream list
-    -- APPEND semantics), so split each argument on plain semicolons.
+    local _cur_s = get_var(var)
+    local _app = {}
+    local _need_split = false
     for i = 3, #args do
-      for _, _part in ipairs(list_of(tostring(args[i]))) do cur[#cur+1] = _part end
+      local _av = tostring(args[i])
+      _app[#_app+1] = _av
+      if _av:find(";", 1, true) or _av:find("\001", 1, true) or _av:find("\\;", 1, true) then _need_split = true end
     end
-    set_var(var, join_list(cur))
+    if not _need_split and (_cur_s == nil or _cur_s == "" or (type(_cur_s) == "string" and not _cur_s:find("\001", 1, true))) then
+      local _joined = _cur_s == nil and "" or tostring(_cur_s)
+      if #_app > 0 then
+        if _joined ~= "" then _joined = _joined .. ";" end
+        _joined = _joined .. table.concat(_app, ";")
+      end
+      set_var(var, _joined)
+    else
+      local cur = list_of(_cur_s)
+      for _, _av in ipairs(_app) do
+        for _, _part in ipairs(list_of(_av)) do cur[#cur+1] = _part end
+      end
+      set_var(var, join_list(cur))
+    end
   elseif sub == "PREPEND" then
     local cur = list_of(get_var(var)); local pre = {}
     for i = 3, #args do
@@ -1913,6 +1992,7 @@ reg("list", function(args)
     if #lst == 0 then _scope_set(cur_scope(), tostring(var), _UNDEF)
     else set_var(var, join_list(lst)) end
   end
+  if _ep2_on then _list_acc(sub, _t_l0) end
 end)
 
 -- minimal JSON parser for string(JSON ...)
@@ -2763,10 +2843,12 @@ local _read_cache = {}
 local _read_cache_order = {}
 local _READ_CACHE_MAX = 512
 read_all = function(p)
+  local _t_fl0 = _ep2_on and os.clock() or 0
   S._prof_counts.reads = S._prof_counts.reads + 1
   local _c = _read_cache[p]
-  if _c ~= nil then if _c == false then return nil else return _c end end
-  local f = io.open(p, "r"); if not f then _read_cache[p] = false; return nil end; local s = f:read("*a"); f:close()
+  if _c ~= nil then if _ep2_on then _ep2_n.file_t = _ep2_n.file_t + 1 end; if _c == false then return nil else return _c end end
+  local f = io.open(p, "r"); if not f then _read_cache[p] = false; if _ep2_on then _prof_acc("file_t", _t_fl0); _ep2_n.file_t = _ep2_n.file_t + 1 end; return nil end; local s = f:read("*a"); f:close()
+  if _ep2_on then _prof_acc("file_t", _t_fl0); _ep2_n.file_t = _ep2_n.file_t + 1 end
   _read_cache[p] = s
   _read_cache_order[#_read_cache_order+1] = p
   while #_read_cache_order > _READ_CACHE_MAX do
@@ -5768,69 +5850,125 @@ S.parse_file = parse_file
 
 -- execution engine over nodes with control flow
 local function restore_protected(s)
-  if type(s) == "string" then return s:gsub("\001", ";"):gsub("\002", "$") end
-  return s
+  if type(s) ~= "string" then return s end
+  if not s:find("\001", 1, true) and not s:find("\002", 1, true) then return s end
+  return s:gsub("\001", ";"):gsub("\002", "$")
 end
 local function nesting_error(nd)
   error("CMake Error at " .. basename(tostring(nd.file)) .. ":" .. tostring(nd.line) .. " (" .. tostring(nd.orig) .. "):\n  Flow control statements are not properly nested.", 0)
 end
+-- End index cache. Each opener node index maps to its matching
+-- closer index and, for if, its segment list. The parse shape
+-- never changes at run time, so one build per node array lasts.
+local _end_cache = {}
+local _if_cache = {}
+local function _find_end(nodes, i, hi, open_cmd, close_cmd)
+  local _c = _end_cache[nodes]
+  if not _c then _c = {}; _end_cache[nodes] = _c end
+  local _k = i .. ":" .. open_cmd
+  local _hit = _c[_k]
+  if _hit ~= nil then return _hit end
+  local depth = 0; local j = i + 1; local end_idx = nil
+  local _bdepth = 0
+  while j <= hi do
+    local c = nodes[j].cmd
+    if c == "block" then _bdepth = _bdepth + 1
+    elseif c == "endblock" and _bdepth > 0 then _bdepth = _bdepth - 1
+    elseif c == open_cmd then depth = depth + 1
+    elseif c == close_cmd then
+      if depth == 0 and _bdepth > 0 then nesting_error(nodes[j]) end
+      if depth == 0 then end_idx = j; break else depth = depth - 1 end
+    end
+    j = j + 1
+  end
+  _c[_k] = end_idx or false
+  return end_idx
+end
+local function _find_if(nodes, i, hi)
+  local _c = _if_cache[nodes]
+  if not _c then _c = {}; _if_cache[nodes] = _c end
+  local _hit = _c[i]
+  if _hit then return _hit.endif_idx, _hit.segs end
+  local node = nodes[i]
+  local cur_cond = node.args
+  local cur_qflags = node.qflags
+  local cur_node = node
+  local seen_else = false
+  local cur_start = i + 1
+  local depth = 0; local j = i + 1
+  local endif_idx = nil
+  local segs = {}
+  local bdepth = 0
+  while j <= hi do
+    local c = nodes[j].cmd
+    if c == "block" then bdepth = bdepth + 1
+    elseif c == "endblock" and bdepth > 0 then bdepth = bdepth - 1
+    elseif depth == 0 and bdepth > 0 and (c == "elseif" or c == "else" or c == "endif") then
+      nesting_error(nodes[j])
+    elseif c == "if" then depth = depth + 1
+    elseif c == "endif" then
+      if depth == 0 then endif_idx = j; segs[#segs+1] = {cond = cur_cond, qflags = cur_qflags, node = cur_node, lo = cur_start, hi = j - 1}; break
+      else depth = depth - 1 end
+    elseif depth == 0 and (c == "elseif" or c == "else") then
+      if seen_else then
+        error("CMake Error at " .. basename(tostring(nodes[j].file)) .. ":" .. tostring(nodes[j].line) .. " (" .. tostring(nodes[j].orig) .. "):\n  Flow control statements are not properly nested.", 0)
+      end
+      if c == "else" then seen_else = true end
+      segs[#segs+1] = {cond = cur_cond, qflags = cur_qflags, node = cur_node, lo = cur_start, hi = j - 1}
+      cur_cond = (c == "else") and "else" or nodes[j].args
+      cur_qflags = (c == "else") and nil or nodes[j].qflags
+      cur_node = nodes[j]
+      cur_start = j + 1
+    end
+    j = j + 1
+  end
+  if endif_idx then _c[i] = {endif_idx = endif_idx, segs = segs} end
+  return endif_idx, segs
+end
+local function _find_block_end(nodes, i, hi)
+  local _c = _end_cache[nodes]
+  if not _c then _c = {}; _end_cache[nodes] = _c end
+  local _key = i .. ":block"
+  local _hit = _c[_key]
+  if _hit ~= nil then return _hit end
+  local _openers = {if_=true, foreach_=true, while_=true, function_=true, macro_=true}
+  local _closers = {endif_=true, endforeach_=true, endwhile_=true, endfunction_=true, endmacro_=true}
+  local depth = 0; local j = i + 1; local end_idx = nil
+  local _odepth = 0
+  while j <= hi do
+    local _cc = nodes[j].cmd
+    if _cc == "block" then depth = depth + 1
+    elseif _cc == "endblock" then
+      if depth == 0 then
+        if _odepth > 0 then nesting_error(nodes[j]) end
+        end_idx = j; break
+      else depth = depth - 1 end
+    elseif _openers[_cc .. "_"] then _odepth = _odepth + 1
+    elseif _closers[_cc .. "_"] then
+      if _odepth == 0 then nesting_error(nodes[j]) end
+      _odepth = _odepth - 1
+    end
+    j = j + 1
+  end
+  _c[_key] = end_idx or false
+  return end_idx
+end
+
 do_execute_nodes = function(nodes, lo, hi)
   local i = lo
   local _gc_tick = 0
-  local _samp = _prof_on and 16 or 1000000000
-  local _prev_kind, _prev_t = nil, 0
-  local _acc_n, _acc_t = nil, 0
-  local _turn = 0
   while i <= hi do
     _gc_tick = _gc_tick + 1
-    _turn = _turn + 1
     if _gc_tick >= 2000 then _gc_tick = 0; local _gt = os.clock(); collectgarbage("step", 200); S._prof_counts.gc_t = S._prof_counts.gc_t + (os.clock() - _gt) end
-    if _prof_on and _turn % _samp == 0 then
-      local _now = os.clock()
-      if _prev_kind then _kind_t[_prev_kind] = (_kind_t[_prev_kind] or 0) + (_now - _prev_t); _prev_t = _now end
-    end
     local node = nodes[i]
     local cmd = node.cmd
-    if _prof_on then local _k = _kind_of(cmd, functions[cmd] ~= nil and commands[cmd] == nil); _kind_n[_k] = (_kind_n[_k] or 0) + 1; _prev_kind = _k; if _prev_t == 0 then _prev_t = os.clock() end end
+    local _pk = nil
+    if _prof_on then _pk = _kind_of(cmd, functions[cmd] ~= nil and commands[cmd] == nil); _kind_n[_pk] = (_kind_n[_pk] or 0) + 1; _prof_push(_pk) end
     if cmd == "if" then
-      -- evaluate branches
-      local branches = {} -- {cond_args or "else", lo, hi}
-      local cur_cond = node.args
-      local cur_qflags = node.qflags
-      local cur_node = node
-      local seen_else = false
-      local cur_start = i + 1
-      local depth = 0; local j = i + 1
-      local endif_idx = nil
-      local segs = {}
-      local bdepth = 0
-      while j <= hi do
-        local c = nodes[j].cmd
-        if c == "block" then bdepth = bdepth + 1
-        elseif c == "endblock" and bdepth > 0 then bdepth = bdepth - 1
-        elseif depth == 0 and bdepth > 0 and (c == "elseif" or c == "else" or c == "endif") then
-          nesting_error(nodes[j])
-        elseif c == "if" then depth = depth + 1
-        elseif c == "endif" then
-          if depth == 0 then endif_idx = j; segs[#segs+1] = {cond = cur_cond, qflags = cur_qflags, node = cur_node, lo = cur_start, hi = j - 1}; break
-          else depth = depth - 1 end
-        elseif depth == 0 and (c == "elseif" or c == "else") then
-          if seen_else or c == "else" and seen_else then
-            error("CMake Error at " .. basename(tostring(nodes[j].file)) .. ":" .. tostring(nodes[j].line) .. " (" .. tostring(nodes[j].orig) .. "):\n  Flow control statements are not properly nested.", 0)
-          end
-          if seen_else then
-            error("CMake Error at " .. basename(tostring(nodes[j].file)) .. ":" .. tostring(nodes[j].line) .. " (" .. tostring(nodes[j].orig) .. "):\n  Flow control statements are not properly nested.", 0)
-          end
-          if c == "else" then seen_else = true end
-          segs[#segs+1] = {cond = cur_cond, qflags = cur_qflags, node = cur_node, lo = cur_start, hi = j - 1}
-          cur_cond = (c == "else") and "else" or nodes[j].args
-          cur_qflags = (c == "else") and nil or nodes[j].qflags
-          cur_node = nodes[j]
-          cur_start = j + 1
-        end
-        j = j + 1
-      end
+      local _t_if0 = _ep2_on and os.clock() or 0
+      local endif_idx, segs = _find_if(nodes, i, hi)
       if not endif_idx then error("cfake: if without endif starting at " .. node.file .. ":" .. node.line) end
+      if _ep2_on then _prof_acc("if_scan", _t_if0); _ep2_n.if_scan = _ep2_n.if_scan + 1; _t_if0 = os.clock() end
       for _, seg in ipairs(segs) do
         local take = false
         if seg.cond == "else" then take = true
@@ -5861,27 +5999,20 @@ do_execute_nodes = function(nodes, lo, hi)
               end
             end
           end
+          if _ep2_on then _prof_acc("if_expand", _t_if0); _t_if0 = os.clock() end
           S._cur_node = seg.node
           take = eval_condition(eargs, eflags)
+          if _ep2_on then _prof_acc("if_cond", _t_if0); _t_if0 = os.clock() end
         end
         if take then do_execute_nodes(nodes, seg.lo, seg.hi); break end
       end
       i = endif_idx + 1
     elseif cmd == "foreach" then
+      local _t_nr0 = _ep2_on and os.clock() or 0
       local var = expand_vars(tostring(node.args[1] or ""))
-      -- find endforeach
-      local depth = 0; local j = i + 1; local end_idx = nil
-      local _fbdepth = 0
-      while j <= hi do
-        if nodes[j].cmd == "block" then _fbdepth = _fbdepth + 1
-        elseif nodes[j].cmd == "endblock" and _fbdepth > 0 then _fbdepth = _fbdepth - 1
-        elseif nodes[j].cmd == "foreach" then depth = depth + 1
-        elseif nodes[j].cmd == "endforeach" then
-          if depth == 0 and _fbdepth > 0 then nesting_error(nodes[j]) end
-          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
-        j = j + 1
-      end
+      local end_idx = _find_end(nodes, i, hi, "foreach", "endforeach")
       if not end_idx then error("foreach without endforeach at " .. node.file .. ":" .. node.line) end
+      if _ep2_on then _prof_acc("near_scan", _t_nr0); _ep2_n.near_scan = _ep2_n.near_scan + 1 end
       -- forms: foreach(var items...) / foreach(var RANGE a b [step]) / foreach(var IN LISTS l1 l2) / foreach(var IN ITEMS ...)
       local items = {}
       local a2 = node.args[2]
@@ -6103,28 +6234,12 @@ do_execute_nodes = function(nodes, lo, hi)
         block_error("block PROPAGATE cannot be specified without a new scope for VARIABLES")
       end
       -- find matching endblock
-      local depth = 0; local j = i + 1; local end_idx = nil
-      local _odepth = 0
-      local _openers = {if_=true, foreach_=true, while_=true, function_=true, macro_=true}
-      local _closers = {endif_=true, endforeach_=true, endwhile_=true, endfunction_=true, endmacro_=true}
-      while j <= hi do
-        local _cc = nodes[j].cmd
-        if _cc == "block" then depth = depth + 1
-        elseif _cc == "endblock" then
-          if depth == 0 then
-            if _odepth > 0 then nesting_error(nodes[j]) end
-            end_idx = j; break
-          else depth = depth - 1 end
-        elseif _openers[_cc .. "_"] then _odepth = _odepth + 1
-        elseif _closers[_cc .. "_"] then
-          if _odepth == 0 then nesting_error(nodes[j]) end
-          _odepth = _odepth - 1
-        end
-        j = j + 1
-      end
+      local _t_nr3 = _ep2_on and os.clock() or 0
+      local end_idx = _find_block_end(nodes, i, hi)
       if not end_idx then
         error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (block):\n  Flow control statements are not properly nested.", 0)
       end
+      if _ep2_on then _prof_acc("near_scan", _t_nr3); _ep2_n.near_scan = _ep2_n.near_scan + 1 end
       if nodes[end_idx].args and #nodes[end_idx].args > 0 then
         local _en = nodes[end_idx]
         local _txt = "CMake Warning (dev) in " .. basename(tostring(_en.file)) .. ":\n  A logical block closing on the line\n\n  " .. tostring(_en.file) .. ":" .. tostring(_en.line) .. " (endblock)\n\n  has unexpected arguments."
@@ -6167,18 +6282,10 @@ do_execute_nodes = function(nodes, lo, hi)
       if not okb then error(resb) end
       i = end_idx + 1
     elseif cmd == "while" then
-      local depth = 0; local j = i + 1; local end_idx = nil
-      local _wbdepth = 0
-      while j <= hi do
-        if nodes[j].cmd == "block" then _wbdepth = _wbdepth + 1
-        elseif nodes[j].cmd == "endblock" and _wbdepth > 0 then _wbdepth = _wbdepth - 1
-        elseif nodes[j].cmd == "while" then depth = depth + 1
-        elseif nodes[j].cmd == "endwhile" then
-          if depth == 0 and _wbdepth > 0 then nesting_error(nodes[j]) end
-          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
-        j = j + 1
-      end
+      local _t_nr1 = _ep2_on and os.clock() or 0
+      local end_idx = _find_end(nodes, i, hi, "while", "endwhile")
       if not end_idx then error("while without endwhile") end
+      if _ep2_on then _prof_acc("near_scan", _t_nr1); _ep2_n.near_scan = _ep2_n.near_scan + 1 end
       local guard = 0
       while true do
         guard = guard + 1; if guard > 100000 then error("while loop limit exceeded") end
@@ -6212,18 +6319,10 @@ do_execute_nodes = function(nodes, lo, hi)
       local params = {}
       for k = 2, #node.args do params[#params+1] = node.args[k] end
       local endcmd = cmd == "function" and "endfunction" or "endmacro"
-      local depth = 0; local j = i + 1; local end_idx = nil
-      local _gbdepth = 0
-      while j <= hi do
-        if nodes[j].cmd == "block" then _gbdepth = _gbdepth + 1
-        elseif nodes[j].cmd == "endblock" and _gbdepth > 0 then _gbdepth = _gbdepth - 1
-        elseif nodes[j].cmd == cmd then depth = depth + 1
-        elseif nodes[j].cmd == endcmd then
-          if depth == 0 and _gbdepth > 0 then nesting_error(nodes[j]) end
-          if depth == 0 then end_idx = j; break else depth = depth - 1 end end
-        j = j + 1
-      end
+      local _t_nr2 = _ep2_on and os.clock() or 0
+      local end_idx = _find_end(nodes, i, hi, cmd, endcmd)
       if not end_idx then error(cmd .. " without " .. endcmd) end
+      if _ep2_on then _prof_acc("near_scan", _t_nr2); _ep2_n.near_scan = _ep2_n.near_scan + 1 end
       local _fname_l = tostring(fname):lower()
       if functions[_fname_l] then functions["_" .. _fname_l] = functions[_fname_l] end
       functions[_fname_l] = {params = params, lo = i + 1, hi = end_idx - 1, nodes = nodes, is_macro = (cmd == "macro"), name = fname}
@@ -6231,12 +6330,16 @@ do_execute_nodes = function(nodes, lo, hi)
     elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" or cmd == "endblock" then
       error("CMake Error at " .. basename(tostring(node.file)) .. ":" .. tostring(node.line) .. " (" .. tostring(node.orig) .. "):\n  Flow control statements are not properly nested.", 0)
     elseif cmd == "return" then
+      if _ep2_on then _prof_pop() end
       error("__RETURN__")
     elseif cmd == "break" then
+      if _ep2_on then _prof_pop() end
       error("__BREAK__")
     elseif cmd == "continue" then
+      if _ep2_on then _prof_pop() end
       error("__CONTINUE__")
     else
+      local _t_exp0 = _ep2_on and os.clock() or 0
       -- regular command: expand ${} (not genex, except genex kept for target contexts)
       -- Unquoted list expansions split into multiple arguments (CMake semantics),
       -- except inside $<...> genex nesting and for protected \001 semicolons (quoted).
@@ -6272,6 +6375,8 @@ do_execute_nodes = function(nodes, lo, hi)
           end
           end
       end
+      if _ep2_on then _prof_acc("expand_tok", _t_exp0) end
+      local _t_call0 = _ep2_on and os.clock() or 0
       -- dispatch
       S._prof_counts.cmds = S._prof_counts.cmds + 1
       S._cur_node = node
@@ -6349,6 +6454,7 @@ do_execute_nodes = function(nodes, lo, hi)
         if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
         local _saved_fn_dir_scope = S._fn_dir_scope
         if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
+        if _ep2_on then _prof_acc("call_setup", _t_call0); _ep2_n.call_setup = _ep2_n.call_setup + 1 end
         local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
         S._fn_dir_scope = _saved_fn_dir_scope
         if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
@@ -6578,6 +6684,7 @@ do_execute_nodes = function(nodes, lo, hi)
           error("cfake: unknown command '" .. node.orig .. "' at " .. node.file .. ":" .. node.line)
         end
       end
+    if _ep2_on then _prof_pop() end
       i = i + 1
     end
   end
