@@ -736,6 +736,7 @@ end
 
 function expand_vars(s)
   if type(s) ~= "string" then return s end
+  if not s:find("${", 1, true) and not s:find("$ENV{", 1, true) and not s:find("\002", 1, true) then return s end
   -- Single left-to-right pass. Nested names ${${x}} expand innermost
   -- via recursion on the name part only. Substituted VALUES are not
   -- rescanned (real CMake semantics), so values containing literal
@@ -767,10 +768,14 @@ function expand_vars(s)
           -- write set(${param} X) must not change later ${param}
           -- substitutions in the same body.
           local _mv = nil
-          if S._macro_bindings then
-            for _fi = #S._macro_bindings, 1, -1 do
-              local _fv = S._macro_bindings[_fi][nm]
-              if _fv ~= nil then _mv = _fv; break end
+          if S._macro_bindings and #S._macro_bindings > 0 then
+            local _topf = S._macro_bindings[#S._macro_bindings]
+            if _topf[nm] ~= nil then _mv = _topf[nm]
+            else
+              for _fi = #S._macro_bindings - 1, 1, -1 do
+                local _fv = S._macro_bindings[_fi][nm]
+                if _fv ~= nil then _mv = _fv; break end
+              end
             end
           end
           if _mv ~= nil then
@@ -1461,6 +1466,8 @@ local function ere_replace_all(s, pat, replacement)
 end
 S.ere_replace_all = ere_replace_all
 
+local _IF_BINOPS = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
+local _IF_GUARD = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1}
 eval_condition = function(args, qflags)
   -- args already expanded strings (but genex not expanded except contexts)
   if #args == 0 then return false end
@@ -1504,9 +1511,7 @@ eval_condition = function(args, qflags)
       -- NOT TARGET is the unary form only when the token after TARGET
       -- is not a binary operator such as IN_LIST. An operand spelled
       -- TARGET with a following binary operator parses as a value.
-      if _nup == "TARGET" and not ({
-        EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
-      })[tostring(peek() or ""):upper()] then
+      if _nup == "TARGET" and not _IF_GUARD[tostring(peek() or ""):upper()] then
         local _nname = tostring(nextarg() or "")
         return not target_visible_from(_nname, (cur_dir() and cur_dir().src) or "")
       elseif _nup == "DEFINED" then return not is_defined(nextarg())
@@ -1522,9 +1527,7 @@ eval_condition = function(args, qflags)
     elseif up == "COMMAND" and not tok_quoted then local n = nextarg(); return commands[tostring(n):lower()] ~= nil or functions[tostring(n):lower()] ~= nil
     elseif up == "TARGET" and not tok_quoted
       and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")"
-           or not ({
-      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
-    })[tostring(peek() or ""):upper()]) then
+           or not _IF_GUARD[tostring(peek() or ""):upper()]) then
       local n = tostring(nextarg())
       return target_visible_from(n, (cur_dir() and cur_dir().src) or "")
     elseif up == "EXISTS" and not tok_quoted then local p = nextarg(); local f = io.open(tostring(p), "r"); if f then f:close(); return true end; return false
@@ -1536,19 +1539,15 @@ eval_condition = function(args, qflags)
     elseif up == "IS_EXECUTABLE" and not tok_quoted then local p = tostring(nextarg()); if repl.access then return repl.access(p, "x") end; local h = io.popen("test -x '" .. p:gsub("'", "'\\''") .. "' && echo y"); local o = h:read("*a"); h:close(); return o ~= nil and o:find("y") ~= nil
     elseif up == "POLICY" and not tok_quoted
       and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")"
-           or not ({
-      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
-    })[tostring(peek() or ""):upper()]) then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
+           or not _IF_GUARD[tostring(peek() or ""):upper()]) then local n = nextarg(); return n ~= nil and tostring(n):match("^CMP%d%d%d%d$") ~= nil
     elseif up == "BOOL" and not tok_quoted then local v = nextarg(); return truthy(v)
-    elseif up == "TEST" and not tok_quoted and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not ({
-      EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, VERSION_GREATER_EQUAL=1, IS_NEWER_THAN=1, IN_LIST=1,
-    })[tostring(peek()):upper()]) then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
+    elseif up == "TEST" and not tok_quoted and (peek() == nil or tostring(peek()):upper() == "AND" or tostring(peek()):upper() == "OR" or peek() == ")" or not _IF_GUARD[tostring(peek()):upper()]) then local n = nextarg(); for _, _tt in ipairs(tests_list or {}) do if _tt.name == tostring(n) then return true end end; return false
     end
     -- binary ops handled by caller; here tok is a value: peek for binop
     local op = peek()
     if op then
       local uop = tostring(op):upper()
-      local binops = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER=1, STRLESS=1, STRGREATER_EQUAL=1, STRLESS_EQUAL=1, IN=1, IS_NEWER_THAN=1, VERSION_LESS=1, VERSION_GREATER=1, VERSION_EQUAL=1, VERSION_GREATER_EQUAL=1, VERSION_LESS_EQUAL=1, LESS_EQUAL=1, GREATER_EQUAL=1}
+      local binops = _IF_BINOPS
       -- IN_LIST must reach its own branch below. The generic binop
       -- branch dereferences the RHS list variable name as a value
       -- and errors when the list variable is undefined in scope.

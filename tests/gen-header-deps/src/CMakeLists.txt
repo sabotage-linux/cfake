@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+project(genheaderdeps C CXX)
+# generated header consumed through a two-level local include chain
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gen1.h" "#define GEN1 1\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/sub/gen2.h" "#include \"gen1.h\"\n#define GEN2 1\n")
+add_library(corebody STATIC core.cpp)
+target_include_directories(corebody PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/sub")
+add_executable(app sub/main.cpp)
+target_include_directories(app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/sub")
+target_link_libraries(app PRIVATE corebody)
