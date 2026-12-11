@@ -2,7 +2,7 @@
 -- State: S = { vars (cache), scopes, targets, installs, customs, tests, defines, tc }
 local S = {}
 local _prof_t0 = os.clock()
-S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0}
+S._prof_counts = {files_parsed = 0, nodes = 0, globs = 0, reads = 0, execs = 0, cmds = 0, cmds_t = 0, popens = 0, waits = 0, wait_t = 0, gc_t = 0}
 local function prof(mark)
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE " .. mark .. " t=" .. string.format("%.2f", os.clock() - _prof_t0) .. "\n") end
 end
@@ -232,7 +232,9 @@ end
 _materialize_future = function(v)
   if not _is_future(v) then return v end
   if rawget(v, "__future_done") then return rawget(v, "__value") end
+  local _wt0 = os.clock()
   local out, rc, _err = repl.job_wait(v.job)
+  S._prof_counts.waits = S._prof_counts.waits + 1; S._prof_counts.wait_t = S._prof_counts.wait_t + (os.clock() - _wt0)
   local val = ""
   if v.kind == "bool" then val = (rc == 0) and "1" or ""
   elseif v.kind == "pkg" then
@@ -5696,7 +5698,7 @@ do_execute_nodes = function(nodes, lo, hi)
   local _gc_tick = 0
   while i <= hi do
     _gc_tick = _gc_tick + 1
-    if _gc_tick >= 2000 then _gc_tick = 0; collectgarbage("step", 200) end
+    if _gc_tick >= 2000 then _gc_tick = 0; local _gt = os.clock(); collectgarbage("step", 200); S._prof_counts.gc_t = S._prof_counts.gc_t + (os.clock() - _gt) end
     local node = nodes[i]
     local cmd = node.cmd
     if cmd == "if" then
@@ -6179,6 +6181,7 @@ do_execute_nodes = function(nodes, lo, hi)
           end
       end
       -- dispatch
+      S._prof_counts.cmds = S._prof_counts.cmds + 1
       S._cur_node = node
       local fn = commands[cmd] or functions[cmd]
       if fn and commands[cmd] then
@@ -7753,6 +7756,7 @@ function repl_main(srcdir, builddir, tc)
   if S.send_error then error("cfake: SEND_ERROR occurred") end
   _materialize_all()
   if os.getenv("CFAKE_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
+  if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE counts cmds=" .. S._prof_counts.cmds .. " cmds_t=" .. string.format("%.2f", S._prof_counts.cmds_t) .. " popens=" .. S._prof_counts.popens .. " waits=" .. S._prof_counts.waits .. " wait_t=" .. string.format("%.2f", S._prof_counts.wait_t) .. " gc_t=" .. string.format("%.2f", S._prof_counts.gc_t) .. "\n") end
   prof("eval-done")
   -- expose results to C emitter via globals
   _G.REPL_RESULT = {
