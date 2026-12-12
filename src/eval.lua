@@ -44,6 +44,7 @@ local function _prof_dump()
   for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
   if repl.job_maxrun then io.stderr:write("PROFILE jobpool submitted=" .. tostring(repl.job_submitted()) .. " maxrun=" .. tostring(repl.job_maxrun()) .. " limit=" .. tostring(repl.job_limit()) .. "\n") end
   io.stderr:write("PROFILE transpile hit=" .. tostring(S._transpile_stats and S._transpile_stats.hit or 0) .. " miss=" .. tostring(S._transpile_stats and S._transpile_stats.miss or 0) .. " bail=" .. tostring(S._transpile_stats and S._transpile_stats.bail or 0) .. "\n")
+  io.stderr:write("PROFILE inline cond=" .. tostring(S._inline_stats and S._inline_stats.cond or 0) .. " dispatch=" .. tostring(S._inline_stats and S._inline_stats.dispatch or 0) .. "\n")
   io.stderr:write("PROFILE pkgmemo hit=" .. tostring(S._pkg_stats and S._pkg_stats.hit or 0) .. " miss=" .. tostring(S._pkg_stats and S._pkg_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
 end
@@ -278,9 +279,9 @@ local function _scope_set(sc, name, value)
   sc._own[name] = true
   local _h = sc.__cfake_hist
   if _h then
-    if rawget(_h, name) == nil then rawset(_h, name, {}) end
-    local _lst = rawget(_h, name)
-    _lst[#_lst+1] = {_write_seq, value}
+    local _e = rawget(_h, name)
+    if _e == nil then _e = {s = {}, v = {}}; rawset(_h, name, _e) end
+    _e.s[#_e.s+1] = _write_seq; _e.v[#_e.v+1] = value
   end
 end
 local function _scope_has_own(sc, name)
@@ -292,9 +293,9 @@ local function _scope_del(sc, name)
   sc._own[name] = nil
   local _h = sc.__cfake_hist
   if _h then
-    if rawget(_h, name) == nil then rawset(_h, name, {}) end
-    local _lst = rawget(_h, name)
-    _lst[#_lst+1] = {_write_seq, _UNDEF}
+    local _e = rawget(_h, name)
+    if _e == nil then _e = {s = {}, v = {}}; rawset(_h, name, _e) end
+    _e.s[#_e.s+1] = _write_seq; _e.v[#_e.v+1] = _UNDEF
   end
 end
 local function _read_at(sc, name, cutoff)
@@ -303,42 +304,24 @@ local function _read_at(sc, name, cutoff)
     local _v = sc[name]
     return _v, _v ~= nil
   end
-  local _lst = rawget(_h, name)
-  if _lst == nil then return nil, false end
-  for _i = #_lst, 1, -1 do
-    local _e = _lst[_i]
-    if _e[1] <= cutoff then return _e[2], true end
+  local _e = rawget(_h, name)
+  if _e == nil then return nil, false end
+  local _ss = _e.s
+  local _lo, _hi = 1, #_ss
+  local _ans = nil
+  while _lo <= _hi do
+    local _mid = math.floor((_lo + _hi) / 2)
+    if _ss[_mid] <= cutoff then _ans = _mid; _lo = _mid + 1 else _hi = _mid - 1 end
   end
-  return nil, false
+  if _ans == nil then return nil, false end
+  return _e.v[_ans], true
 end
 local function _resolve_name(name)
-  local _top = #scopes
-  local _ftop = nil
-  for _i = _top, 1, -1 do
-    if _is_fn_scope(scopes[_i]) then _ftop = _i; break end
-  end
-  if _ftop == nil then
-    for _i = _top, 1, -1 do
-      local _v, _present = _read_at(scopes[_i], name, math.huge)
-      if _present then return _v, _i, true end
-    end
-    return nil, nil, false
-  end
-  local _cuts = {}
-  local _next_entry = math.huge
-  for _i = _top, 1, -1 do
-    if _i >= _ftop then
-      _cuts[_i] = math.huge
-    else
-      _cuts[_i] = _next_entry
-    end
-    if _is_fn_scope(scopes[_i]) then
-      _next_entry = scopes[_i].__cfake_entry or 0
-    end
-  end
-  for _i = _top, 1, -1 do
-    local _v, _present = _read_at(scopes[_i], name, _cuts[_i])
+  local _next_cut = math.huge
+  for _i = #scopes, 1, -1 do
+    local _v, _present = _read_at(scopes[_i], name, _next_cut)
     if _present then return _v, _i, true end
+    if _is_fn_scope(scopes[_i]) then _next_cut = scopes[_i].__cfake_entry or 0 end
   end
   return nil, nil, false
 end
@@ -1038,6 +1021,41 @@ local function _ts_inline_list_append(varname, tbl)
   local name = tostring(varname == nil and "" or varname)
   if name == "" then return end
   local cur_s = get_var(name)
+  local _simple = true
+  if cur_s ~= nil and (cur_s:find("\\;", 1, true) or cur_s:find("\001", 1, true)) then _simple = false end
+  if _simple then
+    local _add = {}
+    local _has = false
+    for _, it in ipairs(tbl) do
+      if type(it) == "table" and rawget(it, "__quoted") then
+        local _v = tostring(it[1])
+        if _v:find("\\;", 1, true) or _v:find("\001", 1, true) then _simple = false; break end
+        _add[#_add+1] = _v; _has = true
+      elseif type(it) == "table" then
+        for _, v in ipairs(it) do
+          if v ~= _TS_SENT then
+            local _sv = tostring(v)
+            if _sv:find("\\;", 1, true) or _sv:find("\001", 1, true) then _simple = false; break end
+            _add[#_add+1] = _sv; _has = true
+          end
+        end
+        if not _simple then break end
+      else
+        if it ~= _TS_SENT then
+          local _sv = tostring(it)
+          if _sv:find("\\;", 1, true) or _sv:find("\001", 1, true) then _simple = false; break end
+          _add[#_add+1] = _sv; _has = true
+        end
+      end
+    end
+    if _simple and _has then
+      local _joined = table.concat(_add, ";")
+      if cur_s == nil or cur_s == "" then set_var(name, _joined)
+      else set_var(name, cur_s .. ";" .. _joined) end
+      return
+    end
+    if _simple then return end
+  end
   local cur = {}
   if cur_s ~= nil and cur_s ~= "" then cur = list_of(cur_s) end
   for _, it in ipairs(tbl) do
@@ -2072,12 +2090,33 @@ reg("list", function(args)
   end
   if sub == "APPEND" then
     local _cur_s = get_var(var)
-    if _cur_s == nil or _cur_s == "" then
+    local _simple = true
+    if _cur_s ~= nil and (_cur_s:find("\\;", 1, true) or _cur_s:find("\001", 1, true)) then _simple = false end
+    if _simple then
+      for i = 3, #args do
+        local _av = tostring(args[i])
+        if _av ~= "\001EMPTY\001" and (_av:find("\\;", 1, true) or _av:find("\001", 1, true)) then _simple = false; break end
+      end
+    end
+    if _simple then
+      local _add = {}
+      local _has_elem = false
+      for i = 3, #args do
+        local _av = tostring(args[i])
+        if _av == "\001EMPTY\001" then
+        elseif _av == "" then _add[#_add+1] = ""; _has_elem = true
+        else _add[#_add+1] = _av; _has_elem = true end
+      end
+      if _has_elem then
+        local _joined = table.concat(_add, ";")
+        if _cur_s == nil or _cur_s == "" then set_var(var, _joined)
+        else set_var(var, _cur_s .. ";" .. _joined) end
+      end
+    elseif _cur_s == nil or _cur_s == "" then
       local _parts = {}
       for i = 3, #args do
         local _av = tostring(args[i])
         if _av == "\001EMPTY\001" then
-          -- unquoted empty expansion contributes no element
         elseif _av == "" then
           _parts[#_parts+1] = ""
         else
@@ -2090,7 +2129,6 @@ reg("list", function(args)
       for i = 3, #args do
         local _av = tostring(args[i])
         if _av == "\001EMPTY\001" then
-          -- unquoted empty expansion contributes no element
         elseif _av == "" then
           cur[#cur+1] = ""
         else
@@ -6347,6 +6385,7 @@ do
 local _transpile_cache = {}
 local _transpile_stats = {hit=0, miss=0, bail=0}
 S._transpile_stats = _transpile_stats
+S._inline_stats = {cond = 0, dispatch = 0}
 local function _ts_lua_str(x)
   return string.format("%q", tostring(x))
 end
@@ -6629,9 +6668,13 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
         if seg.cond == "else" then
           out[#out+1] = pad .. "else"
         elseif first then
-          out[#out+1] = pad .. "if " .. (_ts_cond_inline_expr(seg.cond, seg.qflags, seg.node) or _ts_cond_expr(seg.cond, seg.qflags, seg.node)) .. " then"
+          local _ci = _ts_cond_inline_expr(seg.cond, seg.qflags, seg.node)
+          if _ci then S._inline_stats.cond = S._inline_stats.cond + 1 end
+          out[#out+1] = pad .. "if " .. (_ci or _ts_cond_expr(seg.cond, seg.qflags, seg.node)) .. " then"
         else
-          out[#out+1] = pad .. "elseif " .. (_ts_cond_inline_expr(seg.cond, seg.qflags, seg.node) or _ts_cond_expr(seg.cond, seg.qflags, seg.node)) .. " then"
+          local _ci2 = _ts_cond_inline_expr(seg.cond, seg.qflags, seg.node)
+          if _ci2 then S._inline_stats.cond = S._inline_stats.cond + 1 end
+          out[#out+1] = pad .. "elseif " .. (_ci2 or _ts_cond_expr(seg.cond, seg.qflags, seg.node)) .. " then"
         end
         _ts_emit_range(nodes, seg.lo, seg.hi, ind + 1, out)
         first = false
@@ -6839,7 +6882,7 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
     else
 
       local _inl = _ts_inline_dispatch_expr(node)
-      if _inl then
+      if _inl then S._inline_stats.dispatch = S._inline_stats.dispatch + 1
         out[#out+1] = pad .. _inl
       else
         out[#out+1] = pad .. "__dispatch(" .. _ts_lua_str(cmd) .. ", " .. _ts_args_expr(node.args, node.qflags, node) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ", " .. _ts_lua_str(node.orig) .. ")"
