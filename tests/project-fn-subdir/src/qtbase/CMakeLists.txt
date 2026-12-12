@@ -1,0 +1,6 @@
+project(QtBase LANGUAGES CXX)
+add_library(corelib STATIC ../forge.cpp)
+get_property(_bd TARGET corelib PROPERTY BINARY_DIR)
+if(NOT _bd)
+  message(FATAL_ERROR "corelib BINARY_DIR empty inside qtbase")
+endif()

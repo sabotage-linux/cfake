@@ -4472,8 +4472,8 @@ reg("project", function(args)
   set_var(name .. "_SOURCE_DIR", cur.src)
   set_var(name .. "_BINARY_DIR", cur.bin)
   if #scopes > 1 then
-    _scope_set(scopes[_scope_write_index()], name .. "_SOURCE_DIR", cur.src)
-    _scope_set(scopes[_scope_write_index()], name .. "_BINARY_DIR", cur.bin)
+    _scope_set(scopes[1], name .. "_SOURCE_DIR", cur.src)
+    _scope_set(scopes[1], name .. "_BINARY_DIR", cur.bin)
   end
   set_var(name .. "_VERSION", version)
   -- version parts
