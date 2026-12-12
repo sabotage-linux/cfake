@@ -10891,6 +10891,24 @@ function repl_emit_files(srcdir, builddir)
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mw(" " .. c.name) end end
   if #_post_all > 0 then mw(" " .. table.concat(_post_all, " ")) end
   mw("\n\n")
+  -- AUTOGEN timestamp rules: Qt metatype extraction depends on
+  -- <target>_autogen/timestamp. Emit a touch rule per real target
+  -- with AUTOMOC on (global or per-target) so the prerequisite
+  -- resolves. The file is a pure ordering stamp.
+  for _, t in ipairs(real_targets) do
+    local _use_automoc = false
+    if truthy(R.get_var("CMAKE_AUTOMOC")) then _use_automoc = true end
+    if t.props.AUTOMOC ~= nil and truthy(t.props.AUTOMOC) then _use_automoc = true end
+    if t.props.AUTOMOC ~= nil and not truthy(t.props.AUTOMOC) then _use_automoc = false end
+    if _use_automoc and t.type ~= "INTERFACE" then
+      local _adir = t.props.AUTOGEN_BUILD_DIR
+      if _adir == nil or _adir == "" then _adir = t.dir_bin .. "/" .. t.name .. "_autogen" end
+      if _adir:sub(1,1) ~= "/" then _adir = REPL_BUILDDIR .. "/" .. _adir end
+      local _ts = rel_or_abs(REPL_BUILDDIR, _adir) .. "/timestamp"
+      mw(_ts .. ":\n")
+      mw("\t$(Q)mkdir -p " .. dirname(_ts) .. " && touch -- '" .. _ts:gsub("'", "'\\''") .. "'\n\n")
+    end
+  end
   -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
   for _, t in ipairs(real_targets) do
     if truthy(R.get_var("CMAKE_AUTOMOC")) then
