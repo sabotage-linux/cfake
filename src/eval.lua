@@ -43,6 +43,7 @@ local function _prof_dump()
   for _lk, _lv in pairs(S._list_calls or {}) do io.stderr:write("PROFILE listcnt " .. _lk .. " n=" .. tostring(_lv) .. "\n") end
   for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
   if repl.job_maxrun then io.stderr:write("PROFILE jobpool submitted=" .. tostring(repl.job_submitted()) .. " maxrun=" .. tostring(repl.job_maxrun()) .. " limit=" .. tostring(repl.job_limit()) .. "\n") end
+  io.stderr:write("PROFILE transpile hit=" .. tostring(S._transpile_stats and S._transpile_stats.hit or 0) .. " miss=" .. tostring(S._transpile_stats and S._transpile_stats.miss or 0) .. " bail=" .. tostring(S._transpile_stats and S._transpile_stats.bail or 0) .. "\n")
   io.stderr:write("PROFILE pkgmemo hit=" .. tostring(S._pkg_stats and S._pkg_stats.hit or 0) .. " miss=" .. tostring(S._pkg_stats and S._pkg_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
 end
@@ -137,15 +138,6 @@ local function list_of(v)
     end
   end
   parts[#parts+1] = table.concat(cur)
-  local out = {}
-  if policy_old("CMP0007") then
-    for _, item in ipairs(parts) do if item ~= "" then out[#out+1] = item end end
-    if #out == 0 and s ~= "" then
-      -- value like ";;" drops to empty in OLD mode; single unescaped element fallback handled by parts empties check
-      return out
-    end
-    return out
-  end
   return parts
 end
 local function join_list(t)
@@ -285,10 +277,46 @@ local function _scope_del(sc, name)
   sc._own[name] = nil
 end
 local function _scope_write_index()
+  -- PARENT_SCOPE always targets the scope directly below the
+  -- innermost function scope. Walk the stack for that scope.
+  -- The recorded _fn_dir_scope is a convenience hint only. A
+  -- stale hint from an outer frame or from a transpiled body
+  -- that ran under the interpreter sends writes one scope too
+  -- shallow in deeply nested calls such as forward-then-extend.
+  -- Block scopes (_fn=false) between function scopes do not
+  -- change the target: the walk skips only the innermost _fn
+  -- scope itself and stops at the next scope down, whatever
+  -- kind it is. A macro has no scope, so a function called
+  -- from a macro body writes into the macro caller scope,
+  -- which is exactly the scope below that function scope.
+  for _i = #scopes, 1, -1 do
+    if scopes[_i]._fn then
+      if _i > 1 then return _i - 1 end
+      return 1
+    end
+  end
   local base = S._fn_dir_scope
   if base then return base end
   for _i = #scopes - 1, 1, -1 do
     if not scopes[_i]._fn then return _i end
+  end
+  return 1
+end
+-- Directory scope index for the current function frame. Walk from
+-- the innermost scope outward and return the first non-function
+-- scope below the innermost function scope. A function called at
+-- directory top level writes to that directory scope. A function
+-- called from another function writes to the caller function scope,
+-- which is the scope directly below the innermost function scope.
+local function _fn_dir_index()
+  local _seen_fn = false
+  for _i = #scopes, 1, -1 do
+    local _sc = scopes[_i]
+    if _sc._fn then
+      _seen_fn = true
+    elseif _seen_fn then
+      return _i
+    end
   end
   return 1
 end
@@ -346,6 +374,7 @@ local function set_var(name, value, parent)
     -- the recorded index already excludes macro frames because the
     -- entry index is captured before the macro depth increment.
     local idx = _scope_write_index()
+    if not S._fn_dir_scope then idx = _fn_dir_index() end
     _scope_set(scopes[idx], name, value)
   else _scope_set(cur_scope(), name, value) end
 end
@@ -483,6 +512,7 @@ local function run_deferred_calls_for_dir(drec)
     local _ok, _res = pcall(function()
       local f = e.fn
       if type(f) == "table" then
+        if not (f.transpiled and f.body) then
         for _idx4, _pn4 in ipairs(f.params or {}) do _scope_set(scopes[#scopes], _pn4, e.args[_idx4]) end
         _scope_set(scopes[#scopes], "ARGC", tostring(#e.args))
         _scope_set(scopes[#scopes], "ARGV", table.concat(e.args, ";"))
@@ -490,16 +520,20 @@ local function run_deferred_calls_for_dir(drec)
         local _rest4 = {}
         for _k4 = #(f.params or {}) + 1, #e.args do _rest4[#_rest4+1] = e.args[_k4] end
         _scope_set(scopes[#scopes], "ARGN", table.concat(_rest4, ";"))
+        end
         if f.is_macro then
           local _mf = {}
           for _idx4, _pn4 in ipairs(f.params or {}) do _mf[_pn4] = e.args[_idx4] end
           S._macro_bindings = S._macro_bindings or {}
           S._macro_bindings[#S._macro_bindings+1] = _mf
           S._macro_depth = (S._macro_depth or 0) + 1
-          local _rok, _rres = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+          local _rok, _rres
+          if f.transpiled and f.body then _rok, _rres = pcall(f.body, e.args, nil) else _rok, _rres = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
           S._macro_depth = (S._macro_depth or 1) - 1
           S._macro_bindings[#S._macro_bindings] = nil
           if not _rok and not tostring(_rres):find("__RETURN__", 1, true) then error(_rres) end
+        elseif f.transpiled and f.body then
+          f.body(e.args, nil)
         else
           scopes[#scopes+1] = _scope_new(true)
           local _sc4 = scopes[#scopes]
@@ -512,7 +546,8 @@ local function run_deferred_calls_for_dir(drec)
           _scope_set(_sc4, "ARGN", table.concat(_rest5, ";"))
           local _sf = S._fn_dir_scope
           S._fn_dir_scope = #scopes - 1
-          local _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+          local _rok2, _rres2
+          if f.transpiled and f.body then _rok2, _rres2 = pcall(f.body, e.args, nil) else _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
           S._fn_dir_scope = _sf
           table.remove(scopes)
           if not _rok2 and not tostring(_rres2):find("__RETURN__", 1, true) then error(_rres2) end
@@ -914,7 +949,7 @@ reg("set", function(args, ctx)
     local val = ""
     if rest[1] ~= "CACHE" then
       local _vals = {}
-      for _i = 1, #rest do if rest[_i] == "CACHE" then break end; _vals[#_vals+1] = tostring(rest[_i]) end
+      for _i = 1, #rest do if rest[_i] == "CACHE" then break end; local _cv = tostring(rest[_i]); if _cv ~= "\001EMPTY\001" then _vals[#_vals+1] = _cv end end
       val = table.concat(_vals, ";")
     end
     local ctype, cdoc = "STRING", ""
@@ -935,13 +970,40 @@ reg("set", function(args, ctx)
     _scope_set(cur_scope(), name, cache_vars[name])
     return
   end
-  local vals = rest
-  if #vals == 0 then
-    if parent then
-      _scope_set(scopes[_scope_write_index()], name, _UNDEF)
+  -- Sentinel pieces are unquoted empty expansions. They contribute
+  -- no list element, except that a set whose value pieces are all
+  -- sentinel or quoted-empty still writes the empty string form a
+  -- quoted empty produces. Concretely: drop sentinel pieces. If
+  -- nothing remains, the value is empty: an explicit quoted empty
+  -- or a lone sentinel sets "", an absent value unsets.
+  local vals = {}
+  local _has_quoted_empty = false
+  local _has_sentinel = false
+  for _, _v in ipairs(rest) do
+    if _v == "\001EMPTY\001" then
+      _has_sentinel = true
     else
-      _scope_set(cur_scope(), name, _UNDEF)
+      if _v == "" then _has_quoted_empty = true end
+      vals[#vals+1] = _v
     end
+  end
+  if #vals == 0 and (_has_quoted_empty or _has_sentinel) and #rest > 0 then
+    -- All pieces expanded empty. A quoted empty keeps one empty
+    -- element only when other pieces exist; a lone quoted empty
+    -- or a lone sentinel writes the empty string. Zero pieces
+    -- written here means the joined value is the empty string.
+    vals = {""}
+    if not _has_quoted_empty and #rest == 1 and _has_sentinel then
+      vals = {""}
+    end
+  end
+  -- Drop a single leading empty piece that came from a sentinel
+  -- joined with a quoted empty: set(v ${empty} "") with empty
+  -- unset writes "" not ";". The joined concat below handles the
+  -- rest: interior and trailing quoted empties stay.
+  if #vals == 0 then
+    if parent then _scope_set(scopes[_scope_write_index()], name, _UNDEF)
+    else _scope_set(cur_scope(), name, _UNDEF) end
     return
   end
   local joined = table.concat(vals, ";")
@@ -1109,7 +1171,7 @@ reg("cmake_parse_arguments", function(args, node)
     end
   end
   if os.getenv("CFAKE_DEBUG_CPAARG") and (prefix == "arg" or prefix == "ARG") then
-    io.stderr:write("DBG CPA arg values=[" .. table.concat(values, "|") .. "]\n")
+    io.stderr:write("DBG CPA arg values=[" .. table.concat(values, "|") .. "] opts=[" .. optlist:gsub(";", "|") .. "] one=[" .. onelist:gsub(";", "|") .. "] multi=[" .. multilist:gsub(";", "|") .. "]\n")
   end
   local optstate, onestate, multistate = {}, {}, {}
   local unparsed, missing = {}, {}
@@ -1763,24 +1825,30 @@ reg("list", function(args)
   end
   if sub == "APPEND" then
     local _cur_s = get_var(var)
-    local _app = {}
-    local _need_split = false
-    for i = 3, #args do
-      local _av = tostring(args[i])
-      _app[#_app+1] = _av
-      if _av:find(";", 1, true) or _av:find("\001", 1, true) or _av:find("\\;", 1, true) then _need_split = true end
-    end
-    if not _need_split and (_cur_s == nil or _cur_s == "" or (type(_cur_s) == "string" and not _cur_s:find("\001", 1, true))) then
-      local _joined = _cur_s == nil and "" or tostring(_cur_s)
-      if #_app > 0 then
-        if _joined ~= "" then _joined = _joined .. ";" end
-        _joined = _joined .. table.concat(_app, ";")
+    if _cur_s == nil or _cur_s == "" then
+      local _parts = {}
+      for i = 3, #args do
+        local _av = tostring(args[i])
+        if _av == "\001EMPTY\001" then
+          -- unquoted empty expansion contributes no element
+        elseif _av == "" then
+          _parts[#_parts+1] = ""
+        else
+          for _, _part in ipairs(list_of(_av)) do _parts[#_parts+1] = _part end
+        end
       end
-      set_var(var, _joined)
+      set_var(var, join_list(_parts))
     else
       local cur = list_of(_cur_s)
-      for _, _av in ipairs(_app) do
-        for _, _part in ipairs(list_of(_av)) do cur[#cur+1] = _part end
+      for i = 3, #args do
+        local _av = tostring(args[i])
+        if _av == "\001EMPTY\001" then
+          -- unquoted empty expansion contributes no element
+        elseif _av == "" then
+          cur[#cur+1] = ""
+        else
+          for _, _part in ipairs(list_of(_av)) do cur[#cur+1] = _part end
+        end
       end
       set_var(var, join_list(cur))
     end
@@ -3197,10 +3265,31 @@ reg("file", function(args)
     end
     set_var(outvar, join_list(out))
   elseif sub == "RELATIVE_PATH" then
-    -- file(RELATIVE_PATH outvar dir file) minimal: strip dir prefix
-    local outvar, dir, file = args[2], args[3], args[4]
-    if file:sub(1, #dir + 1) == dir .. "/" then set_var(outvar, file:sub(#dir + 2))
-    else set_var(outvar, file) end
+    -- file(RELATIVE_PATH outvar dir file): upstream requires absolute
+    -- paths and gives an empty result when either side is not absolute
+    -- or carries no root. Equal paths also give empty.
+    local outvar = args[2] or ""
+    local dir = tostring(args[3] or "")
+    local file = tostring(args[4] or "")
+    local function _parts(pth)
+      local parts = {}
+      for part in pth:gmatch("[^/]+") do if part ~= "." then parts[#parts+1] = part end end
+      return parts
+    end
+    local _dabs = dir:sub(1, 1) == "/"
+    local _fabs = file:sub(1, 1) == "/"
+    local _result = ""
+    if _dabs and _fabs then
+      local bp = _parts(dir)
+      local tp = _parts(file)
+      local common = 0
+      while common < #bp and common < #tp and bp[common+1] == tp[common+1] do common = common + 1 end
+      local segs = {}
+      for _k = common + 1, #bp do segs[#segs+1] = ".." end
+      for _k = common + 1, #tp do segs[#segs+1] = tp[_k] end
+      _result = table.concat(segs, "/")
+    end
+    set_var(outvar, _result)
   elseif sub == "TO_CMAKE_PATH" then
     set_var(args[2], ((args[3] or ""):gsub("\\", "/")))
   elseif sub == "TO_NATIVE_PATH" then
@@ -3369,14 +3458,31 @@ reg("get_filename_component", function(args)
   if mode == "ABSOLUTE" then
     local base = nil
     for i = 4, #args do if args[i] == "BASE_DIR" then base = args[i+1] end end
-    if path:sub(1,1) ~= "/" then path = (base or cur_dir().src) .. "/" .. path end
-    do
+    local _is_abs = function(_p) return tostring(_p or ""):sub(1, 1) == "/" end
+    if not _is_abs(path) then
+      if base ~= nil then
+        if base ~= "" then path = base .. "/" .. path end
+      else
+        path = cur_dir().src .. "/" .. path
+      end
+    end
+    if _is_abs(path) then
       local _parts = {}
       for _c in path:gmatch("[^/]+") do
         if _c == ".." then table.remove(_parts)
         elseif _c ~= "." and _c ~= "" then _parts[#_parts+1] = _c end
       end
       path = "/" .. table.concat(_parts, "/")
+    else
+      local _parts = {}
+      for _c in path:gmatch("[^/]+") do
+        if _c == ".." then
+          if #_parts > 0 and _parts[#_parts] ~= ".." then table.remove(_parts)
+          else _parts[#_parts+1] = ".." end
+        elseif _c ~= "." and _c ~= "" then _parts[#_parts+1] = _c end
+      end
+      path = table.concat(_parts, "/")
+      if path == "" then path = "." end
     end
     set_var(outvar, path); return
   end
@@ -3870,7 +3976,7 @@ reg("get_target_property", function(args)
     end
   end
   if os.getenv("CFAKE_TRACE_TARGETS") and (prop == "TYPE" or prop == "MODULE_PLUGIN_TYPES") then io.stderr:write("TRACE gtp t=[" .. tostring(tname) .. "] prop=" .. tostring(prop) .. " found=" .. tostring(t ~= nil) .. " type=" .. tostring(t and t.type) .. " mpt=" .. tostring(t and t.props and t.props.MODULE_PLUGIN_TYPES) .. " known=[" .. tostring(get_var("QT_REPO_KNOWN_MODULES")) .. "] cur=" .. tostring((cur_dir() and cur_dir().src)) .. "\n") end
-  if not t then set_var(outvar, tname .. "-NOTFOUND"); return end
+  if not t then set_var(outvar, ""); return end
   if prop == "LOCATION" then
     set_var(outvar, compute_target_location(t, get_var("CMAKE_BUILD_TYPE") or ""))
   elseif prop and prop:match("^LOCATION_") then
@@ -3906,8 +4012,12 @@ reg("get_target_property", function(args)
     elseif tt == "INTERFACE" then set_var(outvar, "INTERFACE_LIBRARY")
     elseif tt == "OBJECT" then set_var(outvar, "OBJECT_LIBRARY")
     else set_var(outvar, "UNKNOWN_LIBRARY") end
+  elseif prop == "IMPORTED" then
+    set_var(outvar, t.imported and "TRUE" or "FALSE")
   else
-    set_var(outvar, t.props[prop] or "")
+    local _pv = t.props[prop]
+    if _pv == nil then set_var(outvar, tostring(outvar) .. "-NOTFOUND")
+    else set_var(outvar, _pv) end
   end
 end)
 reg("set_target_properties", function(args)
@@ -5814,8 +5924,10 @@ local function parse_file(path)
           local j = raw:find(close, p2, true)
           if not j then fatal("unterminated bracket argument") end
           local _bracket = raw:sub(p2 + 1 + #eq + 1, j - 1)
-          -- bracket content verbatim: \; stays as escape marker
-          args[#args+1] = _bracket; qflags[#args] = true
+          -- bracket content verbatim: \; stays as escape marker.
+          -- Bracket args never expand. Mark with "bracket" so the
+          -- interpreter and the transpiler keep them literal.
+          args[#args+1] = _bracket; qflags[#args] = "bracket"
           p2 = j + #close
         else
           local parts = {}
@@ -5968,6 +6080,934 @@ local function _find_block_end(nodes, i, hi)
   return end_idx
 end
 
+do
+-- ===== Transpiler (Step 2) =====
+-- Converts parsed nodes to a Lua chunk. The chunk runs with chunk locals
+-- as upvalues (commands, functions, scopes, set_var, get_var, eval_condition,
+-- expand helpers). Control flow becomes native Lua. Regular commands go
+-- through __dispatch, which mirrors executor expansion and error handling.
+-- Unsupported shapes (block SCOPE_FOR/POLICY/FUNCTIONS nuances beyond the
+-- common form, ZIP_LISTS) bail by returning nil; caller falls back to the
+-- interpreter for the whole file. Set CFAKE_TRANSPILE=0 to disable.
+local _transpile_cache = {}
+local _transpile_stats = {hit=0, miss=0, bail=0}
+S._transpile_stats = _transpile_stats
+local function _ts_lua_str(x)
+  return string.format("%q", tostring(x))
+end
+local function _ts_expr(text, quoted)
+  -- Build a Lua expression evaluating to the expanded token string.
+  -- Plain runs become literals. ${name} becomes __get(name-expr).
+  -- $ENV{name} becomes __env(name-expr). \002 restores to $.
+  local parts = {}
+  local pos = 1
+  local n = #text
+  while pos <= n do
+    local a = text:find("${", pos, true)
+    local ea = text:find("$ENV{", pos, true)
+    local p2, is_env
+    if a and ea and ea < a then p2, is_env = ea, true
+    elseif a then p2 = a
+    elseif ea then p2, is_env = ea, true
+    end
+    if not p2 then
+      parts[#parts+1] = _ts_lua_str(text:sub(pos))
+      break
+    end
+    if p2 > pos then parts[#parts+1] = _ts_lua_str(text:sub(pos, p2 - 1)) end
+    local name_start = p2 + (is_env and 5 or 2)
+    local depth = 1
+    local j = name_start
+    while j <= n and depth > 0 do
+      local two = text:sub(j, j + 1)
+      if two == "${" then depth = depth + 1; j = j + 2
+      elseif text:sub(j, j) == "}" then depth = depth - 1; j = j + 1
+      else j = j + 1 end
+    end
+    if depth ~= 0 then
+      parts[#parts+1] = _ts_lua_str(text:sub(p2))
+      break
+    end
+    local inner = text:sub(name_start, j - 2)
+    local inner_expr = _ts_expr(inner, false)
+    if is_env then
+      parts[#parts+1] = "__env(" .. inner_expr .. ")"
+    else
+      parts[#parts+1] = "__get(" .. inner_expr .. ")"
+    end
+    pos = j
+  end
+  if #parts == 0 then return '""' end
+  local joined = "(" .. table.concat(parts, " .. ") .. ")"
+  return joined
+end
+local function _ts_split_expr(text, quoted)
+  if quoted == "bracket" then
+    return "__q(" .. _ts_lua_str(text) .. ")"
+  end
+  local e = _ts_expr(text, quoted)
+  if quoted then
+    return "__q(" .. e .. ")"
+  end
+  return "__split(" .. e .. ")"
+end
+local function _ts_args_expr(args, qflags, node)
+  local items = {}
+  for idx = 1, #args do
+    local quoted = qflags and qflags[idx] or false
+    items[#items+1] = _ts_split_expr(tostring(args[idx]), quoted)
+  end
+  return "{" .. table.concat(items, ",") .. "}"
+end
+local function _ts_cond_expr(args, qflags, node)
+  return "__cond(" .. _ts_args_expr(args, qflags, node) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ")"
+end
+local _TS_BAIL = {}
+local function _ts_fail()
+  local _info = debug.getinfo(2, "Sl") or {}
+  local _lvl = 3
+  local _chain = ""
+  while _lvl < 8 do
+    local _fi = debug.getinfo(_lvl, "Sl")
+    if not _fi then break end
+    _chain = _chain .. " <-:" .. tostring(_fi.currentline)
+    _lvl = _lvl + 1
+  end
+  error({__ts_bail = true, line = _info.currentline, chain = _chain}, 0)
+end
+local function _ts_emit_range(nodes, lo, hi, ind, out)
+  local pad = string.rep("  ", ind)
+  local i = lo
+  while i <= hi do
+    local node = nodes[i]
+    local cmd = node.cmd
+    if cmd == "if" then
+      local endif_idx, segs = _find_if(nodes, i, hi)
+      if not endif_idx then _ts_fail() end
+      local first = true
+      for _, seg in ipairs(segs) do
+        if seg.cond == "else" then
+          out[#out+1] = pad .. "else"
+        elseif first then
+          out[#out+1] = pad .. "if " .. _ts_cond_expr(seg.cond, seg.qflags, seg.node) .. " then"
+        else
+          out[#out+1] = pad .. "elseif " .. _ts_cond_expr(seg.cond, seg.qflags, seg.node) .. " then"
+        end
+        _ts_emit_range(nodes, seg.lo, seg.hi, ind + 1, out)
+        first = false
+      end
+      out[#out+1] = pad .. "end"
+      i = endif_idx + 1
+    elseif cmd == "foreach" then
+      local end_idx = _find_end(nodes, i, hi, "foreach", "endforeach")
+      if not end_idx then _ts_fail() end
+      local varname_e = _ts_expr(tostring(node.args[1] or ""), false)
+      local a2 = node.args[2]
+      if a2 == "RANGE" then
+        if #node.args < 3 or #node.args > 5 then _ts_fail() end
+        local lo_e = _ts_expr(tostring(node.args[3]), false)
+        local hi_e, step_e
+        if #node.args == 3 then hi_e, step_e = lo_e, "1"; lo_e = "0"
+        elseif #node.args == 4 then hi_e, step_e = _ts_expr(tostring(node.args[4]), false), "1"
+        else hi_e, step_e = _ts_expr(tostring(node.args[4]), false), _ts_expr(tostring(node.args[5]), false) end
+        out[#out+1] = pad .. "do local _fa = __range_int(" .. lo_e .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ") local _fb = __range_int(" .. hi_e .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ") local _fs = __range_int(" .. step_e .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ")"
+        out[#out+1] = pad .. "  if _fs == 0 or (_fs > 0 and _fa > _fb) or (_fs < 0 and _fa < _fb) then __foreach_error(" .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ", 'foreach called with incorrect range specification: start ' .. _fa .. ', stop ' .. _fb .. ', step ' .. _fs) end"
+        out[#out+1] = pad .. "  __loop_setup(" .. varname_e .. ")"
+        out[#out+1] = pad .. "  local _fv = _fa"
+        out[#out+1] = pad .. "  while (_fs > 0 and _fv <= _fb) or (_fs < 0 and _fv >= _fb) do"
+        out[#out+1] = pad .. "    __set(" .. varname_e .. ", tostring(_fv))"
+        out[#out+1] = pad .. "    local _dokf, _dresf = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+        out[#out+1] = pad .. "    end)"
+        out[#out+1] = pad .. "    if not _dokf then if tostring(_dresf):find('__BREAK__$') then break elseif tostring(_dresf):find('__CONTINUE__$') then else error(_dresf, 0) end end"
+        out[#out+1] = pad .. "    _fv = _fv + _fs"
+        out[#out+1] = pad .. "  end"
+        out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
+        out[#out+1] = pad .. "end"
+      elseif a2 == "IN" then
+        -- Sectioned forms: single loop var with ITEMS and/or LISTS sections.
+        -- ZIP_LISTS and multi-var forms bail to the interpreter.
+        local _in_idx = nil
+        for _k = 2, #node.args do if node.args[_k] == "IN" then _in_idx = _k; break end end
+        if not _in_idx or _in_idx > 2 then _ts_fail() end
+        local _sections = {}
+        local _cur_mode = nil
+        for _k = _in_idx + 1, #node.args do
+          local _tok = node.args[_k]
+          if _tok == "ITEMS" or _tok == "LISTS" then
+            _cur_mode = _tok; _sections[#_sections+1] = {mode = _cur_mode, toks = {}}
+          elseif _tok == "ZIP_LISTS" then
+            _ts_fail()
+          elseif _cur_mode then
+            _sections[#_sections].toks[#_sections[#_sections].toks + 1] = _tok
+          else
+            _ts_fail()
+          end
+        end
+        if #_sections == 0 then _ts_fail() end
+        local _seq_parts = {}
+        for _, _sec in ipairs(_sections) do
+          if _sec.mode == "ITEMS" then
+            for _ti, _tk in ipairs(_sec.toks) do
+              local _q = false
+              for _qk = _in_idx + 1, #node.args do
+                if node.args[_qk] == _tk then _q = node.qflags and node.qflags[_qk] or false; break end
+              end
+              _seq_parts[#_seq_parts+1] = _ts_split_expr(tostring(_tk), _q)
+            end
+          else
+            for _, _tk in ipairs(_sec.toks) do
+              _seq_parts[#_seq_parts+1] = "__listvar((" .. _ts_expr(tostring(_tk), false) .. "))"
+            end
+          end
+        end
+        out[#out+1] = pad .. "do __loop_setup(" .. varname_e .. ")"
+        out[#out+1] = pad .. "  for _, __it in ipairs(__flatten({" .. table.concat(_seq_parts, ",") .. "})) do"
+        out[#out+1] = pad .. "    __set(" .. varname_e .. ", __it)"
+        out[#out+1] = pad .. "    local _doki, _presi = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+        out[#out+1] = pad .. "    end)"
+        out[#out+1] = pad .. "    if not _doki then if tostring(_presi):find('__BREAK__$') then break elseif tostring(_presi):find('__CONTINUE__$') then else error(_presi, 0) end end"
+        out[#out+1] = pad .. "  end"
+        out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
+        out[#out+1] = pad .. "end"
+      else
+        -- legacy items form: quoted stays whole; unquoted splits and drops empties
+        local item_exprs = {}
+        for k = 2, #node.args do
+          local quoted = node.qflags and node.qflags[k] or false
+          item_exprs[#item_exprs+1] = _ts_split_expr(tostring(node.args[k]), quoted)
+        end
+        out[#out+1] = pad .. "do __loop_setup(" .. varname_e .. ")"
+        out[#out+1] = pad .. "  for _, __it in ipairs(__flatten_legacy({" .. table.concat(item_exprs, ",") .. "})) do"
+        out[#out+1] = pad .. "    __set(" .. varname_e .. ", __it)"
+        out[#out+1] = pad .. "    local _dokl, _dresl = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+        out[#out+1] = pad .. "    end)"
+        out[#out+1] = pad .. "    if not _dokl then if tostring(_dresl):find('__BREAK__$') then break elseif tostring(_dresl):find('__CONTINUE__$') then else error(_dresl, 0) end end"
+        out[#out+1] = pad .. "  end"
+        out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
+        out[#out+1] = pad .. "end"
+        -- quoted empties stay whole through __flatten_legacy; unquoted empties drop.
+      end
+      i = end_idx + 1
+    elseif cmd == "while" then
+      local end_idx = _find_end(nodes, i, hi, "while", "endwhile")
+      if not end_idx then _ts_fail() end
+      out[#out+1] = pad .. "do local _wg = 0"
+      out[#out+1] = pad .. "  while true do"
+      out[#out+1] = pad .. "    _wg = _wg + 1; if _wg > 100000 then error('while loop limit exceeded') end"
+      out[#out+1] = pad .. "    if not " .. _ts_cond_expr(node.args, node.qflags, node) .. " then break end"
+      out[#out+1] = pad .. "    local _dokc, _dresc = pcall(function()"
+      _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+      out[#out+1] = pad .. "    end)"
+      out[#out+1] = pad .. "    if not _dokc then if tostring(_dresc):find('__BREAK__$') then break elseif tostring(_dresc):find('__CONTINUE__$') then else error(_dresc, 0) end end"
+      out[#out+1] = pad .. "  end"
+      out[#out+1] = pad .. "end"
+      i = end_idx + 1
+    elseif cmd == "block" then
+      local end_idx = _find_block_end(nodes, i, hi)
+      if not end_idx then _ts_fail() end
+      -- parse block args at emit time (vars only expansion is runtime in interpreter;
+      -- here args must be literal keywords: SCOPE_FOR / PROPAGATE with literal names)
+      local scope_for = nil; local propagate = {}
+      local has_dyn = false
+      for _, a in ipairs(node.args) do
+        local at = tostring(a)
+        if at:find("${", 1, true) then has_dyn = true end
+      end
+      if has_dyn then _ts_fail() end
+      local bi = 1
+      while bi <= #node.args do
+        local a = tostring(node.args[bi])
+        if a == "SCOPE_FOR" then
+          scope_for = tostring(node.args[bi + 1] or ""):upper(); bi = bi + 2
+        elseif a == "PROPAGATE" then
+          bi = bi + 1
+          while bi <= #node.args and tostring(node.args[bi]) ~= "SCOPE_FOR" and tostring(node.args[bi]) ~= "PROPAGATE" do
+            propagate[#propagate+1] = tostring(node.args[bi]); bi = bi + 1
+          end
+        else
+          _ts_fail()
+        end
+      end
+      local vars_scope = (scope_for == nil or scope_for == "VARIABLES")
+      local policies_scope = (scope_for == nil or scope_for == "POLICIES")
+      local functions_scope = (scope_for == nil or scope_for == "FUNCTIONS")
+      if #propagate > 0 and not vars_scope then _ts_fail() end
+      out[#out+1] = pad .. "do"
+      if policies_scope then out[#out+1] = pad .. "  local _svp = __save_policies()" end
+      if functions_scope then out[#out+1] = pad .. "  local _svf = __save_functions()" end
+      if vars_scope then out[#out+1] = pad .. "  __push_dir_scope()" end
+      out[#out+1] = pad .. "  local _dokb2, _dresb2 = pcall(function()"
+      _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+      out[#out+1] = pad .. "  end)"
+      if vars_scope then
+        local prop_s = "{" .. table.concat((function() local t = {}; for _, v in ipairs(propagate) do t[#t+1] = _ts_lua_str(v) end; return t end)(), ",") .. "}"
+        out[#out+1] = pad .. "  __pop_dir_scope(" .. prop_s .. ")"
+      end
+      if policies_scope then out[#out+1] = pad .. "  __restore_policies(_svp)" end
+      if functions_scope then out[#out+1] = pad .. "  __restore_functions(_svf)" end
+      out[#out+1] = pad .. "  if not _dokb2 then error(_dresb2, 0) end"
+      out[#out+1] = pad .. "end"
+      i = end_idx + 1
+    elseif cmd == "function" or cmd == "macro" then
+      local endcmd = cmd == "function" and "endfunction" or "endmacro"
+      local end_idx = _find_end(nodes, i, hi, cmd, endcmd)
+      if not end_idx then _ts_fail() end
+      local fname_raw = tostring(node.args[1] or "")
+      if fname_raw:find("${", 1, true) then _ts_fail() end
+      local fname_l = fname_raw:lower()
+      local params = {}
+      for k = 2, #node.args do
+        local pt = tostring(node.args[k])
+        if pt:find("${", 1, true) then _ts_fail() end
+        params[#params+1] = pt
+      end
+      local is_macro = (cmd == "macro")
+      out[#out+1] = pad .. "functions[" .. _ts_lua_str(fname_l) .. "] = {params={" .. table.concat((function() local t = {}; for _, v in ipairs(params) do t[#t+1] = _ts_lua_str(v) end; return t end)(), ",") .. "}, is_macro=" .. tostring(is_macro) .. ", name=" .. _ts_lua_str(fname_raw) .. ", transpiled=true, body=function(__eargs, __node)"
+      if is_macro then
+        out[#out+1] = pad .. "  local __mdecl = {params={" .. table.concat((function() local t = {}; for _, v in ipairs(params) do t[#t+1] = _ts_lua_str(v) end; return t end)(), ",") .. "}}"
+        out[#out+1] = pad .. "  __macro_enter(__mdecl, __eargs)"
+        out[#out+1] = pad .. "  local __mok, __mres = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+        out[#out+1] = pad .. "  end)"
+        out[#out+1] = pad .. "  __macro_exit(__mdecl, __eargs)"
+        out[#out+1] = pad .. "  if not __mok then if tostring(__mres):find('__CONTINUE__$') or tostring(__mres):find('__BREAK__$') then error(__mres, 0) elseif not tostring(__mres):find('__RETURN__', 1, true) then error(__mres, 0) end end"
+      else
+        out[#out+1] = pad .. "  local __fdecl = {params={" .. table.concat((function() local t = {}; for _, v in ipairs(params) do t[#t+1] = _ts_lua_str(v) end; return t end)(), ",") .. "}}"
+        out[#out+1] = pad .. "  __fn_enter(" .. _ts_lua_str(fname_raw) .. ", __fdecl, __eargs, __node)"
+        out[#out+1] = pad .. "  local __fok, __fres = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+        out[#out+1] = pad .. "  end)"
+        out[#out+1] = pad .. "  __fn_exit(__fdecl)"
+        out[#out+1] = pad .. "  if not __fok then if tostring(__fres):find('__CONTINUE__$') or tostring(__fres):find('__BREAK__$') then error(__fres, 0) elseif not tostring(__fres):find('__RETURN__', 1, true) then error(__fres, 0) end end"
+      end
+      out[#out+1] = pad .. "end}"
+      i = end_idx + 1
+    elseif cmd == "return" then
+      out[#out+1] = pad .. "error('__RETURN__', 0)"
+      i = i + 1
+    elseif cmd == "break" then
+      out[#out+1] = pad .. "error('__BREAK__', 0)"
+      i = i + 1
+    elseif cmd == "continue" then
+      out[#out+1] = pad .. "error('__CONTINUE__', 0)"
+      i = i + 1
+    elseif cmd == "endfunction" or cmd == "endmacro" or cmd == "endif" or cmd == "endforeach" or cmd == "endwhile" or cmd == "else" or cmd == "elseif" or cmd == "endblock" then
+      _ts_fail()
+    else
+
+      out[#out+1] = pad .. "__dispatch(" .. _ts_lua_str(cmd) .. ", " .. _ts_args_expr(node.args, node.qflags, node) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ", " .. _ts_lua_str(node.orig) .. ")"
+      i = i + 1
+    end
+  end
+end
+local function _transpile_nodes(nodes, path)
+  local key = tostring(path)
+  local hit = _transpile_cache[key]
+  if hit ~= nil then
+    if hit == false then return nil end
+    _transpile_stats.hit = _transpile_stats.hit + 1
+    return hit
+  end
+  _transpile_stats.miss = _transpile_stats.miss + 1
+  local out = {}
+  local okc, res = pcall(_ts_emit_range, nodes, 1, #nodes, 0, out)
+  if not okc and os.getenv("CFAKE_DEBUG_TRANSPILE") then io.stderr:write("TSBAIL path=" .. tostring(path) .. " res=" .. tostring(type(res) == "table" and ((res.line or "?") .. (res.chain or "")) or res) .. "\n") end
+  if not okc then
+    _transpile_stats.bail = _transpile_stats.bail + 1
+    _transpile_cache[key] = false
+    return nil
+  end
+  local body = table.concat(out, "\n")
+  local chunk_src = "local __set, __get, __env, __q, __split, __cond, __dispatch, __loop_setup, __loop_restore, __range_int, __foreach_error, __flatten, __flatten_legacy, __listvar, __push_dir_scope, __pop_dir_scope, __save_policies, __restore_policies, __save_functions, __restore_functions, __macro_enter, __macro_exit, __fn_enter, __fn_exit, functions = ..." .. "\n" .. body .. "\nreturn true\n"
+  if os.getenv("CFAKE_DEBUG_TRANSPILE") then io.stderr:write("TSCHUNK src=\n" .. chunk_src .. "\nTSCHUNK-END\n") end
+  local fn, lerr = load(chunk_src, "@" .. tostring(path))
+  if not fn and os.getenv("CFAKE_DEBUG_TRANSPILE") then io.stderr:write("TSLOADFAIL path=" .. tostring(path) .. " err=" .. tostring(lerr) .. "\n") end
+  if not fn then
+    _transpile_stats.bail = _transpile_stats.bail + 1
+    _transpile_cache[key] = false
+    return nil
+  end
+  _transpile_cache[key] = fn
+  return fn
+end
+local function _transpile_enabled()
+  local v = os.getenv("CFAKE_TRANSPILE")
+  if v == "0" then return false end
+  return true
+end
+-- Runtime helpers passed to transpiled chunks as varargs.
+local _ts_loop_snaps = {}
+local function _ts_flatten(tbl)
+  local out = {}
+  for _, it in ipairs(tbl) do
+    if type(it) == "table" and rawget(it, "__quoted") then
+      out[#out+1] = it[1] ~= nil and tostring(it[1]) or ""
+    elseif type(it) == "table" then
+      for _, v in ipairs(it) do if tostring(v) ~= "\001EMPTY\001" then out[#out+1] = tostring(v) end end
+    else
+      if tostring(it) ~= "\001EMPTY\001" then out[#out+1] = tostring(it) end
+    end
+  end
+  return out
+end
+local function _ts_listvar(name)
+  return list_of(get_var(tostring(name == nil and "" or name)))
+end
+local function _ts_flatten_legacy(tbl)
+  local out = {}
+  for _, it in ipairs(tbl) do
+    if type(it) == "table" and rawget(it, "__quoted") then
+      out[#out+1] = it[1] ~= nil and tostring(it[1]) or ""
+    elseif type(it) == "table" then
+      for _, v in ipairs(it) do local _sv = tostring(v); if _sv ~= "" and _sv ~= "\001EMPTY\001" then out[#out+1] = _sv end end
+    else
+      local _sv = tostring(it)
+      if _sv ~= "" and _sv ~= "\001EMPTY\001" then out[#out+1] = _sv end
+    end
+  end
+  return out
+end
+local function _ts_split1(v)
+  if type(v) == "table" then return v end
+  v = tostring(v == nil and "" or v)
+  if v == "" then return {"\001EMPTY\001"} end
+  if not v:find(";", 1, true) then return {v} end
+  -- split on plain ; outside genex, \; becomes literal ;
+  local out = {}; local cur = ""; local depth = 0
+  local i = 1; local n = #v
+  while i <= n do
+    local ch = v:sub(i, i)
+    local nx = v:sub(i + 1, i + 1)
+    if ch == "$" and nx == "<" then depth = depth + 1; cur = cur .. "$<"; i = i + 2
+    elseif ch == ">" and depth > 0 then depth = depth - 1; cur = cur .. ch; i = i + 1
+    elseif ch == "\\" and nx == ";" and depth == 0 then cur = cur .. ";"; i = i + 2
+    elseif ch == ";" and depth == 0 then out[#out+1] = cur; cur = ""; i = i + 1
+    else cur = cur .. ch; i = i + 1 end
+  end
+  out[#out+1] = cur
+  if #out > 1 and out[1] == "" then table.remove(out, 1) end
+  if #out > 1 and out[#out] == "" then out[#out] = nil end
+  if v ~= "" and #out == 0 then out[1] = "" end
+  return out
+end
+local function _ts_q(v)
+  return tostring(v == nil and "" or v)
+end
+local function _ts_cond(tbl, file, line)
+  local flat = _ts_flatten(tbl)
+  local eflags = {}
+  -- qflags: transpiled chunks lose per-arg quoted flags after flatten.
+  -- Rebuild: quoted args were passed through __q as plain strings.
+  -- eval_condition needs qflags only for operator-vs-value decisions.
+  -- The chunk marks quoted args by wrapping in a one-element table {v}
+  -- via __q? No: __q returns plain string to keep fast path. Here we
+  -- treat all as unquoted except tokens that came from literals with
+  -- no expansion: those carry no ${} in source text, so unquoted
+  -- treatment matches (an unquoted literal STREQUAL stays an operator).
+  -- Quoted literals that spell operators need quoted=true. The chunk
+  -- encodes them through __cond_q wrapper below via table marks:
+  -- __q returns {v, __quoted=true} table instead. See _ts_q2.
+  return eval_condition(flat, nil)
+end
+local function _ts_qmarked(v)
+  return {tostring(v == nil and "" or v), __quoted = true}
+end
+local function _ts_cond_marked(tbl, file, line)
+  local flat = {}; local eflags = {}
+  for _, it in ipairs(tbl) do
+    if type(it) == "table" and rawget(it, "__quoted") then
+      flat[#flat+1] = it[1]; eflags[#flat] = true
+    elseif type(it) == "table" then
+      for _, v in ipairs(it) do if v ~= "\001EMPTY\001" then flat[#flat+1] = v; eflags[#flat] = false end end
+    else
+      if it ~= "\001EMPTY\001" then flat[#flat+1] = it; eflags[#flat] = false end
+    end
+  end
+  S._cur_node = {file = file, line = line, orig = "if"}
+  return eval_condition(flat, eflags)
+end
+local function _ts_dispatch(cmd, tbl, file, line, orig)
+  local flat = {}
+  for _, it in ipairs(tbl) do
+    if type(it) == "table" and rawget(it, "__quoted") then
+      flat[#flat+1] = it[1]
+    elseif type(it) == "table" then
+      for _, v in ipairs(it) do flat[#flat+1] = v end
+    else
+      flat[#flat+1] = it
+    end
+  end
+  -- drop empties from unquoted only? Executor keeps pieces from split;
+  -- quoted empties kept above. Unquoted empty expansion yields {} from
+  -- _ts_split1("") so no empty arg appears. Matching.
+  if cmd ~= "set" and cmd ~= "list" then
+    for _fi = 1, #flat do if flat[_fi] == "\001EMPTY\001" then flat[_fi] = "" end end
+  end
+  S._prof_counts.cmds = S._prof_counts.cmds + 1
+  S._cur_node = {file = file, line = line, orig = orig}
+  local fn = commands[cmd] or functions[cmd]
+  if fn and not commands[cmd] then
+    for _fi = 1, #flat do if flat[_fi] == "\001EMPTY\001" then flat[_fi] = "" end end
+  end
+  if fn and commands[cmd] then
+    local _dok, _dres = pcall(commands[cmd], flat, S._cur_node)
+    if not _dok and (tostring(_dres):find("__CONTINUE__$") or tostring(_dres):find("__BREAK__$")) then error(_dres, 0) end
+    if not _dok and tostring(_dres) ~= "__MATH_ERROR__" then error(_dres, 0) end
+    return
+  end
+  if fn then
+    if fn.transpiled and fn.body then
+      local _ok, _res = pcall(fn.body, flat, S._cur_node)
+      if not _ok and (tostring(_res):find("__CONTINUE__$") or tostring(_res):find("__BREAK__$")) then error(_res, 0) end
+      if not _ok and not tostring(_res):find("__RETURN__", 1, true) then
+        local _rs = tostring(_res)
+        if _rs:find("CMake Error at ", 1, true) then
+          local _frame = "\n  " .. basename(tostring(file)) .. ":" .. tostring(line) .. " (" .. tostring(orig) .. ")"
+          if _rs:find("Call Stack", 1, true) then _rs = _rs .. _frame else _rs = _rs .. "\nCall Stack (most recent call first):" .. _frame end
+          error(_rs, 0)
+        else error(_res) end
+      end
+      return
+    end
+    -- interpreted function/macro: route through executor machinery by
+    -- simulating the call the same way do_execute_nodes does.
+    local f = fn
+    local saved = {}
+    local push_scope = not f.is_macro
+    if push_scope then scopes[#scopes+1] = _scope_new(true) end
+    local sc = cur_scope()
+    if not f.is_macro then
+      local _defnode = f.defnode or (f.nodes and f.nodes[f.lo - 1])
+      _scope_set(sc, "CMAKE_CURRENT_FUNCTION", f.name)
+      if _defnode then
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_FILE", _defnode.file)
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_DIR", dirname(tostring(_defnode.file)))
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_LINE", tostring(_defnode.line))
+      end
+    end
+    if f.is_macro then
+      local function _msnap(_nm) return {had = _scope_has_own(sc, _nm), val = sc[_nm]} end
+      for _, pname in ipairs(f.params) do saved[pname] = _msnap(pname) end
+      saved["ARGC"] = _msnap("ARGC"); saved["ARGV"] = _msnap("ARGV"); saved["ARGN"] = _msnap("ARGN")
+      for _ai2 = 0, #flat - 1 do saved["ARGV" .. _ai2] = _msnap("ARGV" .. _ai2) end
+      saved["ARGV0"] = _msnap("ARGV0")
+    end
+    for idx, pname in ipairs(f.params) do _scope_set(sc, pname, flat[idx]) end
+    local _macro_frame = nil
+    if f.is_macro then
+      _macro_frame = {}
+      for idx, pname in ipairs(f.params) do _macro_frame[pname] = flat[idx] end
+      S._macro_bindings = S._macro_bindings or {}
+      S._macro_bindings[#S._macro_bindings+1] = _macro_frame
+    end
+    local _saved_mb = nil
+    if not f.is_macro and S._macro_bindings and #S._macro_bindings > 0 then
+      _saved_mb = S._macro_bindings; S._macro_bindings = {}
+    end
+    _scope_set(sc, "ARGC", tostring(#flat))
+    _scope_set(sc, "ARGV", table.concat(flat, ";"))
+    for _ai2 = 0, #flat - 1 do _scope_set(sc, "ARGV" .. _ai2, flat[_ai2 + 1] or "") end
+    local rest = {}
+    for k = #f.params + 1, #flat do rest[#rest+1] = flat[k] end
+    _scope_set(sc, "ARGN", table.concat(rest, ";"))
+    _scope_set(sc, "ARGV0", flat[1] or "")
+    S._call_stack = S._call_stack or {}
+    S._call_stack[#S._call_stack+1] = S._cur_node
+    S._argv_stack = S._argv_stack or {}
+    S._argv_stack[#S._argv_stack+1] = {argc = #flat, argv = flat}
+    if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
+    local _saved_fds = S._fn_dir_scope
+    if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
+    local ok, res
+    if f.transpiled and f.body then ok, res = pcall(f.body, flat, S._cur_node) else ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
+    S._fn_dir_scope = _saved_fds
+    if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
+    if _saved_mb then S._macro_bindings = _saved_mb end
+    if _macro_frame and S._macro_bindings then S._macro_bindings[#S._macro_bindings] = nil end
+    S._argv_stack[#S._argv_stack] = nil
+    S._call_stack[#S._call_stack] = nil
+    if f.is_macro and saved then
+      local _msc = cur_scope()
+      for _idx2, _pn2 in ipairs(f.params) do
+        if flat[_idx2] ~= _pn2 then
+          local _sv = saved[_pn2]
+          if _sv then if _sv.had then _scope_set(_msc, _pn2, _sv.val) else _scope_del(_msc, _pn2) end end
+        end
+      end
+      for _k, _sv in pairs(saved) do
+        if _k == "ARGC" or _k == "ARGV" or _k == "ARGN" or _k == "ARGV0" or _k:match("^ARGV%d+$") then
+          if _sv.had then _scope_set(_msc, _k, _sv.val) else _scope_del(_msc, _k) end
+        end
+      end
+    end
+    if push_scope then table.remove(scopes) end
+    if not ok then
+      if tostring(res):find("__CONTINUE__$") or tostring(res):find("__BREAK__$") then
+        error(res, 0)
+      elseif tostring(res):find("__RETURN__", 1, true) then
+        if f.is_macro then error(tostring(res), 0) end
+      else error(res, 0) end
+    end
+    return
+  end
+  -- unknown command fallback mirrors executor tail (noop table + error)
+  local noop = {cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
+    define_property=1, get_directory_property=1, set_directory_properties=1,
+    variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1,
+    include_regular_expression=1, include_guard=1, mark_as_advanced=1}
+  if cmd == "configure_package_config_file" then
+    local input, output = flat[1], flat[2]
+    if input and input:sub(1,1) ~= "/" and not file_exists(input) then
+      local cand = cur_dir().src .. "/" .. input
+      if file_exists(cand) then input = cand end
+    end
+    if output and output:sub(1,1) ~= "/" then output = cur_dir().bin .. "/" .. output end
+    local data = read_all(input)
+    if not data then fatal("configure_package_config_file: input file not found: " .. tostring(input)) end
+    if data then
+      for k = 3, #flat do
+        if flat[k] == "PATH_VARS" then
+          local _relmode = false
+          for _k2 = 3, #flat do if flat[_k2] == "PACKAGE_RELATIVE" then _relmode = true end end
+          for m = k + 1, #flat do if flat[m] == "INSTALL_DESTINATION" or flat[m] == "@ONLY" or flat[m] == "NO_SET_AND_CHECK_MACRO" or flat[m] == "NO_CHECK_REQUIRED_COMPONENTS_MACRO" or flat[m] == "PACKAGE_RELATIVE" then break end
+            local _pv = get_var(flat[m]) or ""
+            if _relmode then
+              local _pfx = get_var("CMAKE_INSTALL_PREFIX") or ""
+              if _pfx ~= "" and _pv:sub(1, #_pfx + 1) == _pfx .. "/" then _pv = _pv:sub(#_pfx + 2) end
+            elseif _pv ~= "" and _pv:sub(1,1) ~= "/" and _pv:sub(1,2) ~= "$" then
+              _pv = "${PACKAGE_PREFIX_DIR}/" .. _pv:gsub("^/+", "")
+            end
+            set_var("PACKAGE_" .. flat[m], _pv) end
+        end
+      end
+      write_all(output, substitute_config(data, true))
+      gen_headers[#gen_headers+1] = tostring(output)
+    end
+    return
+  elseif cmd == "write_basic_package_version_file" then
+    local outfile = flat[1]; local ver = ""
+    for k = 2, #flat do if flat[k] == "VERSION" then ver = flat[k+1] end end
+    if ver == "" then ver = get_var("PROJECT_VERSION") or "" end
+    local body = 'set(PACKAGE_VERSION "' .. ver .. '")\n'
+      .. 'if("${PACKAGE_VERSION}" VERSION_LESS "${PACKAGE_FIND_VERSION}")\n  set(PACKAGE_VERSION_COMPATIBLE FALSE)\nelse()\n  set(PACKAGE_VERSION_COMPATIBLE TRUE)\n  if("${PACKAGE_VERSION}" VERSION_EQUAL "${PACKAGE_FIND_VERSION}")\n    set(PACKAGE_VERSION_EXACT TRUE)\n  endif()\nendif()\n'
+    write_all(outfile, body)
+    return
+  elseif cmd == "cmake_host_system_information" then
+    local _resvar, _query = nil, nil
+    for _hi = 1, #flat do
+      if flat[_hi] == "RESULT" then _resvar = flat[_hi + 1]
+      elseif flat[_hi] == "QUERY" then _query = flat[_hi + 1] end
+    end
+    local _q = tostring(_query or ""):upper()
+    local _val = nil
+    if _q == "HAS_SSE2" then
+      local _h = io.popen("grep -qm1 sse2 /proc/cpuinfo 2>/dev/null && echo 1 || echo 0")
+      _val = _h and (_h:read("*l") or "0") or "0"; if _h then _h:close() end
+    elseif _q == "HAS_SSE" then
+      local _h = io.popen("grep -qm1 sse /proc/cpuinfo 2>/dev/null && echo 1 || echo 0")
+      _val = _h and (_h:read("*l") or "0") or "0"; if _h then _h:close() end
+    elseif _q == "HOSTNAME" then
+      local _h = io.popen("hostname 2>/dev/null")
+      _val = _h and (_h:read("*l") or "") or ""; if _h then _h:close() end
+    elseif _q == "OS_NAME" then _val = get_var("CMAKE_HOST_SYSTEM_NAME") or "Linux"
+    elseif _q == "OS_RELEASE" then _val = get_var("CMAKE_HOST_SYSTEM_VERSION") or ""
+    elseif _q == "OS_VERSION" then _val = get_var("CMAKE_HOST_SYSTEM_VERSION") or ""
+    elseif _q == "PROCESSOR_DESCRIPTION" then _val = get_var("CMAKE_HOST_SYSTEM_PROCESSOR") or ""
+    elseif _q == "PROCESSOR_NAME" then _val = get_var("CMAKE_HOST_SYSTEM_PROCESSOR") or ""
+    elseif _q == "NUMBER_OF_LOGICAL_CORES" or _q == "NUMBER_OF_PHYSICAL_CORES" then
+      local _h = io.popen("nproc 2>/dev/null")
+      _val = _h and (_h:read("*l") or "1") or "1"; if _h then _h:close() end
+      _val = tostring(_val):gsub("%s+$", "")
+    elseif _q == "TOTAL_PHYSICAL_MEMORY" then _val = "0"
+    elseif _q == "AVAILABLE_PHYSICAL_MEMORY" then _val = "0"
+    elseif _q == "TOTAL_VIRTUAL_MEMORY" then _val = "0"
+    elseif _q == "AVAILABLE_VIRTUAL_MEMORY" then _val = "0"
+    else _val = ""
+    end
+    if _resvar then set_var(tostring(_resvar), tostring(_val or "")) end
+    return
+  elseif cmd == "cmake_language" then
+    error("__TS_FALLBACK__")
+  end
+  if noop[cmd] then return end
+  error("cfake: unknown command '" .. tostring(orig) .. "' at " .. tostring(file) .. ":" .. tostring(line))
+end
+local _ts_run_nodes
+_G._ts_exec_file = function(nodes, path)
+  local _tr = _ts_run_nodes(nodes, path)
+  if _tr ~= nil then return true, nil end
+  return pcall(do_execute_nodes, nodes, 1, #nodes)
+end
+_ts_run_nodes = function(nodes, path)
+  if not _transpile_enabled() then return nil end
+  local fn = _transpile_nodes(nodes, path)
+  if not fn then return nil end
+  local _get_env2 = function(k) return os.getenv(k) or "" end
+  local _ts_get = function(n)
+    if S._macro_bindings and #S._macro_bindings > 0 then
+      local _topf = S._macro_bindings[#S._macro_bindings]
+      local _tv = _topf[n]
+      if _tv ~= nil then return tostring(_tv) end
+      for _fi = #S._macro_bindings - 1, 1, -1 do
+        local _fv = S._macro_bindings[_fi][n]
+        if _fv ~= nil then return tostring(_fv) end
+      end
+    end
+    local v = get_var(n); if v == nil then return "" end; return tostring(v)
+  end
+  local ok, res = pcall(fn, set_var, _ts_get, _get_env2, _ts_qmarked, _ts_split1, _ts_cond_marked, _ts_dispatch,
+    function(name)
+      local cs = cur_scope()
+      _ts_loop_snaps[name] = _ts_loop_snaps[name] or {}
+      local _stk = _ts_loop_snaps[name]
+      _stk[#_stk+1] = {had = _scope_has_own(cs, name), val = cs[name], visible = get_var(name)}
+    end,
+    function(name)
+      local _stk = _ts_loop_snaps[name]
+      if not _stk or #_stk == 0 then return end
+      local snap = _stk[#_stk]
+      _stk[#_stk] = nil
+      if #_stk == 0 then _ts_loop_snaps[name] = nil end
+      if policy_old("CMP0124") then
+        _scope_set(cur_scope(), name, snap.visible ~= nil and snap.visible or "")
+      elseif snap.had then
+        _scope_set(cur_scope(), name, snap.val)
+      else
+        _scope_set(cur_scope(), name, _UNDEF)
+      end
+    end,
+    function(tok, file, line)
+      local _n = tonumber(tok)
+      if _n == nil or not tostring(tok):match("^-?%d+$") then
+        error("CMake Error at " .. basename(tostring(file)) .. ":" .. tostring(line) .. " (foreach):\n  foreach Invalid integer: '" .. tostring(tok) .. "'", 0)
+      end
+      if #tostring(tok):gsub("^%-", "") > 10 then
+        error("CMake Error at " .. basename(tostring(file)) .. ":" .. tostring(line) .. " (foreach):\n  foreach Integer out of range: '" .. tostring(tok) .. "'", 0)
+      end
+      return math.floor(_n)
+    end,
+    function(file, line, msg)
+      error("CMake Error at " .. basename(tostring(file)) .. ":" .. tostring(line) .. " (foreach):\n  " .. msg, 0)
+    end,
+    _ts_flatten, _ts_flatten_legacy, _ts_listvar,
+    function()
+      scopes[#scopes+1] = _scope_new(false)
+    end,
+    function(propagate)
+      local par = scopes[#scopes - 1]
+      if par then
+        for _, _vn in ipairs(propagate or {}) do
+          local _vv = _scope_visible(_vn)
+          if _vv ~= nil then _scope_set(par, _vn, _vv) else _scope_del(par, _vn) end
+        end
+      end
+      table.remove(scopes)
+    end,
+    function()
+      local s = {}; for _k, _v in pairs(policy_states) do s[_k] = _v end; return s
+    end,
+    function(s) policy_states = s end,
+    function()
+      local s = {}; for _k, _v in pairs(functions) do s[_k] = _v end; return s
+    end,
+    function(s)
+      for _k in pairs(functions) do if s[_k] == nil then functions[_k] = nil end end
+      for _k, _v in pairs(s) do functions[_k] = _v end
+    end,
+    function(decl, eargs)
+      local sc = cur_scope()
+      local saved = {}
+      local function _msnap(_nm) return {had = _scope_has_own(sc, _nm), val = sc[_nm]} end
+      for _, pname in ipairs(decl.params) do saved[pname] = _msnap(pname) end
+      saved["ARGC"] = _msnap("ARGC"); saved["ARGV"] = _msnap("ARGV"); saved["ARGN"] = _msnap("ARGN")
+      for _ai2 = 0, #eargs - 1 do saved["ARGV" .. _ai2] = _msnap("ARGV" .. _ai2) end
+      saved["ARGV0"] = _msnap("ARGV0")
+      S._ts_macro_stack = S._ts_macro_stack or {}
+      S._ts_macro_stack[#S._ts_macro_stack+1] = {decl = decl, saved = saved}
+      for idx, pname in ipairs(decl.params) do _scope_set(sc, pname, eargs[idx]) end
+      local frame = {}
+      for idx, pname in ipairs(decl.params) do frame[pname] = eargs[idx] end
+      S._macro_bindings = S._macro_bindings or {}
+      S._macro_bindings[#S._macro_bindings+1] = frame
+      _scope_set(sc, "ARGC", tostring(#eargs))
+      _scope_set(sc, "ARGV", table.concat(eargs, ";"))
+      for _ai2 = 0, #eargs - 1 do _scope_set(sc, "ARGV" .. _ai2, eargs[_ai2 + 1] or "") end
+      local rest = {}
+      for k = #decl.params + 1, #eargs do rest[#rest+1] = eargs[k] end
+      _scope_set(sc, "ARGN", table.concat(rest, ";"))
+      _scope_set(sc, "ARGV0", eargs[1] or "")
+      S._macro_depth = (S._macro_depth or 0) + 1
+    end,
+    function(decl, eargs)
+      S._macro_depth = (S._macro_depth or 1) - 1
+      if S._macro_bindings then S._macro_bindings[#S._macro_bindings] = nil end
+      local sc = cur_scope()
+      local _rent = S._ts_macro_stack and S._ts_macro_stack[#S._ts_macro_stack]
+      if _rent then S._ts_macro_stack[#S._ts_macro_stack] = nil end
+      local saved = _rent and _rent.saved or decl._saved
+      if saved then
+        for _idx2, _pn2 in ipairs(decl.params) do
+          if eargs[_idx2] ~= _pn2 then
+            local _sv = saved[_pn2]
+            if _sv then if _sv.had then _scope_set(sc, _pn2, _sv.val) else _scope_del(sc, _pn2) end end
+          end
+        end
+        for _k, _sv in pairs(saved) do
+          if _k == "ARGC" or _k == "ARGV" or _k == "ARGN" or _k == "ARGV0" or _k:match("^ARGV%d+$") then
+            if _sv.had then _scope_set(sc, _k, _sv.val) else _scope_del(sc, _k) end
+          end
+        end
+      end
+    end,
+    function(fname, decl, eargs, node)
+      local _saved_mb0 = nil
+      if S._macro_bindings and #S._macro_bindings > 0 then _saved_mb0 = S._macro_bindings; S._macro_bindings = {} end
+      scopes[#scopes+1] = _scope_new(true)
+      local sc = cur_scope()
+      for idx, pname in ipairs(decl.params) do _scope_set(sc, pname, eargs[idx]) end
+      _scope_set(sc, "ARGC", tostring(#eargs))
+      _scope_set(sc, "ARGV", table.concat(eargs, ";"))
+      for _ai2 = 0, #eargs - 1 do _scope_set(sc, "ARGV" .. _ai2, eargs[_ai2 + 1] or "") end
+      local rest = {}
+      for k = #decl.params + 1, #eargs do rest[#rest+1] = eargs[k] end
+      _scope_set(sc, "ARGN", table.concat(rest, ";"))
+      _scope_set(sc, "ARGV0", eargs[1] or "")
+      local _defnode = decl._defnode
+      _scope_set(sc, "CMAKE_CURRENT_FUNCTION", fname)
+      if _defnode then
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_FILE", _defnode.file)
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_DIR", dirname(tostring(_defnode.file)))
+        _scope_set(sc, "CMAKE_CURRENT_FUNCTION_LIST_LINE", tostring(_defnode.line))
+      end
+      S._call_stack = S._call_stack or {}
+      S._call_stack[#S._call_stack+1] = node
+      S._argv_stack = S._argv_stack or {}
+      S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
+      S._ts_fn_stack = S._ts_fn_stack or {}
+      S._ts_fn_stack[#S._ts_fn_stack+1] = {prev = S._fn_dir_scope, idx = #scopes - 1, saved_mb = _saved_mb0}
+      S._fn_dir_scope = #scopes - 1
+    end,
+    function(decl)
+      local _rent2 = S._ts_fn_stack and S._ts_fn_stack[#S._ts_fn_stack]
+      if _rent2 and _rent2.saved_mb ~= nil then S._macro_bindings = _rent2.saved_mb end
+      if _rent2 then S._ts_fn_stack[#S._ts_fn_stack] = nil; S._fn_dir_scope = _rent2.prev elseif decl and decl._saved_fds and decl._saved_fds > 1 then S._fn_dir_scope = decl._saved_fds - 1 else S._fn_dir_scope = nil end
+      S._argv_stack[#S._argv_stack] = nil
+      S._call_stack[#S._call_stack] = nil
+      table.remove(scopes)
+    end,
+    functions)
+  if not ok then
+    if tostring(res):find("__RETURN__$") then return true end
+    if tostring(res):find("__TS_FALLBACK__", 1, true) then
+      return nil
+    end
+    error(res, 0)
+  end
+  return true
+end
+S._transpile_run_nodes = _ts_run_nodes
+end
+
+
+reg("cmake_language", function(eargs, node)
+          local _cl1 = tostring(eargs[1] or ""):upper()
+          local _cl2 = tostring(eargs[2] or ""):upper()
+          if _cl1 == "DEFER" and _cl2 == "CALL" then
+            -- DEFER [DIRECTORY dir] CALL command [args...]
+            local _di = 3
+            local _ddir = nil
+            local _dargs = {}
+            if _cl1 == "DEFER" and tostring(eargs[3] or ""):upper() == "DIRECTORY" then
+              _ddir = tostring(eargs[4] or "")
+              _di = 5
+            end
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG cmd=[" .. tostring(eargs[_di] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. " scope_cur=" .. tostring(get_var("CMAKE_CURRENT_SOURCE_DIR")) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
+            local _dcmd = tostring(eargs[_di] or ""):lower()
+            for _k = _di + 1, #eargs do _dargs[#_dargs+1] = eargs[_k] end
+            local _dfn = functions[_dcmd] or commands[_dcmd]
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG2 cmd=[" .. tostring(eargs[_di] or "") .. "] fn=" .. tostring(_dfn and (_dfn.name or type(_dfn))) .. "\n") end
+            if _dfn then
+              -- Resolve target directory record for DIRECTORy form.
+              local _tdir = cur_dir()
+              if _ddir and _ddir ~= "" then
+                local _found = nil
+                for _, _dr in ipairs(dir_stack) do
+                  if _dr.src == _ddir then _found = _dr; break end
+                end
+                _tdir = _found or _tdir
+              end
+              local _drec = {src = _tdir.src, bin = _tdir.bin, defines = _tdir.defines, includes = _tdir.includes, link_libs = _tdir.link_libs, compile_opts = _tdir.compile_opts, link_opts = _tdir.link_opts, linkdirs = _tdir.linkdirs, dir_props = _tdir.dir_props}
+              deferred_calls[#deferred_calls+1] = {fn = _dfn, args = _dargs, is_macro = (functions[_dcmd] and functions[_dcmd].is_macro) or false, dir = _drec, scope = cur_scope()}
+            end
+          elseif _cl1 == "CALL" then
+            local _ccmd = tostring(eargs[2] or ""):lower()
+            local _cargs = {}
+            for _k = 3, #eargs do _cargs[#_cargs+1] = eargs[_k] end
+            local _cfn = functions[_ccmd]
+            if _cfn then
+              if _cfn.is_macro then
+                local _saved2 = {}
+                local _sc2 = cur_scope()
+                for _, _pn in ipairs(_cfn.params) do _saved2[_pn] = {had = _sc2[_pn] ~= nil, val = _sc2[_pn]} end
+                for _idx3, _pn in ipairs(_cfn.params) do _sc2[_pn] = _cargs[_idx3] end
+                local _mframe = {}
+                for _idx3, _pn in ipairs(_cfn.params) do _mframe[_pn] = _cargs[_idx3] end
+                S._macro_bindings = S._macro_bindings or {}
+                S._macro_bindings[#S._macro_bindings+1] = _mframe
+                S._macro_depth = (S._macro_depth or 0) + 1
+                local _ok3, _res3
+                if _cfn.transpiled and _cfn.body then _ok3, _res3 = pcall(_cfn.body, _cargs, node) else _ok3, _res3 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi) end
+                S._macro_depth = (S._macro_depth or 1) - 1
+                S._macro_bindings[#S._macro_bindings] = nil
+                for _pn, _sv in pairs(_saved2) do
+                  if _cargs[_pn] ~= _pn then
+                    if _sv.had then _sc2[_pn] = _sv.val else _sc2[_pn] = nil end
+                  end
+                end
+                if not _ok3 and not tostring(_res3):find("__RETURN__", 1, true) then error(_res3) end
+              else
+                scopes[#scopes+1] = _scope_new(true)
+                local _sc3 = cur_scope()
+                for _idx3, _pn in ipairs(_cfn.params) do _scope_set(_sc3, _pn, _cargs[_idx3]) end
+                _scope_set(_sc3, "ARGC", tostring(#_cargs))
+                _scope_set(_sc3, "ARGV", table.concat(_cargs, ";"))
+                for _ai3 = 0, #_cargs - 1 do _scope_set(_sc3, "ARGV" .. _ai3, _cargs[_ai3 + 1] or "") end
+                local _rest3 = {}
+                for _k3 = #_cfn.params + 1, #_cargs do _rest3[#_rest3+1] = _cargs[_k3] end
+                _scope_set(_sc3, "ARGN", table.concat(_rest3, ";"))
+                local _savedfb = S._fn_dir_scope
+                S._fn_dir_scope = #scopes - 1
+                local _ok4, _res4
+                if _cfn.transpiled and _cfn.body then _ok4, _res4 = pcall(_cfn.body, _cargs, node) else _ok4, _res4 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi) end
+                S._fn_dir_scope = _savedfb
+                table.remove(scopes)
+                if not _ok4 and not tostring(_res4):find("__RETURN__", 1, true) then error(_res4) end
+              end
+            elseif commands[_ccmd] then
+              local _ok5, _res5 = pcall(commands[_ccmd], _cargs, node)
+              if not _ok5 then error(_res5) end
+            end
+          elseif _cl1 == "EVAL" then
+            if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE eval-code=[" .. tostring(eargs[3] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. "\n") end
+            local _code = nil
+            for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
+            if _code ~= nil then
+              S._eval_counter = (S._eval_counter or 0) + 1
+              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
+              do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
+              local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
+              read_cache_invalidate(_tmp)
+              local _enodes = parse_file(_tmp)
+              local _eok, _eres = _ts_exec_file(_enodes, _tmp)
+              if not _eok and not tostring(_eres):find("__RETURN__", 1, true) then error(_eres) end
+            end
+          end
+
+end)
+
 do_execute_nodes = function(nodes, lo, hi)
   local i = lo
   local _gc_tick = 0
@@ -5995,7 +7035,8 @@ do_execute_nodes = function(nodes, lo, hi)
           -- (upstream list expansion). Quoted empties stay one argument.
           -- Track remapped qflags alongside so indices stay aligned.
           for _ai, a in ipairs(seg.cond) do
-            local _exp = restore_protected(expand_vars(tostring(a)))
+            local _bracket = seg.qflags and seg.qflags[_ai] == "bracket"
+            local _exp = _bracket and tostring(a) or restore_protected(expand_vars(tostring(a)))
             local _quoted = seg.qflags and seg.qflags[_ai]
             if _exp == "" and not _quoted then
               -- drop empty unquoted expansion entirely
@@ -6158,10 +7199,18 @@ do_execute_nodes = function(nodes, lo, hi)
         local seq = {}
         for _, s in ipairs(sections) do
           if s.mode == "ITEMS" then
-            for _, _tk in ipairs(s.toks) do
+            for _ti, _tk in ipairs(s.toks) do
               local _ex = expand_vars(tostring(_tk))
-              for _, _part in ipairs(list_of(_ex)) do if _part ~= "" then seq[#seq+1] = _part end end
-              if _ex == "" then seq[#seq+1] = "" end
+              local _qidx = nil
+              for _k2 = in_idx + 1, #node.args do
+                if node.args[_k2] == _tk then _qidx = _k2; break end
+              end
+              local _quoted_tok = _qidx ~= nil and node.qflags and node.qflags[_qidx]
+              if _ex == "" then
+                if _quoted_tok then seq[#seq+1] = "" end
+              else
+                for _, _part in ipairs(list_of(_ex)) do if _part ~= "" then seq[#seq+1] = _part end end
+              end
             end
           elseif s.mode == "LISTS" then
             for _, _tk in ipairs(s.toks) do
@@ -6188,7 +7237,8 @@ do_execute_nodes = function(nodes, lo, hi)
         goto continue_foreach
       else
         for k = 2, #node.args do
-          local v = restore_protected(expand_vars(tostring(node.args[k])))
+          local _bracket = node.qflags and node.qflags[k] == "bracket"
+          local v = _bracket and tostring(node.args[k]) or restore_protected(expand_vars(tostring(node.args[k])))
           local _quoted = node.qflags and node.qflags[k]
           if _quoted then
             items[#items+1] = {v}
@@ -6306,7 +7356,8 @@ do_execute_nodes = function(nodes, lo, hi)
         local eargs = {}
         local eflags = {}
         for _ai, a in ipairs(node.args) do
-          local _exp = expand_vars(restore_protected(tostring(a)))
+          local _bracket = node.qflags and node.qflags[_ai] == "bracket"
+          local _exp = _bracket and tostring(a) or expand_vars(restore_protected(tostring(a)))
           local _quoted = node.qflags and node.qflags[_ai]
           if _exp == "" and not _quoted then
             -- drop empty unquoted expansion entirely
@@ -6361,7 +7412,9 @@ do_execute_nodes = function(nodes, lo, hi)
       for _ai, a in ipairs(node.args) do
         -- Unquoted parens reach ordinary commands as arguments.
         -- Only if, elseif and while consume parens as grouping.
-          if node.qflags and node.qflags[_ai] then
+          if node.qflags and node.qflags[_ai] == "bracket" then
+            eargs[#eargs+1] = tostring(a)
+          elseif node.qflags and node.qflags[_ai] then
             eargs[#eargs+1] = restore_protected(expand_vars(tostring(a)))
           else
           local expanded = expand_vars(tostring(a))
@@ -6381,6 +7434,9 @@ do_execute_nodes = function(nodes, lo, hi)
             else cur = cur .. ch; i2 = i2 + 1 end
           end
           flush_piece()
+          if expanded == "" then
+            eargs[#eargs+1] = "\001EMPTY\001"
+          end
           if expanded ~= "" then
             -- drop single leading/trailing empty pieces from boundary separators; keep interior empties
             if #_pieces > 1 and _pieces[1] == "" then table.remove(_pieces, 1) end
@@ -6392,6 +7448,9 @@ do_execute_nodes = function(nodes, lo, hi)
       if _ep2_on then _prof_acc("expand_tok", _t_exp0) end
       local _t_call0 = _ep2_on and os.clock() or 0
       -- dispatch
+      if cmd ~= "set" and cmd ~= "list" then
+        for _ei = 1, #eargs do if eargs[_ei] == "\001EMPTY\001" then eargs[_ei] = "" end end
+      end
       S._prof_counts.cmds = S._prof_counts.cmds + 1
       S._cur_node = node
       local fn = commands[cmd] or functions[cmd]
@@ -6399,7 +7458,10 @@ do_execute_nodes = function(nodes, lo, hi)
         local _dok, _dres = pcall(commands[cmd], eargs, node)
         if not _dok and tostring(_dres) ~= "__MATH_ERROR__" then error(_dres, 0) end
       elseif fn then
-        -- user function/macro call
+        -- user function/macro call: an unquoted empty expansion is
+        -- a real empty argument here. Convert the sentinel so
+        -- ARGV/ARGN and PARSE_ARGV see "" like upstream.
+        for _ei = 1, #eargs do if eargs[_ei] == "\001EMPTY\001" then eargs[_ei] = "" end end
         local f = fn
         local saved = {}
         local push_scope = not f.is_macro
@@ -6469,7 +7531,8 @@ do_execute_nodes = function(nodes, lo, hi)
         local _saved_fn_dir_scope = S._fn_dir_scope
         if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
         if _ep2_on then _prof_acc("call_setup", _t_call0); _ep2_n.call_setup = _ep2_n.call_setup + 1 end
-        local ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi)
+        local ok, res
+        if f.transpiled and f.body then ok, res = pcall(f.body, eargs, node) else ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
         S._fn_dir_scope = _saved_fn_dir_scope
         if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
         if _saved_macro_bindings then S._macro_bindings = _saved_macro_bindings end
@@ -6514,8 +7577,10 @@ do_execute_nodes = function(nodes, lo, hi)
         if os.getenv("CFAKE_DEBUG_SCOPES") then io.stderr:write("SCOPEDBG ret " .. tostring(f.name) .. " depth=" .. tostring(#scopes) .. " startIdx=" .. tostring(cur_scope()["startIdx"]) .. "\n") end
         if push_scope then table.remove(scopes) end
         if not ok then
-          if tostring(res):find("__RETURN__", 1, true) then
-            if f.is_macro then error("__RETURN__") end
+          if tostring(res):find("__CONTINUE__$") or tostring(res):find("__BREAK__$") then
+            error(res, 0)
+          elseif tostring(res):find("__RETURN__", 1, true) then
+            if f.is_macro then error(tostring(res), 0) end
           else
             local _res = tostring(res)
             if _res:find("CMake Error at ", 1, true) and node then
@@ -6685,7 +7750,8 @@ do_execute_nodes = function(nodes, lo, hi)
             local _code = nil
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
-              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval.cmake"
+              S._eval_counter = (S._eval_counter or 0) + 1
+              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
               do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
               local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
               read_cache_invalidate(_tmp)
@@ -6783,7 +7849,7 @@ local function do_include_file(path)
   _scope_set(scopes[1], "CMAKE_CURRENT_LIST_FILE", path)
   _scope_set(scopes[1], "CMAKE_CURRENT_LIST_DIR", dirname(path))
   local nodes = parse_file(path)
-  local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  local ok, res = _ts_exec_file(nodes, path)
   S._include_paths = S._include_paths or {}
   S._include_paths[path] = nil
   if _includer and S._include_stack then S._include_stack[#S._include_stack] = nil end
@@ -6889,7 +7955,7 @@ local function enter_subdir(src_sub, bin_rel)
   _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", listfile)
   _scope_set(cur_scope(), "CMAKE_SOURCE_DIR", REPL_SRCDIR)
   _scope_set(cur_scope(), "CMAKE_BINARY_DIR", REPL_BUILDDIR)
-  local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  local ok, res = _ts_exec_file(nodes, listfile)
   if ok then
     local _dok2, _dres2 = pcall(run_deferred_calls_for_dir, _child)
     if not _dok2 then ok = false; res = _dres2 end
@@ -7182,7 +8248,20 @@ reg("find_package", function(args)
       _scope_set(cur_scope(), up .. "_FIND_REQUIRED_" .. _c, required and "TRUE" or "FALSE")
       _scope_set(cur_scope(), pkg .. "_FIND_REQUIRED_" .. _c, get_var(up .. "_FIND_REQUIRED_" .. _c))
     end
-    do_include_file(cfg)
+    local _cfg_ok, _cfg_res = pcall(do_include_file, cfg)
+    if not _cfg_ok then
+      if tostring(_cfg_res):find("__RETURN__", 1, true) then _cfg_ok = true
+      elseif required then error(_cfg_res)
+      else
+        -- A broken config file fails the include but must not abort
+        -- a QUIET non-required find. Clear partial state and fall
+        -- through to the pkg-config fallback below.
+        _scope_set(cur_scope(), up .. "_FOUND", "FALSE"); set_var(up .. "_FOUND", "FALSE")
+        set_var(pkg .. "_FOUND", "FALSE"); _scope_set(cur_scope(), pkg .. "_FOUND", "FALSE")
+        if repl_find_fallback(pkg, up, version) then return end
+        return
+      end
+    end
     _scope_set(cur_scope(), up .. "_FOUND", "TRUE"); set_var(up .. "_FOUND", "TRUE")
     set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
     return
@@ -7397,6 +8476,7 @@ reg("find_package_handle_standard_args", function(args)
   end
   local allfound = true
   for _, v in ipairs(reqvars) do
+    if v ~= nil and tostring(v) ~= "" and tostring(v) ~= "\001EMPTY\001" then
     local val = get_var(v)
     -- A list value counts as found when any element is a real
     -- path or flag. Upstream tests the variable value as a
@@ -7410,10 +8490,11 @@ reg("find_package_handle_standard_args", function(args)
       if not _okv and not tostring(val):find("NOTFOUND", 1, true) and tostring(val) ~= "" then _okv = true end
     end
     if not _okv then allfound = false end
+    end
   end
   set_var(up .. "_FOUND", allfound and "TRUE" or "FALSE")
   _scope_set(cur_scope(), up .. "_FOUND", allfound and "TRUE" or "FALSE")
-  set_var(pkg .. "_FOUND", allfound and "TRUE" or "FALSE")
+  if pkg ~= up then set_var(pkg .. "_FOUND", allfound and "TRUE" or "FALSE"); _scope_set(cur_scope(), pkg .. "_FOUND", allfound and "TRUE" or "FALSE") end
   if handle_comps then
     local comps = list_of(get_var(up .. "_FIND_COMPONENTS") or get_var(pkg .. "_FIND_COMPONENTS"))
     local allc = true
@@ -7773,10 +8854,13 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_CTEST_COMMAND", "ctest")
   _scope_set(root, "CMAKE_MAKE_PROGRAM", "make")
   _scope_set(root, "CMAKE_INSTALL_PREFIX", cache_vars["CMAKE_INSTALL_PREFIX"] or "/usr/local")
-  -- normalize prefix: "/" and "/." -> ""
+  -- Keep the prefix verbatim for script semantics. A user prefix of
+  -- "/" stays "/". Sabotage scripts pass an empty prefix for root
+  -- installs; empty stays empty. Trailing "/." components normalize
+  -- away, so "/usr/." reads as "/usr". The emitter treats an empty
+  -- prefix as root-relative, so no absolute-path join ever sees a
+  -- doubled slash from a "/" prefix held here.
   local function norm_prefix(p)
-    if p == "/" or p == "/." then return "" end
-    -- strip trailing "/." components
     p = p:gsub("/%.$", "")
     if p == "." then return "" end
     return p
@@ -7973,25 +9057,25 @@ function repl_main(srcdir, builddir, tc)
       local v = (prefix == "" and ("/" .. rel) or (prefix .. "/" .. rel))
       -- for empty prefix, relative should stay without leading? sabotage: prefix="" -> /lib etc. Keep leading slash form; emitter strips.
       set_var("CMAKE_INSTALL_" .. name, rel)
-      set_var("CMAKE_INSTALL_FULL_" .. name, prefix .. "/" .. rel)
+      set_var("CMAKE_INSTALL_FULL_" .. name, (prefix == "/" and ("/" .. rel)) or (prefix .. "/" .. rel))
     end
   end
   setdir("BINDIR", "bin"); setdir("SBINDIR", "sbin"); setdir("LIBEXECDIR", "libexec")
   setdir("INCLUDEDIR", "include"); setdir("LIBDIR", "lib"); setdir("MANDIR", "share/man")
   setdir("DOCDIR", "share/doc"); setdir("SYSCONFDIR", get_var("CMAKE_INSTALL_SYSCONFDIR") or "etc")
   setdir("DATAROOTDIR", "share"); setdir("DATADIR", "share"); setdir("LOCALSTATEDIR", "var")
-  if get_var("CMAKE_INSTALL_FULL_SYSCONFDIR") == nil then set_var("CMAKE_INSTALL_FULL_SYSCONFDIR", prefix .. "/etc") end
-  if get_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR", prefix .. "/var") end
-  if get_var("CMAKE_INSTALL_FULL_DATAROOTDIR") == nil then set_var("CMAKE_INSTALL_FULL_DATAROOTDIR", prefix .. "/share") end
-  if get_var("CMAKE_INSTALL_FULL_DATADIR") == nil then set_var("CMAKE_INSTALL_FULL_DATADIR", prefix .. "/share") end
-  if get_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR", prefix .. "/com") end
+  if get_var("CMAKE_INSTALL_FULL_SYSCONFDIR") == nil then set_var("CMAKE_INSTALL_FULL_SYSCONFDIR", (prefix == "/" and ("/etc")) or (prefix .. "/etc")) end
+  if get_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR", (prefix == "/" and ("/var")) or (prefix .. "/var")) end
+  if get_var("CMAKE_INSTALL_FULL_DATAROOTDIR") == nil then set_var("CMAKE_INSTALL_FULL_DATAROOTDIR", (prefix == "/" and ("/share")) or (prefix .. "/share")) end
+  if get_var("CMAKE_INSTALL_FULL_DATADIR") == nil then set_var("CMAKE_INSTALL_FULL_DATADIR", (prefix == "/" and ("/share")) or (prefix .. "/share")) end
+  if get_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR", (prefix == "/" and ("/com")) or (prefix .. "/com")) end
   if get_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR") == nil then set_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR", "/usr/include") end
   -- module path defaults
   local mp = get_var("CMAKE_MODULE_PATH") or ""
   set_var("CMAKE_MODULE_PATH", mp)
   local listfile = REPL_SRCDIR .. "/CMakeLists.txt"
   local nodes = parse_file(listfile)
-  local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  local ok, res = _ts_exec_file(nodes, listfile)
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then ok = true
     else error(res) end
@@ -8048,7 +9132,7 @@ function repl_script(scriptfile, workdir, tc)
   set_var("CMAKE_SCRIPT_MODE_FILE", scriptfile)
   set_var("CMAKE_EXECUTABLE_SUFFIX", "")
   local nodes = parse_file(scriptfile)
-  local ok, res = pcall(do_execute_nodes, nodes, 1, #nodes)
+  local ok, res = _ts_exec_file(nodes, scriptfile)
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then ok = true
     else error(res) end
@@ -10216,6 +11300,8 @@ function repl_emit_files(srcdir, builddir)
     dest = tostring(dest or "")
     dest = expand_all(dest, nil)
     if dest:sub(1,1) == "/" then return "$(DESTDIR)" .. dest end
+    if prefix == "/" then return "$(DESTDIR)/" .. dest end
+    if prefix == "" then return "$(DESTDIR)/" .. dest end
     return "$(DESTDIR)$(prefix)/" .. dest
   end
   local function perms_str(rec, default)

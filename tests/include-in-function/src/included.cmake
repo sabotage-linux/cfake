@@ -1,0 +1,2 @@
+cfg(foo)
+cfg(bar)

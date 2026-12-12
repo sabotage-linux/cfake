@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(inctest NONE)
+include(inc1)
+include(inc1)
+if(NOT DEFINED FROM_INC1)
+  message(FATAL_ERROR "inc1 missing")
+endif()
+message(STATUS "inc1=[${FROM_INC1}] guards=[${GUARD_COUNT}]")
