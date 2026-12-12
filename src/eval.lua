@@ -803,67 +803,64 @@ end
 function expand_vars(s)
   if type(s) ~= "string" then return s end
   if not s:find("${", 1, true) and not s:find("$ENV{", 1, true) and not s:find("\002", 1, true) then return s end
-  -- Single left-to-right pass. Nested names ${${x}} expand innermost
-  -- via recursion on the name part only. Substituted VALUES are not
-  -- rescanned (real CMake semantics), so values containing literal
-  -- ${...} text stay intact.
+  -- Pattern pass. gsub finds each reference in one scan. Plain text
+  -- between references copies in bulk. Nested names recurse through
+  -- the name part only. Values never rescan.
+  local function lookup(nm)
+    if S._macro_bindings and #S._macro_bindings > 0 then
+      local _topf = S._macro_bindings[#S._macro_bindings]
+      local _tv = _topf[nm]
+      if _tv ~= nil then return _tv end
+      for _fi = #S._macro_bindings - 1, 1, -1 do
+        local _fv = S._macro_bindings[_fi][nm]
+        if _fv ~= nil then return _fv end
+      end
+    end
+    local v = get_var(nm)
+    return v == nil and "" or tostring(v)
+  end
+  local function resolve_ref(inner, is_env)
+    if is_env then return _get_env(inner) or "" end
+    local nm = inner
+    if nm:find("${", 1, true) or nm:find("$ENV{", 1, true) then nm = expand_vars(nm) end
+    return lookup(nm)
+  end
   local out = {}
-  local i = 1
+  local pos = 1
   local n = #s
-  while i <= n do
-    local c2 = s:sub(i, i + 1)
-    local c5 = s:sub(i, i + 4)
-    if c2 == "${" or c5 == "$ENV{" then
-      local is_env = (c5 == "$ENV{")
-      local name_start = i + (is_env and 5 or 2)
-      local depth = 1
-      local j = name_start
-      while j <= n and depth > 0 do
-        if s:sub(j, j + 1) == "${" then depth = depth + 1; j = j + 2
-        elseif s:sub(j, j) == "}" then depth = depth - 1; j = j + 1
-        else j = j + 1 end
-      end
-      if depth == 0 then
-        local rawname = s:sub(name_start, j - 2)
-        local nm = is_env and rawname or expand_vars(rawname)
-        if is_env then
-          out[#out+1] = _get_env(nm) or ""
-        else
-          -- Macro parameters substitute textually (upstream). The
-          -- binding stack holds innermost-frame arg texts. A body
-          -- write set(${param} X) must not change later ${param}
-          -- substitutions in the same body.
-          local _mv = nil
-          if S._macro_bindings and #S._macro_bindings > 0 then
-            local _topf = S._macro_bindings[#S._macro_bindings]
-            if _topf[nm] ~= nil then _mv = _topf[nm]
-            else
-              for _fi = #S._macro_bindings - 1, 1, -1 do
-                local _fv = S._macro_bindings[_fi][nm]
-                if _fv ~= nil then _mv = _fv; break end
-              end
-            end
-          end
-          if _mv ~= nil then
-            out[#out+1] = _mv
-          else
-            local v = get_var(nm)
-            out[#out+1] = v == nil and "" or tostring(v)
-          end
-        end
-        i = j
-      elseif c == "\002" then
-        out[#out+1] = "$"; i = i + 1
-      else
-        out[#out+1] = s:sub(i, i)
-        i = i + 1
-      end
+  while pos <= n do
+    local a, b = s:find("${", pos, true)
+    local ea, eb = s:find("$ENV{", pos, true)
+    local p2, is_env
+    if a and eb and ea < a then p2, is_env = ea, true
+    elseif a then p2 = a
+    elseif ea then p2, is_env = ea, true
+    end
+    if not p2 then
+      out[#out+1] = s:sub(pos)
+      break
+    end
+    if p2 > pos then out[#out+1] = s:sub(pos, p2 - 1) end
+    local name_start = p2 + (is_env and 5 or 2)
+    local depth = 1
+    local j = name_start
+    while j <= n and depth > 0 do
+      local two = s:sub(j, j + 1)
+      if two == "${" then depth = depth + 1; j = j + 2
+      elseif s:sub(j, j) == "}" then depth = depth - 1; j = j + 1
+      else j = j + 1 end
+    end
+    if depth == 0 then
+      out[#out+1] = resolve_ref(s:sub(name_start, j - 2), is_env)
+      pos = j
     else
-      out[#out+1] = s:sub(i, i)
-      i = i + 1
+      out[#out+1] = s:sub(p2)
+      break
     end
   end
-  return table.concat(out)
+  local joined = table.concat(out)
+  if joined:find("\002", 1, true) then joined = joined:gsub("\002", "$") end
+  return joined
 end
 local function expand_all(s, ctx)
   if type(s) ~= "string" then return s end
