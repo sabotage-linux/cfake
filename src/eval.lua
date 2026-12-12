@@ -4100,16 +4100,19 @@ reg("set_property", function(args)
     local t = targets[resolve_target(args[2])]
     if t then
       local append = false
+      local append_string = false
       local i = 3
       while i <= #args do
-        if args[i] == "APPEND" or args[i] == "APPEND_STRING" then append = true; i = i + 1
+        if args[i] == "APPEND_STRING" then append = true; append_string = true; i = i + 1
+        elseif args[i] == "APPEND" then append = true; append_string = false; i = i + 1
         elseif args[i] == "PROPERTY" then
           local k = tostring(args[i+1])
           local vals = {}
           local j = i + 2
           while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
           local joined = table.concat(vals, ";")
-          if append and t.props[k] and t.props[k] ~= "" then t.props[k] = t.props[k] .. ";" .. joined
+          if append and append_string and t.props[k] and t.props[k] ~= "" then t.props[k] = t.props[k] .. joined
+          elseif append and t.props[k] and t.props[k] ~= "" then t.props[k] = t.props[k] .. ";" .. joined
           else t.props[k] = joined end
           if k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
             t.opts_priv = {}
@@ -4127,44 +4130,44 @@ reg("set_property", function(args)
             t.defs_priv = {}
             for _, part in ipairs(split_top(t.props[k], ";")) do if not tostring(part):find("$<", 1, true) then t.defs_priv[#t.defs_priv+1] = part end end
           end
-          append = false
+          append = false; append_string = false
           i = j
         else i = i + 1 end
       end
     end
   elseif scope == "GLOBAL" then
     S.global_props = S.global_props or {}
-    local append = false; local i = 2
+    local append = false; local append_string = false; local i = 2
     while i <= #args do
-      if args[i] == "APPEND" or args[i] == "APPEND_STRING" then append = true; i = i + 1
+      if args[i] == "APPEND_STRING" then append = true; append_string = true; i = i + 1
+      elseif args[i] == "APPEND" then append = true; append_string = false; i = i + 1
       elseif args[i] == "PROPERTY" then
         local k = tostring(args[i+1] or ""); local vals = {}; local j = i + 2
         while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
         local joined = table.concat(vals, ";")
-        if append==false and args[i-1]=="APPEND_STRING" then joined = joined end
-        if append and S.global_props[k] and S.global_props[k] ~= "" then
-          if S._global_append_string then S.global_props[k] = S.global_props[k] .. joined; S._global_append_string = nil
-          else S.global_props[k] = S.global_props[k] .. ";" .. joined end
+        if append and append_string and S.global_props[k] and S.global_props[k] ~= "" then S.global_props[k] = S.global_props[k] .. joined
+        elseif append and S.global_props[k] and S.global_props[k] ~= "" then S.global_props[k] = S.global_props[k] .. ";" .. joined
         else S.global_props[k] = joined end
-        -- APPEND_STRING joins without separator: handle by checking token before PROPERTY
-        append = false; i = j
+        append = false; append_string = false; i = j
       else i = i + 1 end
     end
   elseif scope == "DIRECTORY" then
     local d = cur_dir()
     if d then
       d.dir_props = d.dir_props or {}
-      local append = false; local i = 2
+      local append = false; local append_string = false; local i = 2
       -- args[2] may be current source dir path or omitted (current dir)
       while i <= #args do
-        if args[i] == "APPEND" or args[i] == "APPEND_STRING" then append = true; i = i + 1
+        if args[i] == "APPEND_STRING" then append = true; append_string = true; i = i + 1
+        elseif args[i] == "APPEND" then append = true; append_string = false; i = i + 1
         elseif args[i] == "PROPERTY" then
           local k = tostring(args[i+1] or ""); local vals = {}; local j = i + 2
           while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
           local joined = table.concat(vals, ";")
-          if append and d.dir_props[k] and d.dir_props[k] ~= "" then d.dir_props[k] = d.dir_props[k] .. ";" .. joined
+          if append and append_string and d.dir_props[k] and d.dir_props[k] ~= "" then d.dir_props[k] = d.dir_props[k] .. joined
+          elseif append and d.dir_props[k] and d.dir_props[k] ~= "" then d.dir_props[k] = d.dir_props[k] .. ";" .. joined
           else d.dir_props[k] = joined end
-          append = false; i = j
+          append = false; append_string = false; i = j
         else i = i + 1 end
       end
     end
