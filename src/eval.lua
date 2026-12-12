@@ -11242,6 +11242,7 @@ function repl_emit_files(srcdir, builddir)
     t._objs = objs
     mw(t.name .. "_OBJS := " .. table.concat(objs, " ") .. "\n")
     mw(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
+    mw(t.name .. "_OUT_ABS := " .. target_out_abs(t) .. "\n")
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
       mw(t.name .. "_SONAME := " .. (t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
@@ -11314,9 +11315,9 @@ function repl_emit_files(srcdir, builddir)
   end
   local function esc_dollars(s)
     s = tostring(s)
-    s = s:gsub("%$%(([%w_]+_OUT)%)", function(_r) return "\001" .. _r .. "\002" end)
+    s = s:gsub("%$%(([%w_]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
     s = s:gsub("%$", "$$")
-    s = s:gsub("\001([%w_]+_OUT)\002", function(_r) return "$(" .. _r .. ")" end)
+    s = s:gsub("\001([%w_]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
     return s
   end
   local function map_command_first(e)
@@ -11328,7 +11329,7 @@ function repl_emit_files(srcdir, builddir)
       return e
     end
     if rt and rt.type ~= "INTERFACE" then
-      return "\003$(" .. resolve_target(e) .. "_OUT)"
+      return "\003$(" .. resolve_target(e) .. "_OUT_ABS)"
     end
     return e
   end
