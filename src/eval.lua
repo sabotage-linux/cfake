@@ -783,6 +783,10 @@ local function expand_genex_in_string(s, ctx_target)
     end
     if inner:match("^TARGET_PROPERTY:") then
       local tn2, prop2 = inner:match("^TARGET_PROPERTY:([^,]+),(.+)$")
+      if prop2 == nil then
+        prop2 = inner:match("^TARGET_PROPERTY:(.+)$")
+        tn2 = ctx_target
+      end
       local tt2 = tn2 and targets[resolve_target(tn2)]
       if tt2 and prop2 then
         if prop2 == "INCLUDE_DIRECTORIES" then
