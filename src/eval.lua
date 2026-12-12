@@ -3526,6 +3526,24 @@ reg("file", function(args)
         end
       end
     end
+  elseif sub == "COPY_FILE" then
+    local _src = tostring(args[2] or "")
+    local _dst = tostring(args[3] or "")
+    local _only_diff = false
+    for _ci = 4, #args do if args[_ci] == "ONLY_IF_DIFFERENT" then _only_diff = true end end
+    if _src:sub(1,1) ~= "/" then
+      local _c1 = (cur_dir().src or "") .. "/" .. _src
+      local _c2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _src
+      if file_exists(_c1) then _src = _c1 elseif file_exists(_c2) then _src = _c2 end
+    end
+    if _dst:sub(1,1) ~= "/" then _dst = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _dst end
+    local _dd = dirname(_dst)
+    if _dd ~= "." and _dd ~= "" then mkdir_p2(_dd) end
+    if _only_diff and file_exists(_dst) then
+      local _a = read_all(_src); local _b = read_all(_dst)
+      if _a ~= nil and _a == _b then return end
+    end
+    copy_file(_src, _dst)
   elseif sub == "COPY" then
     -- file(COPY src... DESTINATION dir [FILES_MATCHING ...] [PATTERN ...]
     --      [FILE_PERMISSIONS perm...] [DIRECTORY_PERMISSIONS perm...])
@@ -10456,6 +10474,13 @@ script_mode_command = function(cmd)
     if #cmd == 0 then return nil end
   end
   local first = tostring(cmd[1] or "")
+  if #cmd == 1 and first:find(";", 1, true) then
+    local _exp = expand_all(first, nil)
+    local _parts = {}
+    for _p in _exp:gmatch("[^;]+") do _parts[#_parts+1] = _p end
+    if #_parts >= 2 then return script_mode_command(_parts) end
+    return nil
+  end
   if first ~= "cfake" and first ~= "${CMAKE_COMMAND}" and not first:match("/cfake$") then return nil end
   if tostring(cmd[2] or "") == "-E" then
     local sub = tostring(cmd[3] or ""):lower()
