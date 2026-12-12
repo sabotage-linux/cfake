@@ -11312,7 +11312,13 @@ function repl_emit_files(srcdir, builddir)
   local function recipe_escape(s)
     return tostring(s):gsub("\n", "\\\n")
   end
-  local function esc_dollars(s) return tostring(s):gsub("%$", "$$") end
+  local function esc_dollars(s)
+    s = tostring(s)
+    s = s:gsub("%$%(([%w_]+_OUT)%)", function(_r) return "\001" .. _r .. "\002" end)
+    s = s:gsub("%$", "$$")
+    s = s:gsub("\001([%w_]+_OUT)\002", function(_r) return "$(" .. _r .. ")" end)
+    return s
+  end
   local function map_command_first(e)
     local rt = targets[resolve_target(e)]
     if rt and rt.imported then
@@ -11322,7 +11328,7 @@ function repl_emit_files(srcdir, builddir)
       return e
     end
     if rt and rt.type ~= "INTERFACE" then
-      return rel_or_abs(builddir, target_out_abs(rt))
+      return "\003$(" .. resolve_target(e) .. "_OUT)"
     end
     return e
   end
@@ -11400,6 +11406,8 @@ function repl_emit_files(srcdir, builddir)
               if _first then _e = map_command_first(_e); _first = false end
               if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then
                 parts[#parts+1] = _e
+              elseif _e:sub(1,1) == "\003" then
+                parts[#parts+1] = _e:sub(2)
               else
                 parts[#parts+1] = shell_quote_recipe(_e)
               end
@@ -11449,6 +11457,7 @@ function repl_emit_files(srcdir, builddir)
                 local _e = expand_all(tostring(_a), nil)
                 if _first2 then _e = map_command_first(_e); _first2 = false end
                 if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then _parts[#_parts+1] = _e
+                elseif _e:sub(1,1) == "\003" then _parts[#_parts+1] = _e:sub(2)
                 else _parts[#_parts+1] = shell_quote_recipe(_e) end
               end
               mw("\t$(Q)" .. _twd .. recipe_escape(table.concat(_parts, " ")) .. "\n")
@@ -11479,6 +11488,7 @@ function repl_emit_files(srcdir, builddir)
               local _e4 = expand_all(tostring(_a4), nil)
               if _first4 then _e4 = map_command_first(_e4); _first4 = false end
               if _e4 == ">" or _e4 == ">>" or _e4 == "<" or _e4 == "&&" or _e4 == "||" or _e4 == "|" or _e4 == ";" or _e4:sub(1,1) == ">" or _e4:sub(1,1) == "<" then _parts4[#_parts4+1] = _e4
+              elseif _e4:sub(1,1) == "\003" then _parts4[#_parts4+1] = _e4:sub(2)
               else _parts4[#_parts4+1] = shell_quote_recipe(_e4) end
             end
             mw("\t$(Q)" .. _wd .. recipe_escape(table.concat(_parts4, " ")) .. "\n")
