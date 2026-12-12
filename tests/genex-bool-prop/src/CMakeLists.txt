@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(genexboolprop LANGUAGES CXX)
+add_library(mylib STATIC lib.cpp)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/unset.txt" CONTENT "$<IF:$<BOOL:$<TARGET_PROPERTY:mylib,AUTOUIC>>,YES,NO>")
+set_target_properties(mylib PROPERTIES AUTOUIC OFF)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/off.txt" CONTENT "$<IF:$<BOOL:$<TARGET_PROPERTY:mylib,AUTOUIC>>,YES,NO>")
+set_target_properties(mylib PROPERTIES AUTOUIC ON)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/on.txt" CONTENT "$<IF:$<BOOL:$<TARGET_PROPERTY:mylib,AUTOUIC>>,YES,NO>")

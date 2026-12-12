@@ -634,7 +634,11 @@ local function expand_genex_in_string(s, ctx_target)
     local inner = expr
     local function sub(a) return eval_expr(a) end
     local boolm = inner:match("^BOOL:(.*)$")
-    if boolm then local v = expand_vars(boolm); return truthy(v) and "1" or "" end
+    if boolm then
+      local v = expand_genex_in_string(boolm, ctx_target)
+      v = expand_vars(v)
+      return truthy(v) and "1" or ""
+    end
     if inner:match("^AND:") or inner:match("^OR:") or inner:match("^NOT:") then
       -- $<AND:a,b> $<OR:a,b> $<NOT:a> with nested genex args: evaluate recursively on comma split at depth0
       local op, rest = inner:match("^(AND):(.*)$"), nil
