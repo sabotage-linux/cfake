@@ -4128,6 +4128,27 @@ reg("set_property", function(args)
     end
   end
 end)
+S._std_target_prop = function(t, prop)
+  if prop == "BINARY_DIR" then return t.dir_bin or "" end
+  if prop == "SOURCE_DIR" then return t.dir_src or "" end
+  if prop == "NAME" then return t.name or "" end
+  if prop == "TYPE" then
+    local tt = t.type
+    if tt == "EXECUTABLE" then return "EXECUTABLE"
+    elseif tt == "STATIC" then return "STATIC_LIBRARY"
+    elseif tt == "SHARED" then return "SHARED_LIBRARY"
+    elseif tt == "MODULE" then return "MODULE_LIBRARY"
+    elseif tt == "INTERFACE" then return "INTERFACE_LIBRARY"
+    elseif tt == "OBJECT" then return "OBJECT_LIBRARY"
+    else return "UNKNOWN_LIBRARY" end
+  end
+  if prop == "IMPORTED" then return t.imported and "TRUE" or "FALSE" end
+  if prop == "AUTOMOC_PATH_PREFIX" then
+    if t.props.AUTOMOC_PATH_PREFIX ~= nil then return t.props.AUTOMOC_PATH_PREFIX end
+    return "OFF"
+  end
+  return nil
+end
 reg("get_property", function(args)
   -- get_property(out TARGET t PROPERTY k) / GLOBAL ...
   local outvar = args[1]
@@ -4135,8 +4156,26 @@ reg("get_property", function(args)
   if scope == "TARGET" then
     local t = targets[resolve_target(args[3])]
     local prop = nil
-    for i = 4, #args do if args[i] == "PROPERTY" then prop = args[i+1] end end
-    set_var(outvar, (t and prop and t.props[prop]) or "")
+    local _want_set = false
+    for i = 4, #args do
+      if args[i] == "PROPERTY" then prop = args[i+1]
+      elseif args[i] == "SET" then _want_set = true end
+    end
+    if _want_set then
+      local _defined = false
+      if t and prop then
+        if t.props[prop] ~= nil then _defined = true
+        elseif S._std_target_prop(t, prop) ~= nil then _defined = true end
+      end
+      set_var(outvar, _defined and "1" or "0")
+    elseif t and prop then
+      local _sv = t.props[prop]
+      if _sv == nil then _sv = S._std_target_prop(t, prop) end
+      if _sv == nil then _scope_set(cur_scope(), tostring(outvar), _UNDEF)
+      else set_var(outvar, _sv) end
+    else
+      _scope_set(cur_scope(), tostring(outvar), _UNDEF)
+    end
   elseif scope == "DIRECTORY" then
     local prop = nil
     for i = 3, #args do if args[i] == "PROPERTY" then prop = args[i+1] end end
@@ -4300,6 +4339,11 @@ reg("get_target_property", function(args)
     else set_var(outvar, "UNKNOWN_LIBRARY") end
   elseif prop == "IMPORTED" then
     set_var(outvar, t.imported and "TRUE" or "FALSE")
+  elseif prop == "NAME" then
+    set_var(outvar, t.name or "")
+  elseif prop == "AUTOMOC_PATH_PREFIX" then
+    if t.props.AUTOMOC_PATH_PREFIX ~= nil then set_var(outvar, t.props.AUTOMOC_PATH_PREFIX)
+    else set_var(outvar, "OFF") end
   else
     local _pv = t.props[prop]
     if _pv == nil then set_var(outvar, tostring(outvar) .. "-NOTFOUND")
