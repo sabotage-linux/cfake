@@ -1,0 +1,8 @@
+add_library(mylib STATIC lib.cpp)
+set_target_properties(mylib PROPERTIES QT_QML_MODULE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+function(write_qmldir target)
+  set(out_dir "${CMAKE_CURRENT_BINARY_DIR}")
+  set(qmldir_file "${out_dir}/qmldir")
+  file(WRITE "${qmldir_file}" "module Test\n")
+endfunction()
+cmake_language(EVAL CODE "cmake_language(DEFER ID_VAR wid CALL write_qmldir mylib)")

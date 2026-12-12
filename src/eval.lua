@@ -7653,15 +7653,28 @@ end
 reg("cmake_language", function(eargs, node)
           local _cl1 = tostring(eargs[1] or ""):upper()
           local _cl2 = tostring(eargs[2] or ""):upper()
-          if _cl1 == "DEFER" and _cl2 == "CALL" then
+          if _cl1 == "DEFER" and (_cl2 == "CALL" or _cl2 == "ID_VAR") then
             -- DEFER [DIRECTORY dir] CALL command [args...]
             local _di = 3
             local _ddir = nil
             local _dargs = {}
-            if _cl1 == "DEFER" and tostring(eargs[3] or ""):upper() == "DIRECTORY" then
+            local _idvar = nil
+            if _cl2 == "ID_VAR" then
+              _idvar = tostring(eargs[3] or "")
+              _di = 4
+            elseif tostring(eargs[3] or ""):upper() == "ID_VAR" then
+              _idvar = tostring(eargs[4] or "")
+              _di = 5
+            elseif tostring(eargs[3] or ""):upper() == "DIRECTORY" then
               _ddir = tostring(eargs[4] or "")
               _di = 5
+              if tostring(eargs[_di] or ""):upper() == "ID_VAR" then
+                _idvar = tostring(eargs[_di + 1] or "")
+                _di = _di + 2
+              end
             end
+            if tostring(eargs[_di] or ""):upper() == "CALL" then _di = _di + 1 end
+            if _idvar and _idvar ~= "" then set_var(_idvar, "__cfake_defer_0") end
             if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG cmd=[" .. tostring(eargs[_di] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. " scope_cur=" .. tostring(get_var("CMAKE_CURRENT_SOURCE_DIR")) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
             local _dcmd = tostring(eargs[_di] or ""):lower()
             for _k = _di + 1, #eargs do _dargs[#_dargs+1] = eargs[_k] end
@@ -8418,15 +8431,28 @@ do_execute_nodes = function(nodes, lo, hi)
         elseif cmd == "cmake_language" then
           local _cl1 = tostring(eargs[1] or ""):upper()
           local _cl2 = tostring(eargs[2] or ""):upper()
-          if _cl1 == "DEFER" and _cl2 == "CALL" then
+          if _cl1 == "DEFER" and (_cl2 == "CALL" or _cl2 == "ID_VAR") then
             -- DEFER [DIRECTORY dir] CALL command [args...]
             local _di = 3
             local _ddir = nil
             local _dargs = {}
-            if _cl1 == "DEFER" and tostring(eargs[3] or ""):upper() == "DIRECTORY" then
+            local _idvar = nil
+            if _cl2 == "ID_VAR" then
+              _idvar = tostring(eargs[3] or "")
+              _di = 4
+            elseif tostring(eargs[3] or ""):upper() == "ID_VAR" then
+              _idvar = tostring(eargs[4] or "")
+              _di = 5
+            elseif tostring(eargs[3] or ""):upper() == "DIRECTORY" then
               _ddir = tostring(eargs[4] or "")
               _di = 5
+              if tostring(eargs[_di] or ""):upper() == "ID_VAR" then
+                _idvar = tostring(eargs[_di + 1] or "")
+                _di = _di + 2
+              end
             end
+            if tostring(eargs[_di] or ""):upper() == "CALL" then _di = _di + 1 end
+            if _idvar and _idvar ~= "" then set_var(_idvar, "__cfake_defer_0") end
             if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACEDEFERREG cmd=[" .. tostring(eargs[_di] or "") .. "] curdir=" .. tostring(cur_dir() and cur_dir().src) .. " scope_cur=" .. tostring(get_var("CMAKE_CURRENT_SOURCE_DIR")) .. " listdir=" .. tostring(get_var("CMAKE_CURRENT_LIST_DIR")) .. "\n") end
             local _dcmd = tostring(eargs[_di] or ""):lower()
             for _k = _di + 1, #eargs do _dargs[#_dargs+1] = eargs[_k] end
@@ -9825,6 +9851,10 @@ function repl_main(srcdir, builddir, tc)
   if not ok then
     if tostring(res):find("__RETURN__", 1, true) then ok = true
     else error(res) end
+  end
+  if ok then
+    local _topdir = dir_stack[#dir_stack]
+    run_deferred_calls_for_dir(_topdir)
   end
   if S.send_error then error("cfake: SEND_ERROR occurred") end
   _materialize_all()

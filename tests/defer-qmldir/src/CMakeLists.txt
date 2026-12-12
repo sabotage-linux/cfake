@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(deferqmldir LANGUAGES CXX)
+add_subdirectory(sub)
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/sub/qmldir")
+  message(FATAL_ERROR "qmldir missing after subdir defer")
+endif()
+message(STATUS "defer-qmldir OK")
