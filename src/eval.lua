@@ -44,6 +44,7 @@ local function _prof_dump()
   for _lk, _lv in pairs(_list_sub) do io.stderr:write("PROFILE listsub " .. _lk .. " t=" .. string.format("%.2f", _lv) .. "\n") end
   if repl.job_maxrun then io.stderr:write("PROFILE jobpool submitted=" .. tostring(repl.job_submitted()) .. " maxrun=" .. tostring(repl.job_maxrun()) .. " limit=" .. tostring(repl.job_limit()) .. "\n") end
   io.stderr:write("PROFILE transpile hit=" .. tostring(S._transpile_stats and S._transpile_stats.hit or 0) .. " miss=" .. tostring(S._transpile_stats and S._transpile_stats.miss or 0) .. " bail=" .. tostring(S._transpile_stats and S._transpile_stats.bail or 0) .. "\n")
+  io.stderr:write("PROFILE xtok hit=" .. tostring(S._xtok_stats and S._xtok_stats.hit or 0) .. " miss=" .. tostring(S._xtok_stats and S._xtok_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE inline cond=" .. tostring(S._inline_stats and S._inline_stats.cond or 0) .. " dispatch=" .. tostring(S._inline_stats and S._inline_stats.dispatch or 0) .. "\n")
   io.stderr:write("PROFILE pkgmemo hit=" .. tostring(S._pkg_stats and S._pkg_stats.hit or 0) .. " miss=" .. tostring(S._pkg_stats and S._pkg_stats.miss or 0) .. "\n")
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
@@ -9951,7 +9952,18 @@ local function deps_on_str(t)
   end
   return table.concat(parts, " ")
 end
+S._xtok_cache = S._xtok_cache or {}
+S._xtok_stats = S._xtok_stats or {hit = 0, miss = 0}
 local function expand_tokens_for_target(tokens, tname)
+  local _ckey = nil
+  if tokens ~= nil and #tokens <= 64 then
+    local _parts = {tostring(tname)}
+    for _, _tk in ipairs(tokens) do _parts[#_parts+1] = tostring(_tk) end
+    _ckey = table.concat(_parts, "\0")
+    local _hit = S._xtok_cache[_ckey]
+    if _hit ~= nil then S._xtok_stats.hit = S._xtok_stats.hit + 1; return _hit end
+    S._xtok_stats.miss = S._xtok_stats.miss + 1
+  end
   local out = {}
   local flat = {}
   for _, tok in ipairs(tokens or {}) do
@@ -9991,6 +10003,7 @@ local function expand_tokens_for_target(tokens, tname)
     else out[#out+1] = s end
     end
   end
+  if _ckey ~= nil then S._xtok_cache[_ckey] = out end
   return out
 end
 -- transitive link closure (plain tokens + $(X_OUT) refs), cycle-safe, order-preserving
@@ -10747,7 +10760,7 @@ function repl_emit_files(srcdir, builddir)
 
   -- helper: absolute source path for a target source entry
   local _sa_calls, _sa_gen, _sa_exists = 0, 0, 0
-  local function src_abs(t, s)
+  local function _src_abs_raw(t, s)
     _sa_calls = _sa_calls + 1
     s = tostring(s)
     if s:sub(1,1) == "/" then return s end
@@ -10775,6 +10788,16 @@ function repl_emit_files(srcdir, builddir)
     -- generated or not-yet-created: prefer build dir if under binary pattern, else source
     if s:find("^extern") then return s end
     return c1
+  end
+  local function src_abs(t, s)
+    local _key = tostring(s)
+    local _cache = t._src_abs_cache
+    if _cache == nil then _cache = {}; t._src_abs_cache = _cache end
+    local _hit = _cache[_key]
+    if _hit ~= nil then return _hit end
+    local _res = _src_abs_raw(t, s)
+    _cache[_key] = _res
+    return _res
   end
   local function obj_rel(t, src)
     local a = src_abs(t, src)
