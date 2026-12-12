@@ -9921,10 +9921,30 @@ local function target_filename(t)
   return outname
 end
 target_filename_fwd = target_filename
-local function target_out_rel(t)
-  return rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/" .. target_filename(t)
+S._target_out_dir_abs = function(t)
+  local _d = nil
+  if t.type == "EXECUTABLE" then
+    _d = t.props.RUNTIME_OUTPUT_DIRECTORY or t.props.RUNTIME_OUTPUT_DIRECTORY_RELEASE or get_var("CMAKE_RUNTIME_OUTPUT_DIRECTORY")
+  elseif t.type == "STATIC" then
+    _d = t.props.ARCHIVE_OUTPUT_DIRECTORY or t.props.ARCHIVE_OUTPUT_DIRECTORY_RELEASE or get_var("CMAKE_ARCHIVE_OUTPUT_DIRECTORY")
+    if _d == nil or _d == "" then _d = t.props.LIBRARY_OUTPUT_DIRECTORY or get_var("CMAKE_LIBRARY_OUTPUT_DIRECTORY") end
+  elseif t.type == "SHARED" or t.type == "MODULE" then
+    _d = t.props.LIBRARY_OUTPUT_DIRECTORY or t.props.LIBRARY_OUTPUT_DIRECTORY_RELEASE or get_var("CMAKE_LIBRARY_OUTPUT_DIRECTORY")
+  end
+  if _d ~= nil and _d ~= "" then
+    _d = expand_all(tostring(_d), t.name)
+    _d = _d:gsub("%$<CONFIG>", "")
+    _d = _d:gsub("/+$", "")
+    if _d == "" then _d = t.dir_bin end
+    if _d:sub(1,1) ~= "/" then _d = t.dir_bin .. "/" .. _d end
+    return _d
+  end
+  return t.dir_bin
 end
-local function target_out_abs(t) return t.dir_bin .. "/" .. target_filename(t) end
+local function target_out_rel(t)
+  return rel_or_abs(REPL_BUILDDIR, S._target_out_dir_abs(t)) .. "/" .. target_filename(t)
+end
+local function target_out_abs(t) return S._target_out_dir_abs(t) .. "/" .. target_filename(t) end
 local function dedupe_list(t)
   local seen = {}; local out = {}
   for _, x in ipairs(t) do if not seen[x] then seen[x] = true; out[#out+1] = x end end
