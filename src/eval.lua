@@ -8830,12 +8830,12 @@ reg("find_package", function(args)
   local function try_repl_export(pkg2, up2)
     local dirs2 = {}
     local pfx2 = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
-    if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/lib/cmake/" .. pkg2 end
     for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do
       dirs2[#dirs2+1] = d .. "/lib/cmake/" .. pkg2
       dirs2[#dirs2+1] = d .. "/share/cmake/" .. pkg2
       dirs2[#dirs2+1] = d .. "/share/ECM/cmake"
     end
+    if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/lib/cmake/" .. pkg2 end
     if pfx2 ~= "" then dirs2[#dirs2+1] = pfx2 .. "/share/cmake/" .. pkg2 end
     dirs2[#dirs2+1] = REPL_SRCDIR .. "/" .. pkg2
     dirs2[#dirs2+1] = REPL_BUILDDIR
@@ -8884,11 +8884,6 @@ reg("find_package", function(args)
   -- config mode: look for <pkg>Config.cmake under prefix/lib/cmake/<pkg>, build dirs, CMAKE_PREFIX_PATH
   local search_dirs = {}
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or "/usr/local"
-  if prefix ~= "" then
-    search_dirs[#search_dirs+1] = prefix .. "/lib/cmake/" .. pkg
-    search_dirs[#search_dirs+1] = prefix .. "/share/cmake/" .. pkg
-    search_dirs[#search_dirs+1] = prefix .. "/CMake"
-  end
   for _, d in ipairs(list_of(get_var("CMAKE_PREFIX_PATH"))) do
     search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/share/cmake/" .. pkg
@@ -8897,6 +8892,11 @@ reg("find_package", function(args)
     search_dirs[#search_dirs+1] = d .. "/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/" .. pkg
     search_dirs[#search_dirs+1] = d
+  end
+  if prefix ~= "" then
+    search_dirs[#search_dirs+1] = prefix .. "/lib/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = prefix .. "/share/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = prefix .. "/CMake"
   end
   for _, d in ipairs(search_paths) do
     search_dirs[#search_dirs+1] = d

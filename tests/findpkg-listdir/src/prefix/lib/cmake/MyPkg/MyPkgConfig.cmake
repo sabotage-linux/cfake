@@ -1,0 +1,5 @@
+get_filename_component(MYPKG_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(MYPKG_LISTDIR "${CMAKE_CURRENT_LIST_DIR}")
+set(MYPKG_FOUND TRUE)
+add_library(MyPkg::mypkg UNKNOWN IMPORTED)
+set_target_properties(MyPkg::mypkg PROPERTIES IMPORTED_LIBNAME "-lm")
