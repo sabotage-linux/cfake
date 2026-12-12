@@ -4798,7 +4798,7 @@ reg("add_custom_target", function(args)
       if mode == "COMMAND" then command[#command+1] = tostring(a)
       elseif mode == "DEPENDS" then depends[#depends+1] = tostring(a)
       elseif mode == "BYPRODUCTS" then byproducts[#byproducts+1] = tostring(a)
-      elseif mode == nil and #command == 0 then command[#command+1] = tostring(a) end
+      elseif mode == nil and #command == 0 and tostring(a) ~= "" then command[#command+1] = tostring(a) end
       i = i + 1
     end
   end
@@ -4819,7 +4819,7 @@ reg("add_custom_target", function(args)
       end
     end
     if #_cur > 0 then _segments[#_segments+1] = _cur end
-    if #_segments == 0 then _segments = {command} end
+    if #_segments == 0 and #command > 0 then _segments = {command} end
   end
   customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir}
   custom_targets[tostring(name)] = true
@@ -11386,7 +11386,7 @@ function repl_emit_files(srcdir, builddir)
       do
         local segcmds = {}
         local segs = c.segments
-        if not segs or #segs == 0 then segs = {c.command} end
+        if not segs or #segs == 0 then segs = (c.command and #c.command > 0) and {c.command} or {} end
         for _, seg in ipairs(segs) do
           local sc = script_mode_command(seg)
           if sc then
@@ -11433,7 +11433,7 @@ function repl_emit_files(srcdir, builddir)
       mw(c.name .. ": " .. table.concat(deps, " ") .. "\n")
       do
         local _segs = c.segments
-        if not _segs or #_segs == 0 then _segs = {c.command} end
+        if not _segs or #_segs == 0 then _segs = (c.command and #c.command > 0) and {c.command} or {} end
         local _twd = ""
         if c.workdir then _twd = "cd " .. shell_quote(c.workdir) .. " && " end
         for _, _seg in ipairs(_segs) do
