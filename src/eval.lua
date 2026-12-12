@@ -10559,6 +10559,10 @@ script_mode_command = function(cmd)
     elseif sub == "false" then return "false"
     elseif sub == "copy" and #rest >= 2 then return "cp -- " .. shq(expand_all(tostring(rest[1]), nil)) .. " " .. shq(expand_all(tostring(rest[2]), nil))
     elseif sub == "copy_if_different" and #rest >= 2 then return "cmp -s -- " .. shq(expand_all(tostring(rest[1]), nil)) .. " " .. shq(expand_all(tostring(rest[2]), nil)) .. " || cp -- " .. shq(expand_all(tostring(rest[1]), nil)) .. " " .. shq(expand_all(tostring(rest[2]), nil))
+    elseif sub == "copy_directory" and #rest >= 2 then
+      local _cs = expand_all(tostring(rest[1]), nil):gsub("/+$", "")
+      local _cd2 = expand_all(tostring(rest[2]), nil)
+      return "mkdir -p -- " .. shq(_cd2) .. " && cp -a -- " .. shq(_cs .. "/.") .. " " .. shq(_cd2 .. "/")
     elseif sub == "make_directory" and #rest >= 1 then return "mkdir -p -- " .. joined()
     elseif sub == "remove" then
       local _parts = {}
