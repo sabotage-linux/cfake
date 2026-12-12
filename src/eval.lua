@@ -660,6 +660,7 @@ local function expand_genex_in_string(s, ctx_target)
         if c ~= "" then return expand_genex_in_string(parts[2] or "", ctx_target) else return expand_genex_in_string(parts[3] or "", ctx_target) end
       end
     end
+    if inner == "COMMA" then return "," end
     local _plat = inner:match("^PLATFORM_ID:(.*)$") or inner:match("^SYSTEM_NAME:(.*)$")
     if _plat ~= nil then
       local _sn = get_var("CMAKE_SYSTEM_NAME") or ""
@@ -721,6 +722,57 @@ local function expand_genex_in_string(s, ctx_target)
       _gv = expand_vars(_gv)
       return expand_genex_in_string(_gv, ctx_target)
     end
+    if inner:match("^FILTER:") or inner:match("^REMOVE_DUPLICATES:") or inner:match("^JOIN:") then
+      local _fhead = inner:match("^([^:]+):")
+      if _fhead == "FILTER" and inner:match("^FILTER:.+,[^,]+,[^,]+$") then
+        local _frest2 = inner:sub(8)
+        local _fmode2 = _frest2:match(",([^,]+),([^,]+)$")
+        local _fre2 = _frest2:match(",[^,]+,([^,]+)$")
+        local _flistexpr2 = _frest2:sub(1, #_frest2 - (#_fmode2 or 0) - (#_fre2 or 0) - 2)
+        local _flist2 = expand_genex_in_string(_flistexpr2, ctx_target)
+        local _fkeep2 = {}
+        for _, _fe2 in ipairs(list_of(_flist2)) do
+          local _ism2 = _fe2:find(_fre2) ~= nil
+          if (_fmode2 == "INCLUDE" and _ism2) or (_fmode2 == "EXCLUDE" and not _ism2) then _fkeep2[#_fkeep2+1] = _fe2 end
+        end
+        return table.concat(_fkeep2, ";")
+      end
+      local _fparts = split_top(inner, ":")
+      if _fparts[1] == "FILTER" and #_fparts >= 4 then
+        local _frest = table.concat(_fparts, ":", 2)
+        local _fcparts = split_top(_frest, ",")
+        if #_fcparts < 3 then return "" end
+        local _flist = expand_genex_in_string(_fcparts[1], ctx_target)
+        local _fmode = _fcparts[2]
+        local _fre = table.concat(_fcparts, ",", 3)
+        local _fkeep = {}
+        for _, _fe in ipairs(list_of(_flist)) do
+          local _ism = _fe:find(_fre) ~= nil
+          if (_fmode == "INCLUDE" and _ism) or (_fmode == "EXCLUDE" and not _ism) then _fkeep[#_fkeep+1] = _fe end
+        end
+        return table.concat(_fkeep, ";")
+      end
+      if _fparts[1] == "REMOVE_DUPLICATES" and #_fparts >= 2 then
+        local _rlist = expand_genex_in_string(table.concat(_fparts, ":", 2), ctx_target)
+        local _rseen = {}; local _rout = {}
+        for _, _re in ipairs(list_of(_rlist)) do
+          if not _rseen[_re] then _rseen[_re] = true; _rout[#_rout+1] = _re end
+        end
+        return table.concat(_rout, ";")
+      end
+      if _fparts[1] == "JOIN" and #_fparts >= 3 then
+        local _jrest = table.concat(_fparts, ":", 2)
+        local _jcparts = split_top(_jrest, ",")
+        if #_jcparts < 2 then return "" end
+        local _jlist = expand_genex_in_string(_jcparts[1], ctx_target)
+        local _jglue = table.concat(_jcparts, ",", 2)
+        if _jglue == "$<COMMA>" or _jglue == "COMMA" then _jglue = "," end
+        _jglue = _jglue:gsub("%$<COMMA>", ",")
+        local _jparts = {}
+        for _, _je in ipairs(list_of(_jlist)) do _jparts[#_jparts+1] = _je end
+        return table.concat(_jparts, _jglue)
+      end
+    end
     if inner:match("^TARGET_PROPERTY:") then
       local tn2, prop2 = inner:match("^TARGET_PROPERTY:([^,]+),(.+)$")
       local tt2 = tn2 and targets[resolve_target(tn2)]
@@ -728,6 +780,15 @@ local function expand_genex_in_string(s, ctx_target)
         if prop2 == "INCLUDE_DIRECTORIES" then
           local parts = {}
           for _, x in ipairs(tt2.includes_priv or {}) do parts[#parts+1] = tostring(x) end
+          return table.concat(parts, ";")
+        end
+        if prop2 == "SOURCES" then
+          local parts = {}
+          for _, x in ipairs(tt2.sources or {}) do
+            local _sx = tostring(x)
+            if _sx:sub(1,1) ~= "/" then _sx = tt2.dir_src .. "/" .. _sx end
+            parts[#parts+1] = _sx
+          end
           return table.concat(parts, ";")
         end
         if prop2 == "INTERFACE_INCLUDE_DIRECTORIES" then
@@ -11193,15 +11254,20 @@ function repl_emit_files(srcdir, builddir)
       end
       local deps = {}
       local _flat_out_deps = {}
-      for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flat_out_deps[#_flat_out_deps+1] = part end end
+      for _, d in ipairs(c.depends or {}) do _flat_out_deps[#_flat_out_deps+1] = tostring(d) end
       for _, d in ipairs(_flat_out_deps) do
         local dd = expand_genex_in_string(tostring(d), nil)
+        dd = expand_all(tostring(d), nil)
         for _, _dp in ipairs(list_of(dd)) do
         dd = tostring(_dp)
         local rt = targets[resolve_target(dd)]
         if rt and not rt.imported and rt.type ~= "INTERFACE" then deps[#deps+1] = "$(" .. resolve_target(dd) .. "_OUT)"
         elseif custom_targets[dd] then deps[#deps+1] = dd
+        elseif dd:sub(1,1) == "/" and generated[rel_or_abs(builddir, dd)] then deps[#deps+1] = rel_or_abs(builddir, dd)
         elseif dd:sub(1,1) == "/" then deps[#deps+1] = rel_or_abs(builddir, dd)
+        elseif generated[dd] then deps[#deps+1] = dd
+        elseif generated[(c.dir and c.dir.bin or builddir) .. "/" .. dd] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
+        elseif generated[rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
         elseif file_exists((c.dir and c.dir.src or builddir) .. "/" .. dd) then deps[#deps+1] = (c.dir and c.dir.src or builddir) .. "/" .. dd
         else deps[#deps+1] = dd end
         end
@@ -11252,7 +11318,7 @@ function repl_emit_files(srcdir, builddir)
     elseif c.kind == "target" then
       local deps = {}
       local _flatdeps = {}
-      for _, d in ipairs(c.depends or {}) do for _, part in ipairs(list_of(tostring(d))) do _flatdeps[#_flatdeps+1] = part end end
+      for _, d in ipairs(c.depends or {}) do _flatdeps[#_flatdeps+1] = tostring(d) end
       c.depends = _flatdeps
       for _, d in ipairs(c.depends or {}) do
         local dd = expand_genex_in_string(tostring(d), nil)
