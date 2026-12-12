@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(genexorstrequal LANGUAGES CXX)
+add_library(mylib STATIC lib.cpp)
+set_target_properties(mylib PROPERTIES _qt_internal_use_exceptions ON)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/on.txt" CONTENT "$<IF:$<OR:$<STREQUAL:$<TARGET_PROPERTY:mylib,_qt_internal_use_exceptions>,DEFAULT>,$<STREQUAL:$<TARGET_PROPERTY:mylib,_qt_internal_use_exceptions>,>>,-fno-exceptions,$<IF:$<BOOL:$<TARGET_PROPERTY:mylib,_qt_internal_use_exceptions>>,-fexceptions,-fno-exceptions>>")
+add_library(mylib2 STATIC lib.cpp)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/unset.txt" CONTENT "$<IF:$<OR:$<STREQUAL:$<TARGET_PROPERTY:mylib2,_qt_internal_use_exceptions>,DEFAULT>,$<STREQUAL:$<TARGET_PROPERTY:mylib2,_qt_internal_use_exceptions>,>>,-fno-exceptions,$<IF:$<BOOL:$<TARGET_PROPERTY:mylib2,_qt_internal_use_exceptions>>,-fexceptions,-fno-exceptions>>")
