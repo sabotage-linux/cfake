@@ -10125,9 +10125,18 @@ local function collect_link_interface(t)
 end
 local function deps_on_str(t)
   local raw = t.props.DEPENDS_ON or ""
+  local autogen_raw = t.props.AUTOGEN_TARGET_DEPENDS or ""
+  if autogen_raw ~= "" then
+    if raw == "" then raw = autogen_raw else raw = raw .. ";" .. autogen_raw end
+  end
   if raw == "" then return "" end
   local parts = {}
+  local _seen_dep = {}
   for _, d in ipairs(list_of(raw)) do
+    local dd = tostring(d)
+    if _seen_dep[dd] then dd = nil end
+    _seen_dep[tostring(d)] = true
+    if dd ~= nil then
     local dd = tostring(d)
     local rt = targets[resolve_target(dd)]
     if rt and not rt.imported and rt.type ~= "INTERFACE" then parts[#parts+1] = "$(" .. resolve_target(dd) .. "_OUT)"
@@ -10136,6 +10145,7 @@ local function deps_on_str(t)
     elseif custom_targets[dd] then parts[#parts+1] = dd
     elseif dd:sub(1,1) == "/" then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
     else parts[#parts+1] = dd end
+    end
   end
   return table.concat(parts, " ")
 end

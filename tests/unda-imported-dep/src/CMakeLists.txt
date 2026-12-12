@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(undaimporteddep LANGUAGES CXX)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gen.txt" COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/gen.txt" VERBATIM)
+add_custom_target(gen_target DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen.txt")
+add_library(mylib STATIC lib.cpp)
+add_dependencies(mylib gen_target)
+add_executable(myexe main.cpp)
+target_link_libraries(myexe PRIVATE mylib)

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(autogentargetdeps LANGUAGES CXX)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gen.txt" COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/gen.txt" VERBATIM)
+add_custom_target(gen_target DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen.txt")
+add_library(mylib STATIC lib.cpp)
+set_property(TARGET mylib APPEND PROPERTY AUTOGEN_TARGET_DEPENDS gen_target)
