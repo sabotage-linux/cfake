@@ -4746,6 +4746,7 @@ reg("add_custom_target", function(args)
     elseif a == "USES_TERMINAL" or a == "COMMENT" or a == "WORKING_DIRECTORY" or a == "COMMAND_EXPAND_LISTS" then
       if a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 1 end
       i = i + 1
+    elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then i = i + 2
     elseif a == "VERBATIM" then i = i + 1
     else
       if mode == "COMMAND" then command[#command+1] = tostring(a)
@@ -4764,7 +4765,7 @@ reg("add_custom_target", function(args)
         if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _cur = {} end
         _in_cmd = true
       elseif _in_cmd then
-        if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" then
+        if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" or _a == "DEPFILE" or _a == "JOB_POOL" or _a == "JOB_SERVER_AWARE" then
           _in_cmd = false
         else
           _cur[#_cur+1] = _a
@@ -4792,6 +4793,7 @@ reg("add_custom_command", function(args)
     elseif a == "POST_BUILD" or a == "PRE_BUILD" or a == "PRE_LINK" then mode = "PHASE"; i = i + 1
     elseif a == "COMMENT" then comment = args[i+1]; i = i + 2
     elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 2
+    elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then i = i + 2
     elseif a == "VERBATIM" or a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" then i = i + 1
     else
       if mode == "OUTPUT" then outputs[#outputs+1] = tostring(a)
@@ -4816,7 +4818,7 @@ reg("add_custom_command", function(args)
         in_cmd = true
       elseif in_cmd then
         -- stop collecting at mode keywords that end the command list
-        if a == "OUTPUT" or a == "DEPENDS" or a == "BYPRODUCTS" or a == "COMMENT" or a == "WORKING_DIRECTORY" or a == "VERBATIM" or a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" or a == "MAIN_DEPENDENCY" or a == "TARGET" or a == "POST_BUILD" or a == "PRE_BUILD" or a == "PRE_LINK" then
+        if a == "OUTPUT" or a == "DEPENDS" or a == "BYPRODUCTS" or a == "COMMENT" or a == "WORKING_DIRECTORY" or a == "VERBATIM" or a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" or a == "MAIN_DEPENDENCY" or a == "TARGET" or a == "POST_BUILD" or a == "PRE_BUILD" or a == "PRE_LINK" or a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then
           in_cmd = false
         else
           curseg[#curseg+1] = a
