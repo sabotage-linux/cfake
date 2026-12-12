@@ -3495,7 +3495,12 @@ reg("file", function(args)
           elseif file_exists(_cand2) or is_dir(_cand2) then src = _cand2 end
         end
         if is_dir(src) then
-          local h = io.popen("cp -a -- '" .. src:gsub("'", "'\\''") .. "/.' '" .. dest:gsub("'", "'\\''") .. "/' 2>/dev/null"); if h then h:close() end
+          local _trail = src:sub(-1) == "/"
+          local _sdest = dest
+          if not _trail then _sdest = dest .. "/" .. basename(src:gsub("/+$", "")) end
+          mkdir_p2(_sdest)
+          local _srcnz = src:gsub("/+$", "")
+          local h = io.popen("cp -a -- '" .. _srcnz:gsub("'", "'\\''") .. "/.' '" .. _sdest:gsub("'", "'\\''") .. "/' 2>/dev/null"); if h then h:close() end
         else copy_file(src, dest .. "/" .. basename(src)) end
       end
     end
