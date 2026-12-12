@@ -4255,6 +4255,15 @@ S._std_target_prop = function(t, prop)
     else return "UNKNOWN_LIBRARY" end
   end
   if prop == "IMPORTED" then return t.imported and "TRUE" or "FALSE" end
+  if prop == "SOURCES" then
+    local parts = {}
+    for _, x in ipairs(t.sources or {}) do
+      local _sx = tostring(x)
+      if _sx:sub(1,1) ~= "/" then _sx = t.dir_src .. "/" .. _sx end
+      parts[#parts+1] = _sx
+    end
+    return table.concat(parts, ";")
+  end
   if prop == "AUTOMOC_PATH_PREFIX" then
     if t.props.AUTOMOC_PATH_PREFIX ~= nil then return t.props.AUTOMOC_PATH_PREFIX end
     return "OFF"
@@ -4432,6 +4441,14 @@ reg("get_target_property", function(args)
     set_var(outvar, join_list(t.opts_priv or {}))
   elseif prop == "LINK_LIBRARIES" then
     set_var(outvar, join_list(t.link_libs or {}))
+  elseif prop == "SOURCES" then
+    local parts = {}
+    for _, x in ipairs(t.sources or {}) do
+      local _sx = tostring(x)
+      if _sx:sub(1,1) ~= "/" then _sx = t.dir_src .. "/" .. _sx end
+      parts[#parts+1] = _sx
+    end
+    set_var(outvar, join_list(parts))
   elseif prop == "SOURCE_DIR" then
     set_var(outvar, t.dir_src or "")
   elseif prop == "BINARY_DIR" then
