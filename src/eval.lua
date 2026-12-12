@@ -647,10 +647,14 @@ local function expand_genex_in_string(s, ctx_target)
       if op then
         local args = split_top(rest or "", ",")
         local vals = {}
-        for _, a in ipairs(args) do vals[#vals+1] = (eval_expr(a) ~= "") end
-        if op == "AND" then for _, v in ipairs(vals) do if not v then return "" end end; return "1" end
-        if op == "OR" then for _, v in ipairs(vals) do if v then return "1" end end; return "" end
-        if op == "NOT" then return vals[1] and "" or "1" end
+        for _, a in ipairs(args) do
+          local _av = eval_expr(a)
+          if a:find("$<", 1, true) then _av = expand_genex_in_string(a, ctx_target) end
+          vals[#vals+1] = truthy(_av)
+        end
+        if op == "AND" then for _, v in ipairs(vals) do if not v then return "0" end end; return "1" end
+        if op == "OR" then for _, v in ipairs(vals) do if v then return "1" end end; return "0" end
+        if op == "NOT" then return vals[1] and "0" or "1" end
       end
     end
     local ifm = inner:match("^IF:(.*)$")
@@ -661,7 +665,7 @@ local function expand_genex_in_string(s, ctx_target)
         -- Branch text can hold a nested $<IF:...> from a variable value.
         -- Expand with the outermost-first expander, not the innermost
         -- gsub helper, or the nested IF loses its false branch.
-        if c ~= "" then return expand_genex_in_string(parts[2] or "", ctx_target) else return expand_genex_in_string(parts[3] or "", ctx_target) end
+        if truthy(c) then return expand_genex_in_string(parts[2] or "", ctx_target) else return expand_genex_in_string(parts[3] or "", ctx_target) end
       end
     end
     if inner == "COMMA" then return "," end
@@ -851,12 +855,25 @@ local function expand_genex_in_string(s, ctx_target)
       return ""
     end
     if inner:match("^STREQUAL:") then
-      local a, b = inner:match("^STREQUAL:([^,]*),(.*)$")
-      if a and b then return (expand_vars(a) == expand_vars(b)) and "1" or "" end
+      local _srest = inner:sub(10)
+      local _sparts = split_top(_srest, ",")
+      if #_sparts >= 2 then
+        local a = _sparts[1]
+        local b = table.concat(_sparts, ",", 2)
+        local _av = expand_genex_in_string(a, ctx_target)
+        local _bv = expand_genex_in_string(b, ctx_target)
+        _av = expand_vars(_av); _bv = expand_vars(_bv)
+        return (_av == _bv) and "1" or "0"
+      end
     end
     if inner:match("^EQUAL:") then
-      local a, b = inner:match("^EQUAL:([^,]*),(.*)$")
-      if a and b then return (tonumber(expand_vars(a)) == tonumber(expand_vars(b))) and "1" or "" end
+      local _erest = inner:sub(7)
+      local _eparts = split_top(_erest, ",")
+      if #_eparts >= 2 then
+        local _av2 = expand_vars(expand_genex_in_string(_eparts[1], ctx_target))
+        local _bv2 = expand_vars(expand_genex_in_string(table.concat(_eparts, ",", 2), ctx_target))
+        return (tonumber(_av2) == tonumber(_bv2)) and "1" or "0"
+      end
     end
     -- $<cond:result> generic: cond is a genex or a literal value.
     -- Split at the first colon at genex depth 0 so a nested $<CONFIG:x>
