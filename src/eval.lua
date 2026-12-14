@@ -2859,10 +2859,50 @@ reg("list", function(args)
     end
     set_var(var, join_list(lst))
   elseif sub == "REMOVE_ITEM" then
-    local lst = list_of(get_var(var)); local rem = {}
-    for i = 3, #args do rem[tostring(args[i])] = true end
-    local out = {}; for _, x in ipairs(lst) do if not rem[x] then out[#out+1] = x end end
-    set_var(var, join_list(out))
+    local _raw3, _ri3, _rp3 = _resolve_name(var)
+    local _base3 = nil
+    if _rp3 and _raw3 ~= _UNDEF and _raw3 ~= nil then _base3 = _raw3 else _base3 = cache_vars[var] end
+    if S._is_rope(_base3) and rawget(_base3, "_simple") == true then
+      local _rem3 = {}
+      for i = 3, #args do _rem3[tostring(args[i])] = true end
+      local _keep3 = {}
+      local _set3 = S._rope_ensure_set(_base3)
+      local _parts3 = _base3.parts
+      local _np3 = {}
+      for _pi3 = 1, #_parts3 do
+        local _pv3 = tostring(_parts3[_pi3])
+        if _pv3 == ";" then
+          -- separator chunk: materialize only if a kept element precedes
+        elseif _set3 ~= nil and _set3[_pv3] ~= nil and not _rem3[_pv3] and _pv3 ~= "" then
+          _np3[#_np3+1] = (#_np3 > 0 and ";" or "") .. _pv3; _keep3[_pv3] = true
+        elseif _pv3 ~= "" and not _pv3:find(";", 1, true) then
+          if not _rem3[_pv3] then _np3[#_np3+1] = (#_np3 > 0 and ";" or "") .. _pv3; _keep3[_pv3] = true end
+        else
+          local _els3 = list_of(_pv3)
+          for _, _el3 in ipairs(_els3) do
+            if not _rem3[_el3] then _np3[#_np3+1] = (#_np3 > 0 and ";" or "") .. _el3; _keep3[_el3] = true end
+          end
+        end
+      end
+      if #_np3 == 0 then set_var(var, "")
+      else
+        local _node3 = {__rope = true, parts = _np3, _simple = true, _flat = table.concat(_np3, "")}
+        local _ec3 = 0
+        -- _elem_count must count kept elements including duplicates;
+        -- recount from _np3 chunks (each chunk holds one element here).
+        _ec3 = #_np3
+        rawset(_node3, "_elem_count", _ec3); rawset(_node3, "_set_len", _ec3)
+        local _ns3 = {}; local _idx3b = 0
+        for _, _ch3 in ipairs(_np3) do local _el3b = _ch3:sub(1, 1) == ";" and _ch3:sub(2) or _ch3; _idx3b = _idx3b + 1; if _ns3[_el3b] == nil then _ns3[_el3b] = _idx3b end end
+        rawset(_node3, "_elem_set", _ns3)
+        set_var(var, _node3)
+      end
+    else
+      local lst = list_of(get_var(var)); local rem = {}
+      for i = 3, #args do rem[tostring(args[i])] = true end
+      local out = {}; for _, x in ipairs(lst) do if not rem[x] then out[#out+1] = x end end
+      set_var(var, join_list(out))
+    end
   elseif sub == "INSERT" then
     local lst = list_of(get_var(var)); local idx = tonumber(args[3]) or (#lst)
     for i = 4, #args do
