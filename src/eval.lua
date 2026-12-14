@@ -132,6 +132,7 @@ end
 local policy_old
 local function list_of(v)
   if v == nil then return {} end
+  if type(v) == "userdata" and repl.th_elems then return repl.th_elems(v) end
   if S._is_rope(v) then v = S._rope_flat(v) end
   if type(v) == "table" then return v end
   local s = tostring(v)
@@ -451,6 +452,63 @@ S._rope_contains = function(v, needle)
   if at == nil then return false end
   return at <= (rawget(v, "_set_len") or rawget(v, "_elem_count") or 0)
 end
+
+-- TH list helpers. TH values are userdata (cfake.thlist). Lua side
+-- promotes large flat lists on write and clones before mutation
+-- when the value may be shared (scope history, parent copies).
+S._th_threshold = tonumber(os.getenv("CFAKE_TH_THRESHOLD") or "") or 64
+S._th_is = function(v) return type(v) == "userdata" end
+S._th_maybe = function(v)
+  if os.getenv("CFAKE_NO_TH") then return v end
+  if type(v) ~= "string" then return v end
+  if not repl.th_new then return v end
+  local _, n = v:gsub(";", "")
+  local cnt = (v == "") and 0 or (n + 1)
+  if cnt < (S._th_threshold or 64) then return v end
+  local ud = repl.th_new(v)
+  if ud == nil then return v end
+  if S._th_fresh then S._th_fresh[ud] = true end
+  return ud
+end
+S._th_flat = function(v)
+  if S._th_is(v) and repl.th_flat then return repl.th_flat(v) end
+  if S._is_rope(v) then return S._rope_flat(v) end
+  return v
+end
+S._th_plain = function(v)
+  local f = S._th_flat(v)
+  if f == nil then return "" end
+  return tostring(f)
+end
+-- Clone gate for in-place mutation. Returns a writable TH or nil.
+-- Clone when value is not owned solely by current var write:
+--  - value lives in an outer scope (not own to current scope), or
+--  - scope history for var in current scope holds older entries
+--    with this same userdata, or
+--  - userdata was written through PARENT_SCOPE alias: callers pass
+--    own=false in that case by resolving target scope first.
+-- Lua list handlers resolve the raw value plus its scope index and
+-- pass own=true only when _scope_has_own(scope,name) and hist holds
+-- exactly one live entry for it (checked cheaply: last hist value
+-- is ud and entry length small is NOT reliable). Conservative v1:
+-- clone unless own flag says the current scope owns it AND the
+-- entry was created by a TH mutation in this activation. Globals
+-- S._th_fresh[ud]=true mark clones/new THs owned by writer.
+S._th_fresh = setmetatable({}, {__mode = "k"})
+S._th_owned_clone = function(v, own)
+  if not S._th_is(v) then return v end
+  if own and S._th_fresh[v] then return v end
+  if not repl.th_clone then return v end
+  local c = repl.th_clone(v)
+  if c == nil then return v end
+  S._th_fresh[c] = true
+  return c
+end
+S._th_mark_fresh = function(v)
+  if S._th_is(v) then S._th_fresh[v] = true end
+  return v
+end
+
 S._hist_append_c = repl.hist_append
 S._resolve_name_c = repl.resolve_name
 -- Cached REALPATH resolution. Full-path cache first. Misses fall to
@@ -489,6 +547,7 @@ S._realpath_cached = function(abs)
   return r
 end
 local function _scope_set(sc, name, value)
+  if type(value) == "string" and S._th_maybe then value = S._th_maybe(value) end
   _write_seq = _write_seq + 1
   if _write_seq % 50000 == 0 then S._mem_report("seq" .. tostring(_write_seq)) end
   if _ep2_on and _write_seq % 997 == 0 then local _cn2 = S._cur_node; if _cn2 then local _lk = tostring(_cn2.file) .. ":" .. tostring(_cn2.line) .. " " .. tostring(_cn2.cmd or ""); S._loc_by = S._loc_by or {}; S._loc_by[_lk] = (S._loc_by[_lk] or 0) + 1 end end
@@ -627,10 +686,12 @@ local function _scope_visible(name)
   if _present then
     if _v == _UNDEF then return nil end
     if S._is_rope(_v) then return S._rope_flat(_v) end
+    if type(_v) == "userdata" and repl.th_flat then return repl.th_flat(_v) end
     return _v
   end
   local _cv2 = cache_vars[name]
   if S._is_rope(_cv2) then return S._rope_flat(_cv2) end
+  if type(_cv2) == "userdata" and repl.th_flat then return repl.th_flat(_cv2) end
   return _cv2
 end
 local function knob_note_compare(varname, value)
@@ -684,12 +745,14 @@ local function get_var(name)
     end
     if _is_future(_v) then local mv = _materialize_future(_v); _scope_set(scopes[_idx], name, mv); return mv end
     if type(_v) == "table" and rawget(_v, "__rope") == true then return S._rope_flat(_v) end
+    if type(_v) == "userdata" and repl.th_flat then return repl.th_flat(_v) end
     return _v
   end
   do local _lv, _lok = S._lazy_argv(name); if _lok then return _lv end end
   local cv = cache_vars[name]
   if _is_future(cv) then local mv = _materialize_future(cv); cache_vars[name] = mv; return mv end
   if S._is_rope(cv) then return S._rope_flat(cv) end
+  if type(cv) == "userdata" and repl.th_flat then return repl.th_flat(cv) end
   return cv
 end
 local function set_var(name, value, parent)
@@ -1448,6 +1511,18 @@ local ere_replace_all
 -- registered handler semantics exactly. The emitter falls back
 -- to dispatch for every shape a helper does not claim.
 local _inl_rt = (function()
+local function _th_raw_of(name)
+  local _rv, _ri, _rp = _resolve_name(name)
+  if _rp and _rv ~= _UNDEF and _rv ~= nil then
+    if _is_future(_rv) then _rv = _materialize_future(_rv) end
+    if type(_rv) == "userdata" then return _rv, _ri end
+    return nil, _ri
+  end
+  local _cv = cache_vars[name]
+  if _is_future(_cv) then _cv = _materialize_future(_cv) end
+  if type(_cv) == "userdata" then return _cv, nil end
+  return nil, nil
+end
 local function _val_of(name)
   if S._macro_bindings and #S._macro_bindings > 0 then
     local _topf = S._macro_bindings[#S._macro_bindings]
@@ -1535,6 +1610,26 @@ local function _ts_inline_list_append(varname, tbl)
   local _base4 = nil
   if _rp4 and _raw4 ~= _UNDEF and _raw4 ~= nil then _base4 = _raw4
   else _base4 = cache_vars[name] end
+  if type(_base4) == "userdata" and repl.th_append_elems then
+    local _own4 = false
+    if _rp4 and _ri4 and _ri4 == #scopes and scopes[_ri4] and _scope_has_own(scopes[_ri4], name) then
+      local _h4 = rawget(scopes[_ri4], "__cfake_hist")
+      local _e4 = _h4 and rawget(_h4, name)
+      _own4 = true
+      if _e4 ~= nil and #_e4.s > 1 then _own4 = false; for _i4 = 1, #_e4.s do if _e4.v[_i4] ~= _base4 then _own4 = false; break end end; if _own4 then _own4 = true end end
+      -- single-entry hist or all-same-ud hist: own (loop above rechecks; all same means safe)
+      if _e4 ~= nil and #_e4.s > 1 then local _allsame = true; for _i5 = 1, #_e4.s do if _e4.v[_i5] ~= _base4 then _allsame = false; break end end; _own4 = _allsame end
+    end
+    local _w4 = S._th_owned_clone(_base4, _own4)
+    local _els = {}
+    for _, it in ipairs(tbl) do
+      if type(it) == "table" and rawget(it, "__quoted") then _els[#_els+1] = tostring(it[1])
+      elseif type(it) == "table" then for _, v in ipairs(it) do if v ~= _TS_SENT then for _, part in ipairs(list_of(tostring(v))) do _els[#_els+1] = part end end end
+      else if it ~= _TS_SENT then for _, part in ipairs(list_of(tostring(it))) do _els[#_els+1] = part end end end
+    end
+    if #_els > 0 then repl.th_append_elems(_w4, _els); set_var(name, _w4) end
+    return
+  end
   local cur_s = nil
   local _simple = true
   if S._is_rope(_base4) then
@@ -1576,12 +1671,20 @@ local function _ts_inline_list_append(varname, tbl)
       if S._is_rope(_base4) then
         local _node = S._rope_append_node(_base4, {";", _joined})
         rawset(_node, "_simple", true)
+        if (rawget(_node, "_elem_count") or 0) >= 64 and repl.th_new then
+          local _ud4 = S._th_maybe(S._rope_flat(_node)); if type(_ud4) ~= "userdata" then _ud4 = nil end
+          if _ud4 ~= nil then S._th_fresh[_ud4] = true; set_var(name, _ud4); return end
+        end
         set_var(name, _node)
       elseif cur_s == nil or cur_s == "" then set_var(name, _joined)
       else
         if type(_base4) == "string" then
           local _node = S._rope_append_node(_base4, {";", _joined})
           rawset(_node, "_simple", true)
+          if (rawget(_node, "_elem_count") or 0) >= 64 and repl.th_new then
+            local _ud5 = S._th_maybe(S._rope_flat(_node)); if type(_ud5) ~= "userdata" then _ud5 = nil end
+            if _ud5 ~= nil then S._th_fresh[_ud5] = true; set_var(name, _ud5); return end
+          end
           set_var(name, _node)
         else
           set_var(name, (cur_s or "") .. ";" .. _joined)
@@ -1716,6 +1819,8 @@ local function _ts_inline_gfc(outvar, pathv, mode)
   return true
 end
 local function _ts_inline_list_len(varname)
+  local _ud = _th_raw_of(tostring(varname))
+  if _ud ~= nil and repl.th_len then return repl.th_len(_ud) end
   local s = _val_of(tostring(varname))
   if s == "" then return 0 end
   if repl.list_len then return repl.list_len(s) end
@@ -1726,6 +1831,19 @@ local function _ts_inline_list_get(varname, idx)
   return _get_list_elem(s, idx)
 end
 local function _ts_dispatch_list_get(varname, idx, outvar, file, line)
+  do local _ud = _th_raw_of(tostring(varname))
+    if _ud ~= nil and repl.th_get then
+      local _n = repl.th_len(_ud)
+      local _ii = idx; if _ii < 0 then _ii = _n + _ii end
+      if _ii < 0 or _ii >= _n then
+        local _loc = basename(tostring(file)) .. ":" .. tostring(line)
+        if _n == 0 then io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(varname) .. ", " .. tostring(idx) .. " out of range (0, 0)\n\n")
+        else io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(idx) .. " out of range (" .. tostring(-_n) .. ", " .. tostring(_n - 1) .. ")\n\n") end
+        S.send_error = true; set_var(outvar, ""); return
+      end
+      set_var(outvar, repl.th_get(_ud, _ii)); return
+    end
+  end
   local s = _val_of(tostring(varname))
   local orig = idx
   if idx >= 0 and repl.list_get then
@@ -1757,6 +1875,20 @@ local function _ts_dispatch_list_get2(outvar, liststr, idxstr, file, line, is_na
     S.send_error = true
     set_var(outvar, "")
     return
+  end
+  if is_name then
+    local _ud = _th_raw_of(tostring(liststr))
+    if _ud ~= nil and repl.th_get then
+      local _n = repl.th_len(_ud)
+      local _ii = idx; if _ii < 0 then _ii = _n + _ii end
+      if _ii < 0 or _ii >= _n then
+        local _loc = basename(tostring(file)) .. ":" .. tostring(line)
+        if _n == 0 then io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(liststr) .. ", " .. tostring(idx) .. " out of range (0, 0)\n\n")
+        else io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(idx) .. " out of range (" .. tostring(-_n) .. ", " .. tostring(_n - 1) .. ")\n\n") end
+        S.send_error = true; set_var(outvar, ""); return
+      end
+      set_var(outvar, repl.th_get(_ud, _ii)); return
+    end
   end
   local s = is_name and _val_of(tostring(liststr)) or tostring(liststr == nil and "" or liststr)
   local orig = idx
@@ -2672,12 +2804,33 @@ eval_condition = function(args, qflags)
         -- lst may be a bare variable name (unquoted) or the expanded list string; resolve bare var name first
         local _lstval = lst
         local _lv = nil
+        do
+          local _rv0, _ri0, _rp0 = _resolve_name(tostring(lst))
+          if _rp0 and type(_rv0) == "userdata" and repl.th_contains then
+            return repl.th_contains(_rv0, tostring(_needle))
+          end
+          if not _rp0 then
+            local _cv8 = cache_vars[tostring(lst)]
+            if type(_cv8) == "userdata" and repl.th_contains then
+              return repl.th_contains(_cv8, tostring(_needle))
+            end
+          end
+        end
         if lst ~= nil and not tostring(lst):find(";", 1, true) then _lv = get_var(tostring(lst)); if _lv ~= nil then _lstval = _lv end end
         do
           local _rv, _ri2, _rp2 = _resolve_name(tostring(lst))
           if _rp2 and S._is_rope(_rv) then
             local _rc = S._rope_contains(_rv, tostring(_needle))
             if _rc ~= nil then return _rc end
+          end
+          if _rp2 and type(_rv) == "userdata" and repl.th_contains then
+            return repl.th_contains(_rv, tostring(_needle))
+          end
+          if not _rp2 then
+            local _cv9 = cache_vars[tostring(lst)]
+            if type(_cv9) == "userdata" and repl.th_contains then
+              return repl.th_contains(_cv9, tostring(_needle))
+            end
           end
         end
         local _elems = list_of(_lstval)
@@ -2762,7 +2915,60 @@ reg("list", function(args)
     if n == 0 then list_error("list index: " .. tostring(var) .. ", " .. tostring(idx) .. " out of range (0, 0)")
     else list_error("list index: " .. tostring(math.floor(idx)) .. " out of range (" .. tostring(-n) .. ", " .. tostring(n - 1) .. ")") end
   end
+  local function _th_raw()
+    local _rv, _ri, _rp = _resolve_name(var)
+    if _rp and _rv ~= _UNDEF and _rv ~= nil then
+      if _is_future(_rv) then _rv = _materialize_future(_rv) end
+      return _rv, _ri, true
+    end
+    local _cv = cache_vars[var]
+    if _is_future(_cv) then _cv = _materialize_future(_cv) end
+    return _cv, nil, false
+  end
+  local function _th_own(_ri, _rp, _raw)
+    if not _rp then return false end
+    if _ri ~= #scopes then return false end
+    local _sc = scopes[_ri]
+    if not _sc then return false end
+    if not _scope_has_own(_sc, var) then return false end
+    local _h = rawget(_sc, "__cfake_hist")
+    if _h then
+      local _e = rawget(_h, var)
+      if _e ~= nil and #_e.s > 1 then
+        -- older snapshots may alias this userdata; clone unless
+        -- every hist entry is this same userdata (rewrite chain)
+        for _i2 = 1, #_e.s do if _e.v[_i2] ~= _raw then return false end end
+      end
+    end
+    return true
+  end
+  local function _th_writable()
+    local _raw, _ri, _rp = _th_raw()
+    if not S._th_is(_raw) then return nil, _raw end
+    local _w = S._th_owned_clone(_raw, _th_own(_ri, _rp, _raw))
+    return _w, _raw
+  end
+  local function _th_elems_from_args(from)
+    local _out = {}
+    for i = from, #args do
+      local _av = tostring(args[i])
+      if _av == "\001EMPTY\001" then
+      elseif _av == "" then _out[#_out+1] = ""
+      else for _, _part in ipairs(list_of(_av)) do _out[#_out+1] = _part end end
+    end
+    return _out
+  end
+
   if sub == "APPEND" then
+    do local _w, _raw0 = _th_writable()
+      if _w ~= nil then
+        local _els = _th_elems_from_args(3)
+        if #_els > 0 then repl.th_append_elems(_w, _els); set_var(var, _w) end
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+      if S._th_is(_raw0) then _raw0 = nil end
+    end
     local _cur_s = get_var(var)
     local _simple = true
     if _cur_s ~= nil and (_cur_s:find("\\;", 1, true) or _cur_s:find("\001", 1, true)) then _simple = false end
@@ -2791,7 +2997,12 @@ reg("list", function(args)
           else _base2 = cache_vars[var] end
           if _is_future(_base2) then _base2 = _materialize_future(_base2) end
           if S._is_rope(_base2) or type(_base2) == "string" then
-            local _nd2 = S._rope_append_node(_base2, {";", _joined}); rawset(_nd2, "_simple", true); set_var(var, _nd2)
+            local _nd2 = S._rope_append_node(_base2, {";", _joined}); rawset(_nd2, "_simple", true)
+            if (rawget(_nd2, "_elem_count") or 0) >= 64 and repl.th_new then
+              local _ud = S._th_maybe(S._rope_flat(_nd2)); if type(_ud) ~= "userdata" then _ud = nil end
+              if _ud ~= nil then S._th_fresh[_ud] = true; set_var(var, _ud)
+              else set_var(var, _nd2) end
+            else set_var(var, _nd2) end
           else
             set_var(var, _cur_s .. ";" .. _joined)
           end
@@ -2823,6 +3034,14 @@ reg("list", function(args)
       set_var(var, join_list(cur))
     end
   elseif sub == "PREPEND" then
+    do local _w = _th_writable()
+      if _w ~= nil then
+        local _els = _th_elems_from_args(3)
+        if #_els > 0 then repl.th_insert_elems(_w, 0, _els); set_var(var, _w) end
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+    end
     local cur = list_of(get_var(var)); local pre = {}
     for i = 3, #args do
       for _, _part in ipairs(list_of(tostring(args[i]))) do pre[#pre+1] = _part end
@@ -2831,6 +3050,17 @@ reg("list", function(args)
     set_var(var, join_list(pre))
   elseif sub == "GET" then
     local idx = tonumber(args[3]); local outvar = args[4]
+    do local _rawg = _th_raw()
+      if S._th_is(_rawg) then
+        local _n = repl.th_len(_rawg)
+        if idx == nil then list_range_error(0, _n); set_var(outvar, ""); if _ep2_on then _list_acc(sub, _t_l0) end; return end
+        local _ii = idx; if _ii < 0 then _ii = _n + _ii end
+        if _ii < 0 or _ii >= _n then list_range_error(idx, _n); set_var(outvar, ""); if _ep2_on then _list_acc(sub, _t_l0) end; return end
+        set_var(outvar, repl.th_get(_rawg, _ii))
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+    end
     if repl.list_get and idx ~= nil then
       local _gv = repl.list_get(tostring(get_var(var) or ""), idx)
       if _gv ~= nil then set_var(outvar, _gv); if _ep2_on then _list_acc(sub, _t_l0) end; return end
@@ -2845,9 +3075,15 @@ reg("list", function(args)
     if idx < 0 or idx >= #lst then list_range_error(_orig, #lst); set_var(outvar, ""); return end
     set_var(outvar, lst[idx+1] or "")
   elseif sub == "LENGTH" then
+    do local _rawl = _th_raw()
+      if S._th_is(_rawl) then set_var(args[3], tostring(repl.th_len(_rawl))); if _ep2_on then _list_acc(sub, _t_l0) end; return end
+    end
     if repl.list_len then set_var(args[3], tostring(repl.list_len(tostring(get_var(var) or ""))))
     else set_var(args[3], tostring(#list_of(get_var(var)))) end
   elseif sub == "FIND" then
+    do local _rawf = _th_raw()
+      if S._th_is(_rawf) then set_var(args[4], tostring(repl.th_find(_rawf, tostring(args[3] or "")))); if _ep2_on then _list_acc(sub, _t_l0) end; return end
+    end
     local lst = list_of(get_var(var)); local needle = args[3]; local found = -1
     for i, x in ipairs(lst) do if x == needle then found = i - 1; break end end
     set_var(args[4], tostring(found))
@@ -2858,6 +3094,25 @@ reg("list", function(args)
     local _out = {}; for _, _x in ipairs(lst) do _out[#_out+1] = tostring(_x) end
     set_var(args[4], table.concat(_out, glue))
   elseif sub == "REMOVE_AT" then
+    do local _w = _th_writable()
+      if _w ~= nil then
+        local _n = repl.th_len(_w)
+        local _idxs = {}
+        for i = 3, #args do
+          local _idx = tonumber(args[i])
+          if _idx == nil then list_range_error(0, _n) else _idxs[#_idxs+1] = _idx end
+        end
+        table.sort(_idxs, function(a,b) return a > b end)
+        for _, _idx in ipairs(_idxs) do
+          local _ii = _idx; if _ii < 0 then _ii = _n + _ii end
+          if _ii < 0 or _ii >= _n then list_range_error(_idx, _n)
+          else repl.th_delete_at(_w, _ii); _n = _n - 1 end
+        end
+        set_var(var, _w)
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+    end
     local lst = list_of(get_var(var))
     for i = #args, 3, -1 do
       local idx = tonumber(args[i])
@@ -2868,6 +3123,14 @@ reg("list", function(args)
     end
     set_var(var, join_list(lst))
   elseif sub == "REMOVE_ITEM" then
+    do local _w = _th_writable()
+      if _w ~= nil then
+        for i = 3, #args do repl.th_remove_item(_w, tostring(args[i] or "")) end
+        set_var(var, _w)
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+    end
     local _raw3, _ri3, _rp3 = _resolve_name(var)
     local _base3 = nil
     if _rp3 and _raw3 ~= _UNDEF and _raw3 ~= nil then _base3 = _raw3 else _base3 = cache_vars[var] end
@@ -2913,6 +3176,20 @@ reg("list", function(args)
       set_var(var, join_list(out))
     end
   elseif sub == "INSERT" then
+    do local _w = _th_writable()
+      if _w ~= nil then
+        local _n = repl.th_len(_w)
+        local _pos = tonumber(args[3])
+        if _pos == nil then _pos = _n end
+        if _pos < 0 then _pos = _n + _pos end
+        if _pos < 0 then _pos = 0 end
+        if _pos > _n then _pos = _n end
+        local _els = _th_elems_from_args(4)
+        if #_els > 0 then repl.th_insert_elems(_w, _pos, _els); set_var(var, _w) end
+        if _ep2_on then _list_acc(sub, _t_l0) end
+        return
+      end
+    end
     local lst = list_of(get_var(var)); local idx = tonumber(args[3]) or (#lst)
     for i = 4, #args do
       for _, _part in ipairs(list_of(tostring(args[i]))) do table.insert(lst, idx + 1, _part); idx = idx + 1 end
@@ -3061,6 +3338,9 @@ reg("list", function(args)
     end
     if outvar then set_var(outvar, join_list(out)) else set_var(var, join_list(out)) end
   elseif sub == "REMOVE_DUPLICATES" then
+    do local _w = _th_writable()
+      if _w ~= nil then repl.th_dedup(_w); set_var(var, _w); if _ep2_on then _list_acc(sub, _t_l0) end; return end
+    end
     local lst = list_of(get_var(var))
     local seen = {}; local out = {}
     for _, x in ipairs(lst) do if not seen[tostring(x)] then seen[tostring(x)] = true; out[#out+1] = x end end

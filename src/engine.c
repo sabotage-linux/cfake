@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include <regex.h>
 #include <strings.h>
+#include <stdint.h>
 #include <errno.h>
 #include <lua.h>
 #include <lauxlib.h>
@@ -614,6 +615,549 @@ static int l_list_sort(lua_State *L) {
   lua_pushstring(L, joined ? joined : "");
   free(joined);
   cvec_free_all(&sv);
+  return 1;
+}
+
+
+/* ---- TH list: parent-link treap + dup-chain hash + offset byte store ----
+   Lua userdata "cfake.thlist". Payload per node: off u32, len u32, next u32 node-id.
+   node-id = 0 none else id+1 index into nodes pool vector. Pool gives stable ids;
+   treap links store ids, not pointers. Hash value stores head node-id.
+   Store: append-only bytes. Offsets stay valid across realloc. Deleted bytes stay holes.
+   Lua treats TH as mutable owned value; clone via th_clone before mutation when shared.
+   Ref tracking is Lua-side (S._th_share). C side mutates in place. */
+typedef struct { uint32_t prior, cnt; uint32_t l, r, p; } THNode; /* ids, 0 = none; index+1 */
+typedef struct THRec {
+  uint32_t prior, cnt, l, r, p;   /* treap header */
+  uint32_t off, len;              /* element bytes in store */
+  uint32_t next;                  /* next dup same value, node-id */
+} THRec;
+typedef struct {
+  THRec *recs; size_t nrecs, caprecs;  /* node-id = idx+1 */
+  uint32_t root;                       /* node-id */
+  unsigned seed;
+  char *store; size_t slen, scap;
+  /* hash: open addressing; key = off/len/hash of first node */
+  uint32_t *h_off;   /* per slot: off of representative element; valid if h_cnt>0 */
+  uint32_t *h_len;
+  uint32_t *h_head;  /* node-id chain head */
+  uint32_t *h_cnt;
+  uint64_t *h_hash;
+  size_t hcap, hused, hlive;
+  char *flat;        /* cached joined string, NULL dirty */
+} THList;
+static THList *th_new(void){
+  THList *t = (THList *)calloc(1, sizeof(THList));
+  if(!t) return NULL;
+  t->seed = 385;
+  t->hcap = 64;
+  t->h_off = (uint32_t *)calloc(t->hcap, sizeof(uint32_t));
+  t->h_len = (uint32_t *)calloc(t->hcap, sizeof(uint32_t));
+  t->h_head = (uint32_t *)calloc(t->hcap, sizeof(uint32_t));
+  t->h_cnt = (uint32_t *)calloc(t->hcap, sizeof(uint32_t));
+  t->h_hash = (uint64_t *)calloc(t->hcap, sizeof(uint64_t));
+  if(!t->h_off || !t->h_len || !t->h_head || !t->h_cnt || !t->h_hash){ free(t->h_off); free(t->h_len); free(t->h_head); free(t->h_cnt); free(t->h_hash); free(t); return NULL; }
+  return t;
+}
+static void th_free(THList *t){
+  if(!t) return;
+  free(t->recs); free(t->store);
+  free(t->h_off); free(t->h_len); free(t->h_head); free(t->h_cnt); free(t->h_hash);
+  free(t->flat); free(t);
+}
+static uint32_t th_cntid(THList *t, uint32_t id){ return id ? t->recs[id-1].cnt : 0; }
+static uint32_t th_size(THList *t){ return th_cntid(t, t->root); }
+static void th_upd(THList *t, uint32_t id){ if(id) t->recs[id-1].cnt = 1 + th_cntid(t, t->recs[id-1].l) + th_cntid(t, t->recs[id-1].r); }
+static uint32_t th_rand(THList *t){
+  t->seed = t->seed * 1103515245u + 12345u;
+  return (t->seed >> 1) & 0x7fffffffu;
+}
+static uint64_t th_hash_bytes(const char *s, size_t n){
+  uint64_t h = 1469598103934665603ULL;
+  for(size_t i = 0; i < n; i++){ h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+  return h;
+}
+static int th_store_add(THList *t, const char *s, size_t n, uint32_t *off_out){
+  size_t need = t->slen + n + 1;
+  if(need > t->scap){
+    size_t nc = t->scap ? t->scap : 4096;
+    while(nc < need) nc *= 2;
+    char *nb = (char *)realloc(t->store, nc);
+    if(!nb) return 0;
+    t->store = nb; t->scap = nc;
+  }
+  *off_out = (uint32_t)t->slen;
+  memcpy(t->store + t->slen, s, n);
+  t->slen += n;
+  t->store[t->slen++] = 0;
+  return 1;
+}
+static int th_elem_eq(THList *t, uint32_t off, uint32_t len, uint64_t h, const char *s, size_t n, uint64_t hs){
+  return h == hs && len == n && (n == 0 || memcmp(t->store + off, s, n) == 0);
+}
+/* hash slot find; returns slot index or SIZE_MAX when absent and !create */
+#define TH_NONE ((size_t)-1)
+static size_t th_hfind(THList *t, const char *s, size_t n, uint64_t h, int create){
+  size_t mask = t->hcap - 1;
+  size_t i = (size_t)h & mask;
+  size_t tomb = TH_NONE;
+  while(1){
+    uint32_t c = t->h_cnt[i];
+    if(c == 0 && &(t->h_hash[i])){
+      /* distinguish empty vs tombstone by count sentinel: use head==UINT32_MAX for tombstone */
+      if(t->h_head[i] == UINT32_MAX){
+        if(tomb == TH_NONE) tomb = i;
+      } else {
+        if(!create) return TH_NONE;
+        return tomb != TH_NONE ? tomb : i;
+      }
+    } else if(th_elem_eq(t, t->h_off[i], t->h_len[i], t->h_hash[i], s, n, h)){
+      return i;
+    }
+    i = (i + 1) & mask;
+  }
+}
+static int th_hgrow(THList *t){
+  size_t ocap = t->hcap, ncap = ocap * 2;
+  uint32_t *oof = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+  uint32_t *oln = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+  uint32_t *ohd = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+  uint32_t *oct = (uint32_t *)calloc(ncap, sizeof(uint32_t));
+  uint64_t *ohs = (uint64_t *)calloc(ncap, sizeof(uint64_t));
+  if(!oof || !oln || !ohd || !oct || !ohs){ free(oof); free(oln); free(ohd); free(oct); free(ohs); return 0; }
+  uint32_t *pf = t->h_off, *pl = t->h_len, *ph = t->h_head, *pc = t->h_cnt; uint64_t *ps = t->h_hash;
+  t->h_off = oof; t->h_len = oln; t->h_head = ohd; t->h_cnt = oct; t->h_hash = ohs; t->hcap = ncap; t->hused = t->hlive;
+  for(size_t i = 0; i < ocap; i++){
+    if(pc[i] == 0) continue;
+    size_t j = th_hfind(t, t->store + pf[i], pl[i], ps[i], 1);
+    t->h_off[j] = pf[i]; t->h_len[j] = pl[i]; t->h_head[j] = ph[i]; t->h_cnt[j] = pc[i]; t->h_hash[j] = ps[i];
+  }
+  free(pf); free(pl); free(ph); free(pc); free(ps);
+  return 1;
+}
+static void th_hadd(THList *t, uint32_t off, uint32_t len, uint32_t nodeid, uint64_t h){
+  if((t->hused + 1) * 10 > t->hcap * 7) th_hgrow(t);
+  size_t i = th_hfind(t, t->store + off, len, h, 1);
+  if(t->h_cnt[i] == 0){
+    int was_tomb = (t->h_head[i] == UINT32_MAX);
+    t->h_off[i] = off; t->h_len[i] = len; t->h_hash[i] = h;
+    t->h_head[i] = nodeid; t->h_cnt[i] = 1;
+    t->hlive++; if(!was_tomb) t->hused++;
+  } else {
+    t->recs[nodeid-1].next = t->h_head[i];
+    t->h_head[i] = nodeid;
+    t->h_cnt[i]++;
+  }
+}
+/* returns 1 removed; new head node-id returned via head_out (0 when count hit 0) */
+static int th_hremove(THList *t, uint32_t nodeid, uint32_t *head_out){
+  THRec *r = &t->recs[nodeid-1];
+  const char *s = t->store + r->off;
+  uint64_t h = th_hash_bytes(s, r->len);
+  size_t i = th_hfind(t, s, r->len, h, 0);
+  if(i == TH_NONE || t->h_cnt[i] == 0){ *head_out = 0; return 0; }
+  /* unlink nodeid from chain */
+  uint32_t cur = t->h_head[i], prev = 0;
+  while(cur){
+    if(cur == nodeid){
+      uint32_t nxt = t->recs[cur-1].next;
+      if(prev) t->recs[prev-1].next = nxt; else t->h_head[i] = nxt;
+      break;
+    }
+    prev = cur; cur = t->recs[cur-1].next;
+  }
+  t->h_cnt[i]--;
+  if(t->h_cnt[i] == 0){ t->h_head[i] = UINT32_MAX; t->hlive--; *head_out = 0; }
+  else *head_out = t->h_head[i];
+  return 1;
+}
+static void th_split(THList *t, uint32_t id, uint32_t k, uint32_t *l, uint32_t *r){
+  if(!id){ *l = *r = 0; return; }
+  uint32_t lc = th_cntid(t, t->recs[id-1].l);
+  if(lc >= k){
+    th_split(t, t->recs[id-1].l, k, l, &t->recs[id-1].l);
+    if(t->recs[id-1].l) t->recs[t->recs[id-1].l-1].p = id;
+    *r = id; t->recs[id-1].p = 0; th_upd(t, *r);
+  } else {
+    th_split(t, t->recs[id-1].r, k - lc - 1, &t->recs[id-1].r, r);
+    if(t->recs[id-1].r) t->recs[t->recs[id-1].r-1].p = id;
+    *l = id; t->recs[id-1].p = 0; th_upd(t, *l);
+  }
+}
+static uint32_t th_merge(THList *t, uint32_t a, uint32_t b){
+  if(!a){ if(b) t->recs[b-1].p = 0; return b; }
+  if(!b){ t->recs[a-1].p = 0; return a; }
+  if(t->recs[a-1].prior > t->recs[b-1].prior){
+    t->recs[a-1].r = th_merge(t, t->recs[a-1].r, b);
+    if(t->recs[a-1].r) t->recs[t->recs[a-1].r-1].p = a;
+    t->recs[a-1].p = 0; th_upd(t, a); return a;
+  }
+  t->recs[b-1].l = th_merge(t, a, t->recs[b-1].l);
+  if(t->recs[b-1].l) t->recs[t->recs[b-1].l-1].p = b;
+  t->recs[b-1].p = 0; th_upd(t, b); return b;
+}
+static uint32_t th_newnode(THList *t){
+  if(t->nrecs == t->caprecs){
+    size_t nc = t->caprecs ? t->caprecs * 2 : 128;
+    THRec *nr = (THRec *)realloc(t->recs, nc * sizeof(THRec));
+    if(!nr) return 0;
+    t->recs = nr; t->caprecs = nc;
+  }
+  uint32_t id = (uint32_t)(t->nrecs + 1);
+  THRec *r = &t->recs[t->nrecs++];
+  memset(r, 0, sizeof *r);
+  r->prior = th_rand(t);
+  r->cnt = 1;
+  return id;
+}
+static uint32_t th_getid(THList *t, uint32_t idx){
+  uint32_t n = t->root;
+  while(n){
+    uint32_t ls = th_cntid(t, t->recs[n-1].l);
+    if(idx == ls) return n;
+    if(idx < ls) n = t->recs[n-1].l;
+    else { idx -= ls + 1; n = t->recs[n-1].r; }
+  }
+  return 0;
+}
+static long th_rank_of(THList *t, uint32_t id){
+  if(!id) return -1;
+  long rank = (long)th_cntid(t, t->recs[id-1].l);
+  uint32_t n = id;
+  while(t->recs[n-1].p){
+    uint32_t par = t->recs[n-1].p;
+    if(n == t->recs[par-1].r) rank += 1 + (long)th_cntid(t, t->recs[par-1].l);
+    n = par;
+  }
+  return rank;
+}
+static void th_dirty(THList *t){ free(t->flat); t->flat = NULL; }
+
+static int th_verify(THList *t, uint32_t id, uint32_t parent, uint32_t *count, char *err, size_t errsz){
+  if(!id){ *count = 0; return 1; }
+  if(id > t->nrecs){ snprintf(err,errsz,"bad id %u > nrecs %zu",id,t->nrecs); return 0; }
+  THRec *r = &t->recs[id-1];
+  if(r->p != parent){ snprintf(err,errsz,"parent mismatch id=%u p=%u expect=%u off=%u len=%u cnt=%u",id,r->p,parent,r->off,r->len,r->cnt); return 0; }
+  uint32_t lc=0, rc=0;
+  if(!th_verify(t,r->l,id,&lc,err,errsz)) return 0;
+  if(!th_verify(t,r->r,id,&rc,err,errsz)) return 0;
+  if(r->cnt != lc+rc+1){ snprintf(err,errsz,"cnt mismatch id=%u cnt=%u l=%u r=%u off=%u len=%u",id,r->cnt,lc,rc,r->off,r->len); return 0; }
+  *count = lc+rc+1;
+  return 1;
+}
+static void th_verify_or_die(THList *t, const char *where){
+  static int th_verify_on = -1;
+  if(th_verify_on < 0) th_verify_on = getenv("CFAKE_TH_VERIFY") ? 1 : 0;
+  if(!th_verify_on) return;
+  char err[256]; uint32_t c=0;
+  if(!th_verify(t,t->root,0,&c,err,sizeof err)){
+    fprintf(stderr,"THVERIFY FAIL at %s: %s (nrecs=%zu size=%u)\n", where, err, t->nrecs, th_size(t));
+    abort();
+  }
+  if(c != th_size(t)){ fprintf(stderr,"THVERIFY FAIL at %s: count %u size %u\n",where,c,th_size(t)); abort(); }
+}
+static int th_insert_at(THList *t, uint32_t pos, const char *s, size_t n){
+  uint32_t sz = th_size(t);
+  if(pos > sz) pos = sz;
+  uint32_t off = 0;
+  if(!th_store_add(t, s, n, &off)) return 0;
+  uint32_t id = th_newnode(t);
+  if(!id) return 0;
+  THRec *r = &t->recs[id-1];
+  r->off = off; r->len = (uint32_t)n; r->next = 0;
+  uint32_t l, rr;
+  th_split(t, t->root, pos, &l, &rr);
+  t->root = th_merge(t, th_merge(t, l, id), rr);
+  th_hadd(t, off, (uint32_t)n, id, th_hash_bytes(t->store + off, n));
+  th_dirty(t);
+  th_verify_or_die(t, "insert_at");
+  return 1;
+}
+static int th_delete_at(THList *t, uint32_t pos){
+  if(pos >= th_size(t)) return 0;
+  uint32_t id = th_getid(t, pos);
+  uint32_t l, tmp, mid, rr;
+  th_split(t, t->root, pos, &l, &tmp);
+  th_split(t, tmp, 1, &mid, &rr);
+  t->root = th_merge(t, l, rr);
+  uint32_t head = 0;
+  th_hremove(t, id, &head);
+  /* recycle: zero slot; pool grows monotonically (ids never reused while hash may hold stale? removed above) */
+  memset(&t->recs[id-1], 0, sizeof(THRec));
+  th_dirty(t);
+  th_verify_or_die(t, "delete_at");
+  return 1;
+}
+static long th_find_first(THList *t, const char *s, size_t n){
+  uint64_t h = th_hash_bytes(s, n);
+  size_t i = th_hfind(t, s, n, h, 0);
+  if(i == TH_NONE || t->h_cnt[i] == 0) return -1;
+  /* chain head is one occurrence; first in list order needs min rank over chain (dups rare) */
+  long best = -1;
+  uint32_t cur = t->h_head[i];
+  while(cur){
+    long rk = th_rank_of(t, cur);
+    if(best < 0 || rk < best) best = rk;
+    cur = t->recs[cur-1].next;
+  }
+  return best;
+}
+static int th_contains_q(THList *t, const char *s, size_t n){
+  uint64_t h = th_hash_bytes(s, n);
+  size_t i = th_hfind(t, s, n, h, 0);
+  return i != TH_NONE && t->h_cnt[i] > 0;
+}
+static void th_inorder_ids(THList *t, uint32_t id, uint32_t *out, uint32_t *idx){
+  if(!id) return;
+  th_inorder_ids(t, t->recs[id-1].l, out, idx);
+  out[(*idx)++] = id;
+  th_inorder_ids(t, t->recs[id-1].r, out, idx);
+}
+static char *th_flat_str(THList *t){
+  if(t->flat) return t->flat;
+  uint32_t n = th_size(t);
+  size_t tot = 1;
+  for(uint32_t i = 0; i < t->nrecs; i++){
+    if(t->recs[i].cnt) tot += (size_t)t->recs[i].len * 2 + 2;
+  }
+  char *out = (char *)malloc(tot);
+  if(!out) return NULL;
+  uint32_t *ids = n ? (uint32_t *)malloc(n * sizeof(uint32_t)) : NULL;
+  if(n && !ids){ free(out); return NULL; }
+  uint32_t cnt = 0;
+  if(n) th_inorder_ids(t, t->root, ids, &cnt);
+  size_t o = 0;
+  for(uint32_t i = 0; i < n; i++){
+    uint32_t id = ids[i];
+    if(i) out[o++] = ';';
+    if(!id) continue;
+    const char *e = t->store + t->recs[id-1].off;
+    uint32_t el = t->recs[id-1].len;
+    for(uint32_t j = 0; j < el; j++){
+      char c = e[j];
+      if(c == ';' || c == '\001'){ out[o++] = '\\'; out[o++] = ';'; }
+      else out[o++] = c;
+    }
+  }
+  out[o] = 0;
+  free(ids);
+  t->flat = out;
+  return out;
+}
+static THList *th_clone(THList *src){
+  THList *t = th_new();
+  if(!t) return NULL;
+  /* grow structures once */
+  uint32_t n = th_size(src);
+  if(n > 0){
+    t->recs = (THRec *)realloc(t->recs, (n + 8) * sizeof(THRec));
+    if(!t->recs){ th_free(t); return NULL; }
+    t->caprecs = n + 8;
+    t->scap = src->slen ? src->slen : 4096;
+    t->store = (char *)malloc(t->scap);
+    if(!t->store){ th_free(t); return NULL; }
+    memcpy(t->store, src->store, src->slen);
+    t->slen = src->slen;
+  }
+  uint32_t *ids = n ? (uint32_t *)malloc(n * sizeof(uint32_t)) : NULL;
+  if(n && !ids){ th_free(t); return NULL; }
+  uint32_t cnt = 0;
+  if(n) th_inorder_ids(src, src->root, ids, &cnt);
+  /* insert in order: treap shape differs but order and values match. Hash rebuilt by inserts. */
+  for(uint32_t i = 0; i < n; i++){
+    uint32_t sid = ids[i];
+    uint32_t off = src->recs[sid-1].off, len = src->recs[sid-1].len;
+    uint32_t id = th_newnode(t);
+    if(!id){ free(ids); th_free(t); return NULL; }
+    THRec *r = &t->recs[id-1];
+    r->off = off; r->len = len; r->next = 0;
+    uint32_t l, rr;
+    th_split(t, t->root, th_size(t), &l, &rr);
+    t->root = th_merge(t, th_merge(t, l, id), rr);
+    th_hadd(t, off, len, id, th_hash_bytes(t->store + off, len));
+  }
+  free(ids);
+  return t;
+}
+static int th_remove_item(THList *t, const char *s, size_t n){
+  int removed = 0;
+  while(1){
+    long r = th_find_first(t, s, n);
+    if(r < 0) break;
+    if(!th_delete_at(t, (uint32_t)r)) break;
+    removed++;
+  }
+  return removed;
+}
+static int th_remove_duplicates(THList *t){
+  /* keep first occurrence; iterate positions descending collects dup ranks, delete high to low */
+  uint32_t n = th_size(t);
+  if(n == 0) return 1;
+  uint32_t *ids = (uint32_t *)malloc(n * sizeof(uint32_t));
+  if(!ids) return 0;
+  uint32_t cnt = 0; th_inorder_ids(t, t->root, ids, &cnt);
+  /* mark duplicates by rank scan with hash presence handled by delete order: collect ranks to delete */
+  uint32_t *kill = (uint32_t *)malloc(n * sizeof(uint32_t));
+  if(!kill){ free(ids); return 0; }
+  uint32_t nk = 0;
+  /* simple O(n^2) worst only when called; large dedup uses hash chain ranks */
+  for(uint32_t i = 0; i < n; i++){
+    uint32_t id = ids[i];
+    const char *s = t->store + t->recs[id-1].off;
+    uint32_t len = t->recs[id-1].len;
+    long first = th_find_first(t, s, len);
+    if(first >= 0 && (uint32_t)first < i) kill[nk++] = i;
+  }
+  free(ids);
+  for(uint32_t i = nk; i-- > 0;) th_delete_at(t, kill[i]);
+  free(kill);
+  return 1;
+}
+/* ---- Lua userdata wrappers ---- */
+static THList *th_check(lua_State *L, int idx){
+  THList **pp = (THList **)luaL_checkudata(L, idx, "cfake.thlist");
+  if(!pp || !*pp) luaL_error(L, "thlist gone");
+  return *pp;
+}
+static int th_gc(lua_State *L){
+  THList **pp = (THList **)luaL_checkudata(L, 1, "cfake.thlist");
+  if(pp && *pp){ th_free(*pp); *pp = NULL; }
+  return 0;
+}
+static int push_th(lua_State *L, THList *t){
+  if(!t){ lua_pushnil(L); return 0; }
+  THList **pp = (THList **)lua_newuserdata(L, sizeof(THList *));
+  *pp = t;
+  luaL_getmetatable(L, "cfake.thlist");
+  lua_setmetatable(L, -2);
+  return 1;
+}
+static int l_th_new(lua_State *L){
+  /* th_new(flat_string_or_nil) -> userdata. Splits flat with split_cmake_list semantics into store. */
+  const char *s = luaL_optstring(L, 1, "");
+  THList *t = th_new();
+  if(!t){ lua_pushnil(L); return 1; }
+  if(s && *s){
+    StrVec sv; memset(&sv, 0, sizeof sv);
+    if(!split_cmake_list(s, &sv)){ cvec_free_all(&sv); th_free(t); lua_pushnil(L); return 1; }
+    for(size_t i = 0; i < sv.n; i++){
+      if(!th_insert_at(t, th_size(t), sv.v[i], strlen(sv.v[i]))){ cvec_free_all(&sv); th_free(t); lua_pushnil(L); return 1; }
+    }
+    cvec_free_all(&sv);
+  }
+  push_th(L, t);
+  return 1;
+}
+static int l_th_clone(lua_State *L){
+  THList *src = th_check(L, 1);
+  THList *c = th_clone(src);
+  if(!c){ lua_pushnil(L); return 1; }
+  push_th(L, c);
+  return 1;
+}
+static int l_th_flat(lua_State *L){
+  THList *t = th_check(L, 1);
+  char *f = th_flat_str(t);
+  lua_pushstring(L, f ? f : "");
+  return 1;
+}
+static int l_th_len(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_pushinteger(L, (lua_Integer)th_size(t));
+  return 1;
+}
+static int l_th_get(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_Integer idx = luaL_checkinteger(L, 2);
+  uint32_t n = th_size(t);
+  lua_Integer ii = idx < 0 ? (lua_Integer)n + idx : idx;
+  if(ii < 0 || ii >= (lua_Integer)n){ lua_pushnil(L); return 1; }
+  uint32_t id = th_getid(t, (uint32_t)ii);
+  if(!id){ lua_pushnil(L); return 1; }
+  lua_pushlstring(L, t->store + t->recs[id-1].off, t->recs[id-1].len);
+  return 1;
+}
+static int l_th_contains(lua_State *L){
+  THList *t = th_check(L, 1);
+  const char *s = luaL_optstring(L, 2, "");
+  lua_pushboolean(L, th_contains_q(t, s, strlen(s)));
+  return 1;
+}
+static int l_th_find(lua_State *L){
+  THList *t = th_check(L, 1);
+  const char *s = luaL_optstring(L, 2, "");
+  lua_pushinteger(L, (lua_Integer)th_find_first(t, s, strlen(s)));
+  return 1;
+}
+/* th_insert_at(ud, pos_index0, table_of_elems) -> ok bool. Inserts elems in order at pos. */
+static int l_th_insert_elems(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_Integer pos = luaL_checkinteger(L, 2);
+  if(!lua_istable(L, 3)){ lua_pushboolean(L, 0); return 1; }
+  uint32_t n = th_size(t);
+  lua_Integer ii = pos < 0 ? (lua_Integer)n + 1 + pos : pos;
+  if(ii < 0) ii = 0;
+  if(ii > (lua_Integer)n) ii = n;
+  int cnt = (int)lua_rawlen(L, 3);
+  for(int i = 1; i <= cnt; i++){
+    lua_rawgeti(L, 3, i);
+    const char *e = lua_tostring(L, -1);
+    int ok = th_insert_at(t, (uint32_t)ii, e ? e : "", e ? strlen(e) : 0);
+    lua_pop(L, 1);
+    if(!ok){ lua_pushboolean(L, 0); return 1; }
+    ii++;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int l_th_append_elems(lua_State *L){
+  THList *t = th_check(L, 1);
+  if(!lua_istable(L, 2)){ lua_pushboolean(L, 0); return 1; }
+  int cnt = (int)lua_rawlen(L, 2);
+  for(int i = 1; i <= cnt; i++){
+    lua_rawgeti(L, 2, i);
+    const char *e = lua_tostring(L, -1);
+    int ok = th_insert_at(t, th_size(t), e ? e : "", e ? strlen(e) : 0);
+    lua_pop(L, 1);
+    if(!ok){ lua_pushboolean(L, 0); return 1; }
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int l_th_delete_at(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_Integer idx = luaL_checkinteger(L, 2);
+  uint32_t n = th_size(t);
+  lua_Integer ii = idx < 0 ? (lua_Integer)n + idx : idx;
+  if(ii < 0 || ii >= (lua_Integer)n){ lua_pushboolean(L, 0); return 1; }
+  lua_pushboolean(L, th_delete_at(t, (uint32_t)ii));
+  return 1;
+}
+static int l_th_remove_item(lua_State *L){
+  THList *t = th_check(L, 1);
+  const char *s = luaL_optstring(L, 2, "");
+  lua_pushinteger(L, th_remove_item(t, s, strlen(s)));
+  return 1;
+}
+static int l_th_dedup(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_pushboolean(L, th_remove_duplicates(t));
+  return 1;
+}
+/* th_elems(ud) -> table of strings (iteration / JOIN / TRANSFORM fallback) */
+static void th_push_inorder(lua_State *L, THList *t, uint32_t id, uint32_t *idx){
+  if(!id) return;
+  th_push_inorder(L, t, t->recs[id-1].l, idx);
+  lua_pushlstring(L, t->store + t->recs[id-1].off, t->recs[id-1].len);
+  lua_rawseti(L, -2, (lua_Integer)(*idx) + 1);
+  (*idx)++;
+  th_push_inorder(L, t, t->recs[id-1].r, idx);
+}
+static int l_th_elems(lua_State *L){
+  THList *t = th_check(L, 1);
+  lua_newtable(L);
+  uint32_t idx = 0;
+  th_push_inorder(L, t, t->root, &idx);
   return 1;
 }
 
@@ -1446,6 +1990,19 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_list_filter); lua_setfield(L, -2, "list_filter");
   lua_pushcfunction(L, l_list_remove_at); lua_setfield(L, -2, "list_remove_at");
   lua_pushcfunction(L, l_list_sort); lua_setfield(L, -2, "list_sort");
+  lua_pushcfunction(L, l_th_new); lua_setfield(L, -2, "th_new");
+  lua_pushcfunction(L, l_th_clone); lua_setfield(L, -2, "th_clone");
+  lua_pushcfunction(L, l_th_flat); lua_setfield(L, -2, "th_flat");
+  lua_pushcfunction(L, l_th_len); lua_setfield(L, -2, "th_len");
+  lua_pushcfunction(L, l_th_get); lua_setfield(L, -2, "th_get");
+  lua_pushcfunction(L, l_th_contains); lua_setfield(L, -2, "th_contains");
+  lua_pushcfunction(L, l_th_find); lua_setfield(L, -2, "th_find");
+  lua_pushcfunction(L, l_th_insert_elems); lua_setfield(L, -2, "th_insert_elems");
+  lua_pushcfunction(L, l_th_append_elems); lua_setfield(L, -2, "th_append_elems");
+  lua_pushcfunction(L, l_th_delete_at); lua_setfield(L, -2, "th_delete_at");
+  lua_pushcfunction(L, l_th_remove_item); lua_setfield(L, -2, "th_remove_item");
+  lua_pushcfunction(L, l_th_dedup); lua_setfield(L, -2, "th_dedup");
+  lua_pushcfunction(L, l_th_elems); lua_setfield(L, -2, "th_elems");
   lua_pushcfunction(L, l_toolchain); lua_setfield(L, -2, "toolchain");
   lua_pushcfunction(L, l_execute); lua_setfield(L, -2, "execute");
   lua_pushcfunction(L, l_probe_compile_async); lua_setfield(L, -2, "probe_compile_async");
@@ -1463,6 +2020,9 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_setglobal(L, "repl");
   { luaL_newmetatable(L, "cfake.job");
     lua_pushcfunction(L, job_gc); lua_setfield(L, -2, "__gc");
+    lua_pop(L, 1); }
+  { luaL_newmetatable(L, "cfake.thlist");
+    lua_pushcfunction(L, th_gc); lua_setfield(L, -2, "__gc");
     lua_pop(L, 1); }
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
   lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");
