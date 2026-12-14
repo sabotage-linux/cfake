@@ -473,18 +473,62 @@ static int l_list_join(lua_State *L) {
   return 1;
 }
 /* repl.list_get(s, idx) -> element or nil. Negative idx counts
-   from the end. idx out of range gives nil. Single pass: no
-   element copies for positions before idx. */
+   from the end. idx out of range gives nil. Single pass over the
+   source bytes: skip elements before idx, decode only the target
+   slice (\; and \001 become ';'). No vector, no copies except
+   the result. */
 static int l_list_get(lua_State *L) {
   const char *s = luaL_optstring(L, 1, "");
   lua_Integer idx = luaL_optinteger(L, 2, 0);
-  StrVec sv; memset(&sv, 0, sizeof sv);
-  if (!split_cmake_list(s, &sv)) { cvec_free_all(&sv); lua_pushnil(L); return 1; }
-  lua_Integer n = (lua_Integer)sv.n;
-  lua_Integer ii = idx < 0 ? n + idx : idx;
-  if (ii < 0 || ii >= n) { cvec_free_all(&sv); lua_pushnil(L); return 1; }
-  lua_pushstring(L, sv.v[ii] ? sv.v[ii] : "");
-  cvec_free_all(&sv);
+  if (!s || !*s) { lua_pushnil(L); return 1; }
+  if (idx < 0) {
+    lua_Integer n = 1;
+    for (size_t i = 0; s[i]; i++) {
+      if (s[i] == '\\' && s[i + 1] == ';') { i++; continue; }
+      if (s[i] == ';') n++;
+    }
+    idx = n + idx;
+    if (idx < 0) { lua_pushnil(L); return 1; }
+  }
+  size_t slen = strlen(s);
+  /* Trailing separator: the element after it is empty and starts
+     at slen. Handle that final empty element explicitly. */
+  if (idx > 0 && slen > 0 && s[slen - 1] == ';') {
+    /* count separators to find the last element index */
+    lua_Integer n = 1;
+    for (size_t k = 0; k < slen; k++) {
+      if (s[k] == '\\' && k + 1 < slen && s[k + 1] == ';') { k++; continue; }
+      if (s[k] == ';') n++;
+    }
+    if (idx == n - 1) { lua_pushstring(L, ""); return 1; }
+    if (idx > n - 1) { lua_pushnil(L); return 1; }
+  }
+  size_t i = 0;
+  lua_Integer cur = 0;
+  while (i < slen) {
+    if (cur == idx) {
+      /* decode target element [i, end) into a fresh buffer */
+      size_t cap = 64, len = 0;
+      char *buf = (char *)malloc(cap);
+      if (!buf) { lua_pushnil(L); return 1; }
+      for (; i < slen; i++) {
+        char c = s[i];
+        if (c == ';') break;
+        if (c == '\001') c = ';';
+        else if (c == '\\' && i + 1 < slen && s[i + 1] == ';') { c = ';'; i++; }
+        if (len + 2 > cap) { cap *= 2; buf = (char *)realloc(buf, cap); if (!buf) { lua_pushnil(L); return 1; } }
+        buf[len++] = c; buf[len] = 0;
+      }
+      lua_pushlstring(L, buf, len);
+      free(buf);
+      return 1;
+    }
+    /* skip one element */
+    if (s[i] == ';') { cur++; i++; continue; }
+    if (s[i] == '\\' && i + 1 < slen && s[i + 1] == ';') { i += 2; continue; }
+    i++;
+  }
+  lua_pushnil(L);
   return 1;
 }
 /* repl.list_len(s) -> count. Counts separators; no copies. */

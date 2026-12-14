@@ -1718,6 +1718,7 @@ end
 local function _ts_inline_list_len(varname)
   local s = _val_of(tostring(varname))
   if s == "" then return 0 end
+  if repl.list_len then return repl.list_len(s) end
   return _count_list(s)
 end
 local function _ts_inline_list_get(varname, idx)
@@ -1726,8 +1727,12 @@ local function _ts_inline_list_get(varname, idx)
 end
 local function _ts_dispatch_list_get(varname, idx, outvar, file, line)
   local s = _val_of(tostring(varname))
-  local n = _count_list(s)
   local orig = idx
+  if idx >= 0 and repl.list_get then
+    local _r = repl.list_get(s, idx)
+    if _r ~= nil then set_var(outvar, _r); return end
+  end
+  local n = _count_list(s)
   local ii = idx
   if ii < 0 then ii = n + ii end
   if ii < 0 or ii >= n then
@@ -1754,8 +1759,12 @@ local function _ts_dispatch_list_get2(outvar, liststr, idxstr, file, line, is_na
     return
   end
   local s = is_name and _val_of(tostring(liststr)) or tostring(liststr == nil and "" or liststr)
-  local n = _count_list(s)
   local orig = idx
+  if idx >= 0 and repl.list_get then
+    local _r = repl.list_get(s, idx)
+    if _r ~= nil then set_var(outvar, _r); return end
+  end
+  local n = _count_list(s)
   local ii = idx
   if ii < 0 then ii = n + ii end
   if ii < 0 or ii >= n then
