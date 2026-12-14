@@ -3865,7 +3865,7 @@ local function mkdir_p2(p)
 end
 local _read_cache = {}
 local _read_cache_order = {}
-local _READ_CACHE_MAX = 512
+local _READ_CACHE_MAX = 2048
 read_all = function(p)
   local _t_fl0 = _ep2_on and _now() or 0
   S._prof_counts.reads = S._prof_counts.reads + 1
@@ -5307,14 +5307,23 @@ local function asm_enabled()
   end
   return false
 end
+S._cls_cache = S._cls_cache or {}
 classify_source = function(path)
-  local low = path:lower()
-  if low:match("%.h$") or low:match("%.hpp$") or low:match("%.hh$") or low:match("%.hxx$") or low:match("%.in$") then return "HEADER"
-  elseif low:match("%.c$") then return "C"
-  elseif low:match("%.cpp$") or low:match("%.cxx$") or low:match("%.cc$") or low:match("%.c%+$") then return "CXX"
-  elseif (low:match("%.s$") or low:match("%.asm$")) and asm_enabled() then return "ASM"
+  local ext = tostring(path):match("%.[%w+%+]*$") or ""
+  local hit = S._cls_cache[ext]
+  if hit ~= nil then
+    if hit == "ASM" then return asm_enabled() and "ASM" or "OTHER" end
+    return hit
   end
-  return "OTHER"
+  local low = ext:lower()
+  local r = "OTHER"
+  if low == ".h" or low == ".hpp" or low == ".hh" or low == ".hxx" or low == ".in" then r = "HEADER"
+  elseif low == ".c" then r = "C"
+  elseif low == ".cpp" or low == ".cxx" or low == ".cc" or low == ".c++" then r = "CXX"
+  elseif low == ".s" or low == ".asm" then r = "ASM" end
+  S._cls_cache[ext] = r
+  if r == "ASM" then return asm_enabled() and "ASM" or "OTHER" end
+  return r
 end
 S.classify_source = classify_source
 local function parse_lib_type_and_srcs(args, start)
@@ -12098,6 +12107,8 @@ function repl_emit_files(srcdir, builddir)
     return _res
   end
   local function obj_rel(t, src)
+    local _oc = t._objrel_cache
+    if _oc then local _ov = _oc[tostring(src)]; if _ov ~= nil then return _ov end end
     local a = src_abs(t, src)
     local rel
     if a:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then rel = a:sub(#t.dir_src + 2)
@@ -12108,11 +12119,14 @@ function repl_emit_files(srcdir, builddir)
     local base = rel_or_abs(builddir, t.dir_bin)
     if base == "." then base = "" end
     local mid = host_of_target(t) and (t.name .. ".host.dir") or (t.name .. ".dir")
+    local _res
     if rel:sub(1, 11) == "CMakeFiles/" then
-      if base == "" then return rel .. suffix else return base .. "/" .. rel .. suffix end
-    end
-    if base == "" then return "CMakeFiles/" .. mid .. "/" .. rel .. suffix
-    else return base .. "/CMakeFiles/" .. mid .. "/" .. rel .. suffix end
+      if base == "" then _res = rel .. suffix else _res = base .. "/" .. rel .. suffix end
+    elseif base == "" then _res = "CMakeFiles/" .. mid .. "/" .. rel .. suffix
+    else _res = base .. "/CMakeFiles/" .. mid .. "/" .. rel .. suffix end
+    if not _oc then _oc = {}; t._objrel_cache = _oc end
+    _oc[tostring(src)] = _res
+    return _res
   end
   -- collect per-target objects
   local real_targets = {}
@@ -12895,15 +12909,23 @@ function repl_emit_files(srcdir, builddir)
         local defflags = ""
         do
           S._genex_lang = cls
-          local _raw_defs = {}
-          for _, _x in ipairs(t.defs_priv or {}) do _raw_defs[#_raw_defs+1] = _x end
-          if t.props.COMPILE_DEFINITIONS and t.props.COMPILE_DEFINITIONS ~= "" then
-            for _, _x in ipairs(split_top(t.props.COMPILE_DEFINITIONS, ";")) do if tostring(_x):find("$<", 1, true) then _raw_defs[#_raw_defs+1] = _x end end
+          local _raw_defs = t._raw_defs_once
+          if _raw_defs == nil then
+            _raw_defs = {}
+            for _, _x in ipairs(t.defs_priv or {}) do _raw_defs[#_raw_defs+1] = _x end
+            if t.props.COMPILE_DEFINITIONS and t.props.COMPILE_DEFINITIONS ~= "" then
+              for _, _x in ipairs(split_top(t.props.COMPILE_DEFINITIONS, ";")) do if tostring(_x):find("$<", 1, true) then _raw_defs[#_raw_defs+1] = _x end end
+            end
+            for _, _x in ipairs(_iface_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
+            for _, _x in ipairs(dir_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
+            t._raw_defs_once = _raw_defs
           end
-          for _, _x in ipairs(_iface_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
-          for _, _x in ipairs(dir_defs or {}) do _raw_defs[#_raw_defs+1] = _x end
-          local _has_genex = false
-          for _, _x in ipairs(_raw_defs) do if tostring(_x):find("$<", 1, true) then _has_genex = true; break end end
+          local _has_genex = t._defs_has_genex
+          if _has_genex == nil then
+            _has_genex = false
+            for _, _x in ipairs(_raw_defs) do if tostring(_x):find("$<", 1, true) then _has_genex = true; break end end
+            t._defs_has_genex = _has_genex
+          end
           if not _has_genex then
             defflags = _target_defs
           end
@@ -12966,6 +12988,10 @@ function repl_emit_files(srcdir, builddir)
         end
         local optflags = ""
         do
+          local _optcache = t._optflags_cache
+          if _optcache and _optcache[cls] ~= nil then
+            optflags = _optcache[cls]
+          else
           S._genex_lang = cls
           do
             local _cfg = tostring(R.get_var("CMAKE_BUILD_TYPE") or ""):upper()
@@ -12998,6 +13024,9 @@ function repl_emit_files(srcdir, builddir)
             for _, o in ipairs(opts) do optflags = optflags .. " " .. tostring(o) end
           end
           S._genex_lang = nil
+          if not _optcache then _optcache = {}; t._optflags_cache = _optcache end
+          _optcache[cls] = optflags
+          end
         end
         do
           local _spmap = R.source_props or {}
@@ -13096,7 +13125,8 @@ function repl_emit_files(srcdir, builddir)
             if not _tcache then _tcache = {}; _hdr_closure[t.name] = _tcache end
             local _tmemo = _hdr_memo[t.name]
             if not _tmemo then _tmemo = {}; _hdr_memo[t.name] = _tmemo end
-            local _resolve_cache = {}
+            local _resolve_cache = t._resolve_cache
+            if not _resolve_cache then _resolve_cache = {}; t._resolve_cache = _resolve_cache end
             local function _resolve_inc(inc, canddirs)
               local _hit = _resolve_cache[inc]
               if _hit ~= nil then return _hit ~= false and _hit or nil end
