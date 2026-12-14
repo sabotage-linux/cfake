@@ -1407,6 +1407,7 @@ function expand_vars(s)
   return joined
 end
 local ere_find
+local ere_replace_all
 -- Shared helpers for transpiled inline forms. Each mirrors the
 -- registered handler semantics exactly. The emitter falls back
 -- to dispatch for every shape a helper does not claim.
@@ -1687,7 +1688,49 @@ local function _ts_dispatch_list_get(varname, idx, outvar, file, line)
   set_var(outvar, _get_list_elem(s, orig))
 end
 
-return {set=_ts_inline_set_eval, list_len=_ts_inline_list_len, list_get=_ts_inline_list_get, dispatch_list_get=_ts_dispatch_list_get, list_append=_ts_inline_list_append, cond_bin=_cond_bin_inline, truthy=_truthy_inline, val=_val_of, matches=_cond_matches_inline, cond_op_ok=_cond_op_ok}
+local function _ts_dispatch_list_get2(outvar, liststr, idxstr, file, line, is_name)
+  local idx = tonumber(tostring(idxstr))
+  if idx == nil then
+    local _loc = basename(tostring(file)) .. ":" .. tostring(line)
+    io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(idxstr) .. " is not a valid index\n\n")
+    S.send_error = true
+    set_var(outvar, "")
+    return
+  end
+  local s = is_name and _val_of(tostring(liststr)) or tostring(liststr == nil and "" or liststr)
+  local n = _count_list(s)
+  local orig = idx
+  local ii = idx
+  if ii < 0 then ii = n + ii end
+  if ii < 0 or ii >= n then
+    local _loc = basename(tostring(file)) .. ":" .. tostring(line)
+    if n == 0 then
+      io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(orig) .. " out of range (0, 0)\n\n")
+    else
+      io.stderr:write("CMake Error at " .. _loc .. " (list):\n  list index: " .. tostring(orig) .. " out of range (" .. tostring(-n) .. ", " .. tostring(n - 1) .. ")\n\n")
+    end
+    S.send_error = true
+    set_var(outvar, "")
+    return
+  end
+  if repl.list_get then
+    local _r = repl.list_get(s, orig)
+    if _r ~= nil then set_var(outvar, _r); return end
+  end
+  set_var(outvar, _get_list_elem(s, orig))
+end
+local function _ts_inline_regex_replace(outvar, pat, repl, ...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+  local _in = table.concat(parts, "")
+  local _res = ere_replace_all(_in, tostring(pat), tostring(repl))
+  set_var(outvar, _res ~= nil and _res or _in)
+end
+local function _ts_inline_string_find(outvar, hay, needle)
+  local _p = tostring(hay):find(tostring(needle), 1, true)
+  set_var(outvar, tostring(_p and (_p - 1) or -1))
+end
+return {set=_ts_inline_set_eval, list_len=_ts_inline_list_len, list_get=_ts_inline_list_get, dispatch_list_get=_ts_dispatch_list_get, list_append=_ts_inline_list_append, cond_bin=_cond_bin_inline, truthy=_truthy_inline, val=_val_of, matches=_cond_matches_inline, cond_op_ok=_cond_op_ok, regex_replace=_ts_inline_regex_replace, string_find=_ts_inline_string_find, list_get2=_ts_dispatch_list_get2}
 end)()
 local function expand_all(s, ctx)
   if type(s) ~= "string" then return s end
@@ -2386,7 +2429,7 @@ ere_find = function(s, pat, want_caps)
   return false
 end
 S.ere_find = ere_find
-local function ere_replace_all(s, pat, replacement)
+ere_replace_all = function(s, pat, replacement)
   s = tostring(s); pat = tostring(pat); replacement = tostring(replacement)
   if repl.ere_replace then
     return repl.ere_replace(s, pat, replacement)
@@ -7535,15 +7578,41 @@ local function _ts_inline_dispatch_expr(node)
       return "__set(" .. _ts_lua_str(out_t or "") .. ", tostring(__inl[\"list_len\"](" .. val_expr(2) .. ")))"
     elseif subup == "GET" then
       if #args ~= 4 then return nil end
-      local idxt = lit(3)
-      if not idxt then return nil end
-      if not idxt:match("^-?%d+$") then return nil end
       local out_t = lit(4)
       if not out_t then return nil end
-      return "__inl[\"dispatch_list_get\"]( " .. val_expr(2) .. ", " .. tostring(tonumber(idxt)) .. ", " .. _ts_lua_str(out_t) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ")"
+      local idxt = lit(3)
+      if idxt and idxt:match("^-?%d+$") then
+        return "__inl[\"dispatch_list_get\"]( " .. val_expr(2) .. ", " .. tostring(tonumber(idxt)) .. ", " .. _ts_lua_str(out_t) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ")"
+      end
+      if arg_q(3) == "bracket" or arg_q(2) == "bracket" then return nil end
+      local _isname2 = "false"
+      local _ln2 = lit(2)
+      if _ln2 and _ln2:match("^[A-Za-z0-9_]+$") then _isname2 = "true" end
+      return "__inl[\"list_get2\"]( " .. _ts_lua_str(out_t) .. ", " .. val_expr(2) .. ", " .. val_expr(3) .. ", " .. _ts_lua_str(node.file) .. ", " .. tostring(node.line) .. ", " .. _isname2 .. ")"
     elseif subup == "APPEND" then
       if #args < 2 then return nil end
       return "__inl[\"list_append\"](" .. val_expr(2) .. ", " .. rest_table(3) .. ")"
+    end
+    return nil
+  elseif cmd == "string" then
+    if #args < 2 then return nil end
+    local sub0 = lit(1)
+    if not sub0 then return nil end
+    local sub0up = sub0:upper()
+    if sub0up == "FIND" then
+      if #args ~= 4 then return nil end
+      local out_t = lit(4)
+      if not out_t then return nil end
+      return "__inl[\"string_find\"]( " .. _ts_lua_str(out_t) .. ", " .. val_expr(2) .. ", " .. val_expr(3) .. ")"
+    elseif sub0up == "REGEX" then
+      local op2 = lit(2)
+      if not op2 or op2:upper() ~= "REPLACE" then return nil end
+      if #args < 6 then return nil end
+      local out_t = lit(5)
+      if not out_t then return nil end
+      local _ins = {}
+      for _ii = 6, #args do _ins[#_ins+1] = val_expr(_ii) end
+      return "__inl[\"regex_replace\"]( " .. _ts_lua_str(out_t) .. ", " .. val_expr(3) .. ", " .. val_expr(4) .. ", " .. table.concat(_ins, ", ") .. ")"
     end
     return nil
   elseif cmd == "math" then
@@ -8521,7 +8590,7 @@ _ts_run_nodes = function(nodes, path)
       S._call_stack[#S._call_stack] = nil
       table.remove(scopes)
     end,
-    {inline_set=_inl_rt.set, list_len=_inl_rt.list_len, list_get=_inl_rt.list_get, dispatch_list_get=_inl_rt.dispatch_list_get, list_append=_inl_rt.list_append, dispatch_math=_ts_dispatch_math, cond_bin=_inl_rt.cond_bin, truthy=_inl_rt.truthy, matches=_inl_rt.matches, cond_op_ok=_inl_rt.cond_op_ok},
+    {inline_set=_inl_rt.set, list_len=_inl_rt.list_len, list_get=_inl_rt.list_get, dispatch_list_get=_inl_rt.dispatch_list_get, list_append=_inl_rt.list_append, dispatch_math=_ts_dispatch_math, cond_bin=_inl_rt.cond_bin, truthy=_inl_rt.truthy, matches=_inl_rt.matches, cond_op_ok=_inl_rt.cond_op_ok, regex_replace=_inl_rt.regex_replace, string_find=_inl_rt.string_find, list_get2=_inl_rt.list_get2},
     functions, S._ts_getraw)
   if not ok then
     if tostring(res):find("__RETURN__$") then return true end
