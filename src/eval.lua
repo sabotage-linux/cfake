@@ -58,6 +58,7 @@ local function _prof_dump()
   io.stderr:write("PROFILE drain deferred_t=" .. string.format("%.2f", S._drain_t or 0) .. " deferred_n=" .. tostring(S._drain_n or 0) .. " materialize_t=" .. string.format("%.2f", S._mat_t or 0) .. "\n")
   io.stderr:write("PROFILE splittop t=" .. string.format("%.2f", S._spt_t or 0) .. " n=" .. tostring(S._spt_n or 0) .. " chars=" .. tostring(S._spt_c or 0) .. "\n")
   io.stderr:write("PROFILE xexpand vars_t=" .. string.format("%.2f", _ep2.xvars or 0) .. " genex_t=" .. string.format("%.2f", _ep2.xgenex or 0) .. " gscan_t=" .. string.format("%.2f", _ep2.gscan or 0) .. "\n")
+  if S._rp_stats then io.stderr:write("PROFILE realpath calls=" .. S._rp_stats.calls .. " hits=" .. S._rp_stats.hits .. " dirhits=" .. S._rp_stats.dirhits .. " full=" .. S._rp_stats.full .. " sym=" .. S._rp_stats.sym .. "\n") end
   io.stderr:write("PROFILE ep2 if_scan=" .. string.format("%.2f", _ep2.if_scan) .. " n=" .. tostring(_ep2_n.if_scan) .. " if_expand=" .. string.format("%.2f", _ep2.if_expand) .. " if_cond=" .. string.format("%.2f", _ep2.if_cond) .. " near_scan=" .. string.format("%.2f", _ep2.near_scan) .. " n=" .. tostring(_ep2_n.near_scan) .. " expand_tok=" .. string.format("%.2f", _ep2.expand_tok) .. " call_setup=" .. string.format("%.2f", _ep2.call_setup) .. " n=" .. tostring(_ep2_n.call_setup) .. " file_t=" .. string.format("%.2f", _ep2.file_t) .. " n=" .. tostring(_ep2_n.file_t) .. "\n")
 end
 -- Per-node exclusive accounting. Each command visit pushes
@@ -456,10 +457,12 @@ S._resolve_name_c = repl.resolve_name
 -- a per-directory cache: realpath(dir) once, then one lstat on the
 -- final component. The fast form applies only when the path has
 -- no dot components and the final component is not a symlink.
+S._rp_stats = S._rp_stats or {calls = 0, hits = 0, dirhits = 0, full = 0, sym = 0}
 S._realpath_cached = function(abs)
+  if _ep2_on then S._rp_stats.calls = S._rp_stats.calls + 1 end
   S._realpath_cache = S._realpath_cache or {}
   local hit = S._realpath_cache[abs]
-  if hit ~= nil then return hit end
+  if hit ~= nil then if _ep2_on then S._rp_stats.hits = S._rp_stats.hits + 1 end; return hit end
   if abs:sub(1, 1) == "/" then
     local dir = abs:match("^(.*)/[^/]*$") or "/"
     local base = abs:match("[^/]*$")
@@ -470,7 +473,9 @@ S._realpath_cached = function(abs)
         rd = repl.realpath(dir)
         if rd ~= nil then S._realpath_dcache[dir] = rd end
       end
+      if rd ~= nil and repl.is_symlink and _ep2_on then S._rp_stats.sym = S._rp_stats.sym + 1 end
       if rd ~= nil and repl.is_symlink and not repl.is_symlink(abs) then
+        if _ep2_on then S._rp_stats.dirhits = S._rp_stats.dirhits + 1 end
         local res = rd == "/" and ("/" .. base) or (rd .. "/" .. base)
         S._realpath_cache[abs] = res
         return res
@@ -478,6 +483,7 @@ S._realpath_cached = function(abs)
     end
   end
   local r = nil
+  if _ep2_on then S._rp_stats.full = S._rp_stats.full + 1 end
   if repl.realpath then r = repl.realpath(abs) end
   if r ~= nil then S._realpath_cache[abs] = r end
   return r
@@ -1457,17 +1463,10 @@ local function _val_of(name)
 end
 local function _count_list(s)
   if s == "" then return 0 end
-  if not s:find(";", 1, true) and not s:find("\001", 1, true) and not s:find("\\;", 1, true) then return 1 end
-  local n = 1
-  local i = 1
-  while i <= #s do
-    local c = s:sub(i, i)
-    if c == "\\" and s:sub(i + 1, i + 1) == ";" then i = i + 2
-    elseif c == "\001" then i = i + 1
-    elseif c == ";" then n = n + 1; i = i + 1
-    else i = i + 1 end
-  end
-  return n
+  local _, n = s:gsub(";", "")
+  if n == 0 then return 1 end
+  local _, esc = s:gsub("\\;", "")
+  return n - esc + 1
 end
 local function _get_list_elem(s, idx)
   if repl.list_get then
@@ -8006,7 +8005,9 @@ local function _transpile_nodes(nodes, path)
   end
   _transpile_stats.miss = _transpile_stats.miss + 1
   local out = {}
+  local _tt0 = _ep2_on and _now() or 0
   local okc, res = pcall(_ts_emit_range, nodes, 1, #nodes, 0, out)
+  if _ep2_on then local _tt1 = _now() - _tt0; if _tt1 > 0.2 then io.stderr:write("PROFILE transpile-slow t=" .. string.format("%.2f", _tt1) .. " path=" .. tostring(path) .. "\n") end end
   if not okc then S._tsbail = S._tsbail or {}; local _bk = tostring(type(res) == "table" and ((res.line or "?") .. (res.chain or "")) or res):gsub("%d+", "#"); S._tsbail[_bk] = (S._tsbail[_bk] or 0) + 1 end
   if not okc and os.getenv("CFAKE_DEBUG_TRANSPILE") then io.stderr:write("TSBAIL path=" .. tostring(path) .. " res=" .. tostring(type(res) == "table" and ((res.line or "?") .. (res.chain or "")) or res) .. "\n") end
   if not okc then
@@ -8665,7 +8666,7 @@ _ts_run_nodes = function(nodes, path)
       end
     end,
     function(fname, decl, eargs, node)
-      if _ep2_on then S._fn_tstack = S._fn_tstack or {}; S._fn_tstack[#S._fn_tstack+1] = {fname, _now(), 0} end
+      if _ep2_on then S._fn_tstack = S._fn_tstack or {}; S._fn_tstack[#S._fn_tstack+1] = {fname, _now(), 0, decl} end
       local _saved_mb0 = nil
       if S._macro_bindings and #S._macro_bindings > 0 then _saved_mb0 = S._macro_bindings; S._macro_bindings = {} end
       scopes[#scopes+1] = _scope_new(true)
@@ -8690,7 +8691,7 @@ _ts_run_nodes = function(nodes, path)
       S._fn_dir_scope = #scopes - 1
     end,
     function(decl)
-      if _ep2_on and S._fn_tstack and #S._fn_tstack > 0 then local _ent = S._fn_tstack[#S._fn_tstack]; S._fn_tstack[#S._fn_tstack] = nil; S._fn_by = S._fn_by or {}; local _rec = S._fn_by[_ent[1]]; if not _rec then _rec = {n = 0, t = 0, x = 0}; S._fn_by[_ent[1]] = _rec end; local _span = _now() - _ent[2]; _rec.n = _rec.n + 1; _rec.t = _rec.t + _span; _rec.x = _rec.x + (_span - (_ent[3] or 0)); local _par = S._fn_tstack[#S._fn_tstack]; if _par then _par[3] = _par[3] + _span end end
+      if _ep2_on and S._fn_tstack and #S._fn_tstack > 0 then local _ent = S._fn_tstack[#S._fn_tstack]; local _popi = #S._fn_tstack; for _pi2 = #S._fn_tstack, 1, -1 do if S._fn_tstack[_pi2][4] == decl then _popi = _pi2; break end end; _ent = S._fn_tstack[_popi]; table.remove(S._fn_tstack, _popi); S._fn_by = S._fn_by or {}; local _rec = S._fn_by[_ent[1]]; if not _rec then _rec = {n = 0, t = 0, x = 0}; S._fn_by[_ent[1]] = _rec end; local _span = _now() - _ent[2]; _rec.n = _rec.n + 1; _rec.t = _rec.t + _span; _rec.x = _rec.x + (_span - (_ent[3] or 0)); local _par = S._fn_tstack[#S._fn_tstack]; if _par then _par[3] = _par[3] + _span end end
       local _rent2 = S._ts_fn_stack and S._ts_fn_stack[#S._ts_fn_stack]
       if _rent2 and _rent2.saved_mb ~= nil then S._macro_bindings = _rent2.saved_mb end
       if _rent2 then S._ts_fn_stack[#S._ts_fn_stack] = nil; S._fn_dir_scope = _rent2.prev elseif decl and decl._saved_fds and decl._saved_fds > 1 then S._fn_dir_scope = decl._saved_fds - 1 else S._fn_dir_scope = nil end
