@@ -452,6 +452,36 @@ S._rope_contains = function(v, needle)
 end
 S._hist_append_c = repl.hist_append
 S._resolve_name_c = repl.resolve_name
+-- Cached REALPATH resolution. Full-path cache first. Misses fall to
+-- a per-directory cache: realpath(dir) once, then one lstat on the
+-- final component. The fast form applies only when the path has
+-- no dot components and the final component is not a symlink.
+S._realpath_cached = function(abs)
+  S._realpath_cache = S._realpath_cache or {}
+  local hit = S._realpath_cache[abs]
+  if hit ~= nil then return hit end
+  if abs:sub(1, 1) == "/" then
+    local dir = abs:match("^(.*)/[^/]*$") or "/"
+    local base = abs:match("[^/]*$")
+    if dir ~= "" and base ~= "" and base ~= "." and base ~= ".." then
+      S._realpath_dcache = S._realpath_dcache or {}
+      local rd = S._realpath_dcache[dir]
+      if rd == nil and repl.realpath then
+        rd = repl.realpath(dir)
+        if rd ~= nil then S._realpath_dcache[dir] = rd end
+      end
+      if rd ~= nil and repl.is_symlink and not repl.is_symlink(abs) then
+        local res = rd == "/" and ("/" .. base) or (rd .. "/" .. base)
+        S._realpath_cache[abs] = res
+        return res
+      end
+    end
+  end
+  local r = nil
+  if repl.realpath then r = repl.realpath(abs) end
+  if r ~= nil then S._realpath_cache[abs] = r end
+  return r
+end
 local function _scope_set(sc, name, value)
   _write_seq = _write_seq + 1
   if _write_seq % 50000 == 0 then S._mem_report("seq" .. tostring(_write_seq)) end
@@ -1659,6 +1689,33 @@ local function _cond_bin_inline(uop, ltok, lq, rtok, rq)
   end
   return false
 end
+local function _ts_inline_gfc(outvar, pathv, mode)
+  local path = tostring(pathv == nil and "" or pathv)
+  local r = nil
+  if mode == "NAME" then r = basename(path)
+  elseif mode == "DIRECTORY" or mode == "PATH" then r = dirname(path)
+  elseif mode == "EXT" then r = ext_of(path)
+  elseif mode == "NAME_WE" then r = stem_of(path)
+  elseif mode == "REALPATH" then
+    local abs = path
+    if abs:sub(1, 1) ~= "/" then abs = (cur_dir().src or "") .. "/" .. abs end
+    r = S._realpath_cached(abs)
+    if r == nil then
+      if r == nil then
+        local parts = {}
+        for comp in abs:gmatch("[^/]+") do
+          if comp == ".." then table.remove(parts)
+          elseif comp ~= "." and comp ~= "" then parts[#parts+1] = comp end
+        end
+        r = "/" .. table.concat(parts, "/")
+      end
+      S._realpath_cache[abs] = r
+    end
+  end
+  if r == nil then return false end
+  set_var(outvar, r)
+  return true
+end
 local function _ts_inline_list_len(varname)
   local s = _val_of(tostring(varname))
   if s == "" then return 0 end
@@ -1730,7 +1787,7 @@ local function _ts_inline_string_find(outvar, hay, needle)
   local _p = tostring(hay):find(tostring(needle), 1, true)
   set_var(outvar, tostring(_p and (_p - 1) or -1))
 end
-return {set=_ts_inline_set_eval, list_len=_ts_inline_list_len, list_get=_ts_inline_list_get, dispatch_list_get=_ts_dispatch_list_get, list_append=_ts_inline_list_append, cond_bin=_cond_bin_inline, truthy=_truthy_inline, val=_val_of, matches=_cond_matches_inline, cond_op_ok=_cond_op_ok, regex_replace=_ts_inline_regex_replace, string_find=_ts_inline_string_find, list_get2=_ts_dispatch_list_get2}
+return {set=_ts_inline_set_eval, list_len=_ts_inline_list_len, list_get=_ts_inline_list_get, dispatch_list_get=_ts_dispatch_list_get, list_append=_ts_inline_list_append, cond_bin=_cond_bin_inline, truthy=_truthy_inline, val=_val_of, matches=_cond_matches_inline, cond_op_ok=_cond_op_ok, regex_replace=_ts_inline_regex_replace, string_find=_ts_inline_string_find, list_get2=_ts_dispatch_list_get2, gfc=_ts_inline_gfc}
 end)()
 local function expand_all(s, ctx)
   if type(s) ~= "string" then return s end
@@ -3926,7 +3983,12 @@ read_all = function(p)
   end
   return s
 end
-local function read_cache_invalidate(p) _read_cache[p] = nil end
+local function read_cache_invalidate(p)
+  _read_cache[p] = nil
+  if S._parse_cache then S._parse_cache[p] = nil end
+  local _tc = S._mem_tables and S._mem_tables.transpile
+  if _tc then _tc[p] = nil end
+end
 local substitute_config
 local function write_all(p, s)
   read_cache_invalidate(p)
@@ -4425,8 +4487,7 @@ local function get_path_component(path, mode)
     -- One C realpath(3) call resolves . .. and symlinks. The C
     -- helper also handles nonexistent tails by canonicalizing
     -- the existing prefix. Fall back to lexical join on nil.
-    local _rp = nil
-    if repl.realpath then _rp = repl.realpath(abs) end
+    local _rp = S._realpath_cached(abs)
     if _rp == nil then
       local parts = {}
       for comp in abs:gmatch("[^/]+") do
@@ -6964,7 +7025,10 @@ end)
 -- ============ parser ============
 -- Parse a CMake file into nodes: {cmd=lower, args={raw strings with quotes decoded}, line}
 -- Handles: # comments (outside quotes), bracket args [=[...]=], quoted args, escaped chars.
+S._parse_cache = S._parse_cache or {}
 local function parse_file(path)
+  local _cached_nodes = S._parse_cache[path]
+  if _cached_nodes ~= nil then return _cached_nodes end
   S._prof_counts.files_parsed = S._prof_counts.files_parsed + 1
   local data = read_all(path)
   if data == nil then if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write(debug.traceback("TRACE parsefail " .. tostring(path) .. "\n")) end; fatal("cannot read script: " .. tostring(path)) end
@@ -7200,6 +7264,7 @@ local function parse_file(path)
     if os.getenv("CFAKE_DEBUG_PARSE") then local _s=""; for _k,_v in ipairs(args) do _s=_s.." <"..tostring(_v)..">" end; io.stderr:write("NODE " .. cmd .. " @" .. start_line .. " nargs=" .. #args .. _s .. "\n") end
   end
   S._prof_counts.nodes = S._prof_counts.nodes + #nodes
+  S._parse_cache[path] = nodes
   return nodes
 end
 S.parse_file = parse_file
@@ -7594,6 +7659,16 @@ local function _ts_inline_dispatch_expr(node)
       return "__inl[\"list_append\"](" .. val_expr(2) .. ", " .. rest_table(3) .. ")"
     end
     return nil
+  elseif cmd == "get_filename_component" then
+    if #args < 3 or #args > 5 then return nil end
+    if #args >= 4 and arg_text(4) ~= "BASE_DIR" then return nil end
+    local out_t = lit(1)
+    local mode_t = lit(3)
+    if not out_t or not mode_t then return nil end
+    local _mu = mode_t:upper()
+    if _mu ~= "NAME" and _mu ~= "DIRECTORY" and _mu ~= "PATH" and _mu ~= "EXT" and _mu ~= "NAME_WE" and _mu ~= "REALPATH" then return nil end
+    if arg_q(2) == "bracket" then return nil end
+    return "__inl[\"gfc\"]( " .. _ts_lua_str(out_t) .. ", " .. val_expr(2) .. ", " .. _ts_lua_str(_mu) .. ")"
   elseif cmd == "string" then
     if #args < 2 then return nil end
     local sub0 = lit(1)
@@ -7650,6 +7725,22 @@ local function _ts_fail()
   end
   error({__ts_bail = true, line = _info.currentline, chain = _chain}, 0)
 end
+-- True when a break()/continue() at this loop nesting level occurs
+-- in nodes[lo..hi]. Nested loops and function/macro definitions
+-- own their breaks. Loops without such calls emit their body
+-- inline without a per-iteration pcall closure.
+local function _range_has_loop_ctl(nodes, lo, hi)
+  local depth = 0
+  for _ni = lo, hi do
+    local _c = nodes[_ni].cmd
+    if _c == "foreach" or _c == "while" then depth = depth + 1
+    elseif _c == "endforeach" or _c == "endwhile" then depth = depth - 1
+    elseif _c == "function" or _c == "macro" then depth = depth + 1
+    elseif _c == "endfunction" or _c == "endmacro" then depth = depth - 1
+    elseif depth == 0 and (_c == "break" or _c == "continue") then return true end
+  end
+  return false
+end
 local function _ts_emit_range(nodes, lo, hi, ind, out)
   local pad = string.rep("  ", ind)
   local i = lo
@@ -7695,10 +7786,15 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
         out[#out+1] = pad .. "  local _fv = _fa"
         out[#out+1] = pad .. "  while (_fs > 0 and _fv <= _fb) or (_fs < 0 and _fv >= _fb) do"
         out[#out+1] = pad .. "    __set(" .. varname_e .. ", tostring(_fv))"
-        out[#out+1] = pad .. "    local _dokf, _dresf = pcall(function()"
-        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
-        out[#out+1] = pad .. "    end)"
-        out[#out+1] = pad .. "    if not _dokf then if tostring(_dresf):find('__BREAK__$') then break elseif tostring(_dresf):find('__CONTINUE__$') then else error(_dresf, 0) end end"
+        local _ctl_range = _range_has_loop_ctl(nodes, i + 1, end_idx - 1)
+        if _ctl_range then
+          out[#out+1] = pad .. "    local _dokf, _dresf = pcall(function()"
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+          out[#out+1] = pad .. "    end)"
+          out[#out+1] = pad .. "    if not _dokf then if tostring(_dresf):find('__BREAK__$') then break elseif tostring(_dresf):find('__CONTINUE__$') then else error(_dresf, 0) end end"
+        else
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+        end
         out[#out+1] = pad .. "    _fv = _fv + _fs"
         out[#out+1] = pad .. "  end"
         out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
@@ -7743,10 +7839,14 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
         out[#out+1] = pad .. "do __loop_setup(" .. varname_e .. ")"
         out[#out+1] = pad .. "  for _, __it in ipairs(__flatten({" .. table.concat(_seq_parts, ",") .. "})) do"
         out[#out+1] = pad .. "    __set(" .. varname_e .. ", __it)"
-        out[#out+1] = pad .. "    local _doki, _presi = pcall(function()"
-        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
-        out[#out+1] = pad .. "    end)"
-        out[#out+1] = pad .. "    if not _doki then if tostring(_presi):find('__BREAK__$') then break elseif tostring(_presi):find('__CONTINUE__$') then else error(_presi, 0) end end"
+        if _range_has_loop_ctl(nodes, i + 1, end_idx - 1) then
+          out[#out+1] = pad .. "    local _doki, _presi = pcall(function()"
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+          out[#out+1] = pad .. "    end)"
+          out[#out+1] = pad .. "    if not _doki then if tostring(_presi):find('__BREAK__$') then break elseif tostring(_presi):find('__CONTINUE__$') then else error(_presi, 0) end end"
+        else
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+        end
         out[#out+1] = pad .. "  end"
         out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
         out[#out+1] = pad .. "end"
@@ -7760,10 +7860,14 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
         out[#out+1] = pad .. "do __loop_setup(" .. varname_e .. ")"
         out[#out+1] = pad .. "  for _, __it in ipairs(__flatten_legacy({" .. table.concat(item_exprs, ",") .. "})) do"
         out[#out+1] = pad .. "    __set(" .. varname_e .. ", __it)"
-        out[#out+1] = pad .. "    local _dokl, _dresl = pcall(function()"
-        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
-        out[#out+1] = pad .. "    end)"
-        out[#out+1] = pad .. "    if not _dokl then if tostring(_dresl):find('__BREAK__$') then break elseif tostring(_dresl):find('__CONTINUE__$') then else error(_dresl, 0) end end"
+        if _range_has_loop_ctl(nodes, i + 1, end_idx - 1) then
+          out[#out+1] = pad .. "    local _dokl, _dresl = pcall(function()"
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+          out[#out+1] = pad .. "    end)"
+          out[#out+1] = pad .. "    if not _dokl then if tostring(_dresl):find('__BREAK__$') then break elseif tostring(_dresl):find('__CONTINUE__$') then else error(_dresl, 0) end end"
+        else
+          _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+        end
         out[#out+1] = pad .. "  end"
         out[#out+1] = pad .. "  __loop_restore(" .. varname_e .. ")"
         out[#out+1] = pad .. "end"
@@ -7777,10 +7881,14 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
       out[#out+1] = pad .. "  while true do"
       out[#out+1] = pad .. "    _wg = _wg + 1; if _wg > 100000 then error('while loop limit exceeded') end"
       out[#out+1] = pad .. "    if not " .. (_ts_cond_inline_expr(node.args, node.qflags, node) or _ts_cond_expr(node.args, node.qflags, node)) .. " then break end"
-      out[#out+1] = pad .. "    local _dokc, _dresc = pcall(function()"
-      _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
-      out[#out+1] = pad .. "    end)"
-      out[#out+1] = pad .. "    if not _dokc then if tostring(_dresc):find('__BREAK__$') then break elseif tostring(_dresc):find('__CONTINUE__$') then else error(_dresc, 0) end end"
+      if _range_has_loop_ctl(nodes, i + 1, end_idx - 1) then
+        out[#out+1] = pad .. "    local _dokc, _dresc = pcall(function()"
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 3, out)
+        out[#out+1] = pad .. "    end)"
+        out[#out+1] = pad .. "    if not _dokc then if tostring(_dresc):find('__BREAK__$') then break elseif tostring(_dresc):find('__CONTINUE__$') then else error(_dresc, 0) end end"
+      else
+        _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
+      end
       out[#out+1] = pad .. "  end"
       out[#out+1] = pad .. "end"
       i = end_idx + 1
@@ -8590,7 +8698,7 @@ _ts_run_nodes = function(nodes, path)
       S._call_stack[#S._call_stack] = nil
       table.remove(scopes)
     end,
-    {inline_set=_inl_rt.set, list_len=_inl_rt.list_len, list_get=_inl_rt.list_get, dispatch_list_get=_inl_rt.dispatch_list_get, list_append=_inl_rt.list_append, dispatch_math=_ts_dispatch_math, cond_bin=_inl_rt.cond_bin, truthy=_inl_rt.truthy, matches=_inl_rt.matches, cond_op_ok=_inl_rt.cond_op_ok, regex_replace=_inl_rt.regex_replace, string_find=_inl_rt.string_find, list_get2=_inl_rt.list_get2},
+    {inline_set=_inl_rt.set, list_len=_inl_rt.list_len, list_get=_inl_rt.list_get, dispatch_list_get=_inl_rt.dispatch_list_get, list_append=_inl_rt.list_append, dispatch_math=_ts_dispatch_math, cond_bin=_inl_rt.cond_bin, truthy=_inl_rt.truthy, matches=_inl_rt.matches, cond_op_ok=_inl_rt.cond_op_ok, regex_replace=_inl_rt.regex_replace, string_find=_inl_rt.string_find, list_get2=_inl_rt.list_get2, gfc=_inl_rt.gfc},
     functions, S._ts_getraw)
   if not ok then
     if tostring(res):find("__RETURN__$") then return true end
