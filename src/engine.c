@@ -2023,6 +2023,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     lua_pop(L, 1); }
   { luaL_newmetatable(L, "cfake.thlist");
     lua_pushcfunction(L, th_gc); lua_setfield(L, -2, "__gc");
+    lua_pushcfunction(L, l_th_flat); lua_setfield(L, -2, "__tostring");
     lua_pop(L, 1); }
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
   lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");

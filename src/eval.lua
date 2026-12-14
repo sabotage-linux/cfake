@@ -459,12 +459,15 @@ end
 S._th_threshold = tonumber(os.getenv("CFAKE_TH_THRESHOLD") or "") or 64
 S._th_is = function(v) return type(v) == "userdata" end
 S._th_maybe = function(v)
-  if os.getenv("CFAKE_NO_TH") then return v end
+  local _thr = S._th_threshold or 64
+  if _thr <= 0 then return v end
   if type(v) ~= "string" then return v end
   if not repl.th_new then return v end
+  if v == "" then return v end
   local _, n = v:gsub(";", "")
-  local cnt = (v == "") and 0 or (n + 1)
-  if cnt < (S._th_threshold or 64) then return v end
+  local cnt = n + 1
+  if cnt < _thr then return v end
+  if _thr == 1 and cnt < 2 then return v end
   local ud = repl.th_new(v)
   if ud == nil then return v end
   if S._th_fresh then S._th_fresh[ud] = true end
@@ -1623,7 +1626,9 @@ local function _ts_inline_list_append(varname, tbl)
     local _w4 = S._th_owned_clone(_base4, _own4)
     local _els = {}
     for _, it in ipairs(tbl) do
-      if type(it) == "table" and rawget(it, "__quoted") then _els[#_els+1] = tostring(it[1])
+      if type(it) == "table" and rawget(it, "__quoted") then
+        if it[1] == "" then _els[#_els+1] = ""
+        else for _, part in ipairs(list_of(tostring(it[1]))) do _els[#_els+1] = part end end
       elseif type(it) == "table" then for _, v in ipairs(it) do if v ~= _TS_SENT then for _, part in ipairs(list_of(tostring(v))) do _els[#_els+1] = part end end end
       else if it ~= _TS_SENT then for _, part in ipairs(list_of(tostring(it))) do _els[#_els+1] = part end end end
     end
