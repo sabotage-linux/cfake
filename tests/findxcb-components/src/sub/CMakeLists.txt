@@ -1,0 +1,6 @@
+find_package(XCB COMPONENTS XCB XFIXES RANDR SHM XINERAMA COMPOSITE)
+if(TARGET XCB::COMPOSITE)
+  file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/sub.txt" "target yes\n")
+else()
+  file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/sub.txt" "target no\n")
+endif()

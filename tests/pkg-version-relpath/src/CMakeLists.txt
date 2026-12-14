@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(pkgversionrelpath VERSION 2.5 LANGUAGES C)
+write_basic_package_version_file(demo-config-version.cmake COMPATIBILITY AnyNewerVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/demo-config-version.cmake" DESTINATION lib/cmake/demo)
+add_library(demo STATIC lib.c)

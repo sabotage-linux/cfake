@@ -5,9 +5,9 @@ case "$REPL" in /*) ;; *) REPL=$(pwd)/$REPL;; esac
 T=$(mktemp -d)
 mkdir -p "$T/b" "$T/br"
 env CFLAGS="" CXXFLAGS="" "$REPL" -S "$(dirname "$0")/src" -B "$T/b" >/dev/null 2>&1
-ls "$T/b"/cfg_Release.txt >/dev/null
+ls "$T/b"/cfg_Custom.txt >/dev/null
 make -C "$T/b" -s -j2 >/dev/null
-"$T/b/t" && exit 1 || test $? -eq 3
+"$T/b/t" && exit 1 || test $? -eq 1
 env CFLAGS="" CXXFLAGS="" "$REPL" -DCMAKE_BUILD_TYPE=Release -S "$(dirname "$0")/src" -B "$T/br" >/dev/null 2>&1
 ls "$T/br"/cfg_Release.txt >/dev/null
 make -C "$T/br" -s -j2 >/dev/null

@@ -52,7 +52,7 @@ make -s install
 test -f "$ROOT/stageA/lib/pkgconfig/demofoo.pc"
 TARGETS=$(echo "$ROOT"/stageA/lib/cmake/demofoo/*Targets.cmake)
 test -f "$TARGETS"
-grep -q 'cfake-target:' "$TARGETS"
+grep -q 'add_library(demofoo' "$TARGETS"
 if grep -q "IMPORTED_LOCATION" "$TARGETS"; then echo "FAIL: baked IMPORTED_LOCATION" >&2; exit 1; fi
 if grep -q "$ROOT/A" "$TARGETS"; then echo "FAIL: build path baked into description" >&2; exit 1; fi
 

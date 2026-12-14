@@ -1,4 +1,6 @@
+#define _GNU_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,12 +474,20 @@ static void job_start(Job *j, Toolchain *tc) {
     else
       snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0 -g0",
         compiler, tc->cppflags, flags, j->extra ? j->extra : "", src, out);
-    if (cmd[0]) { free(j->cmd); j->cmd = xstrdup(cmd); }
+    if (cmd[0]) { free(j->cmd); j->cmd = xstrdup(cmd); if (tc->verbose) fprintf(stderr, "[probe] %s\n", cmd); }
   }
   if (j->workdir) mkdir_p(j->workdir);
   /* fork the worker: stdout -> outpath, stderr -> errpath */
   pid_t pid = fork();
   if (pid == 0) {
+    /* Probe children must not inherit a main-process pin. Clear
+       the mask unless the user pinned with CFAKE_PIN_CPU (then the
+       pin was explicit for the whole tree). */
+    if (!getenv("CFAKE_PIN_CPU")) {
+      cpu_set_t _all; CPU_ZERO(&_all);
+      for (int _i = 0; _i < CPU_SETSIZE; _i++) CPU_SET(_i, &_all);
+      sched_setaffinity(0, sizeof _all, &_all);
+    }
     int ofd = open(j->outpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     int efd = open(j->errpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (ofd >= 0) { dup2(ofd, 1); close(ofd); }

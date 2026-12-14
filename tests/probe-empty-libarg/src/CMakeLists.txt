@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(probeemptylib C)
+check_library_exists("" sqrt HAVE_X)
+message(STATUS "X=[${HAVE_X}]")
+add_executable(prog main.c)

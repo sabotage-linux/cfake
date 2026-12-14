@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(pythontargetcmd C)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_target(genpy ALL COMMAND Python3::Interpreter -c "open('gen.txt','w').write('ok')" VERBATIM)
+add_executable(prog main.c)

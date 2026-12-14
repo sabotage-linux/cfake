@@ -29,6 +29,6 @@ test ! -e Makefile && test ! -e config.mak || { echo "FAIL wrote build files" >&
 out2=$("$REPL" --list-vars -DKNOB_ALPHA=OFF -DKNOB_EXTRA=hello ../src 2>/dev/null)
 echo "$out2" | grep KNOB_ALPHA | grep -q 'OFF' || { echo "FAIL -D override" >&2; exit 1; }
 echo "$out2" | grep KNOB_EXTRA | grep -q 'hello' || { echo "FAIL -D-only" >&2; exit 1; }
-echo "$out" | grep CMAKE_BUILD_TYPE | grep -q '\[Debug, Release, MinSizeRel, RelWithDebInfo\]' || { echo "FAIL build-type values" >&2; exit 1; }
+echo "$out" | grep CMAKE_BUILD_TYPE | grep -q '\[Custom, Debug, Release, MinSizeRel, RelWithDebInfo\]' || { echo "FAIL build-type values" >&2; exit 1; }
 echo "$out" | grep KNOB_ALPHA | grep -q '\[ON, OFF\]' || { echo "FAIL bool values" >&2; exit 1; }
 echo "list-vars tests OK ($T)"

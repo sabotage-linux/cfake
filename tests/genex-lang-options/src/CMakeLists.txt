@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(genexlangoptions C CXX)
+add_compile_options("$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wconversion-null>")
+add_compile_options("$<$<COMPILE_LANG_AND_ID:C,GNU>:-Wconversion>")
+add_library(mylib STATIC lib.cpp lib.c)

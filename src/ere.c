@@ -21,6 +21,34 @@ typedef struct {
   int compiled;
 } EreProg;
 
+/* Pattern cache: regcomp dominates ere_find/ere_replace call cost
+   when Qt repeats the same MATCHES patterns per source file.
+   256 direct-mapped slots keyed by FNV-1a hash of the pattern. */
+#define ERE_CACHE_SIZE 256
+typedef struct { char *pat; regex_t re; int compiled; } EreSlot;
+static EreSlot g_ere_cache[ERE_CACHE_SIZE];
+static unsigned ere_hash(const char *s) {
+  unsigned h = 2166136261u;
+  while (*s) { h ^= (unsigned char)*s++; h *= 16777619u; }
+  return h;
+}
+static regex_t *ere_get_compiled(const char *pattern, int *compiled_out) {
+  unsigned slot = ere_hash(pattern) & (ERE_CACHE_SIZE - 1);
+  EreSlot *e = &g_ere_cache[slot];
+  if (e->pat && strcmp(e->pat, pattern) == 0) {
+    *compiled_out = e->compiled;
+    return e->compiled ? &e->re : NULL;
+  }
+  if (e->pat) { if (e->compiled) regfree(&e->re); free(e->pat); e->pat = NULL; e->compiled = 0; }
+  size_t n = strlen(pattern) + 1;
+  e->pat = (char *)malloc(n);
+  if (!e->pat) { *compiled_out = 0; return NULL; }
+  memcpy(e->pat, pattern, n);
+  e->compiled = regcomp(&e->re, pattern, REG_EXTENDED) == 0;
+  *compiled_out = e->compiled;
+  return e->compiled ? &e->re : NULL;
+}
+
 static void ere_free(void *p) {
   EreProg *pr = (EreProg *)p;
   if (pr && pr->compiled) regfree(&pr->re);
@@ -38,15 +66,16 @@ static int l_ere_find(lua_State *L) {
   size_t slen = strlen(subject);
   if (start < 1) start = 1;
   if (start > (lua_Integer)slen + 1) start = (lua_Integer)slen + 1;
-  regex_t re;
-  int compiled = regcomp(&re, pattern, REG_EXTENDED) == 0;
+  int compiled = 0;
+  regex_t *rep = ere_get_compiled(pattern, &compiled);
+  regex_t *re = rep;
   int matched = 0;
   long a = -1, b = -1;
   regmatch_t m[10];
   memset(m, 0, sizeof m);
   if (compiled) {
     int eflags = (start > 1) ? REG_NOTBOL : 0;
-    int rc = regexec(&re, subject + (size_t)(start - 1), 10, m, eflags);
+    int rc = regexec(re, subject + (size_t)(start - 1), 10, m, eflags);
     if (rc == 0) {
       matched = 1;
       long base = (long)(start - 1);
@@ -54,7 +83,7 @@ static int l_ere_find(lua_State *L) {
       b = base + (long)m[0].rm_eo;
       if (m[0].rm_so == m[0].rm_eo) b = a - 1;
     }
-    regfree(&re);
+    /* cached: no free */
   }
   lua_pushboolean(L, matched);
   lua_pushinteger(L, a);
@@ -80,11 +109,12 @@ static int l_ere_replace(lua_State *L) {
   const char *pattern = luaL_optstring(L, 2, "");
   const char *repl = luaL_optstring(L, 3, "");
   size_t slen = strlen(subject);
-  regex_t re;
-  if (regcomp(&re, pattern, REG_EXTENDED) != 0) { lua_pushstring(L, subject); return 1; }
+  int compiled_r = 0;
+  regex_t *re = ere_get_compiled(pattern, &compiled_r);
+  if (!compiled_r) { lua_pushstring(L, subject); return 1; }
   size_t cap = slen + 64, len = 0;
   char *out = (char *)malloc(cap);
-  if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; }
+  if (!out) { lua_pushstring(L, subject); return 1; }
   out[0] = 0;
   const char *p = subject;
   size_t remain = slen;
@@ -92,12 +122,12 @@ static int l_ere_replace(lua_State *L) {
   while (remain > 0 || guard == 0) {
     if (++guard > 100000) break;
     regmatch_t m[10];
-    int rc = regexec(&re, p, 10, m, (p == subject) ? 0 : REG_NOTBOL);
+    int rc = regexec(re, p, 10, m, (p == subject) ? 0 : REG_NOTBOL);
     if (rc != 0) break;
     size_t pre = (size_t)m[0].rm_so;
     size_t mlen = (size_t)(m[0].rm_eo - m[0].rm_so);
     /* append literal prefix */
-    if (len + pre + 1 > cap) { while (len + pre + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+    if (len + pre + 1 > cap) { while (len + pre + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
     memcpy(out + len, p, pre); len += pre; out[len] = 0;
     /* render replacement */
     for (const char *r = repl; *r; r++) {
@@ -106,20 +136,20 @@ static int l_ere_replace(lua_State *L) {
         const char *gs = ""; size_t gl = 0;
         if (g == 0) { gs = p + m[0].rm_so; gl = mlen; }
         else if (g >= 1 && g <= 9 && m[g].rm_so >= 0) { gs = p + m[g].rm_so; gl = (size_t)(m[g].rm_eo - m[g].rm_so); }
-        if (len + gl + 1 > cap) { while (len + gl + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+        if (len + gl + 1 > cap) { while (len + gl + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
         memcpy(out + len, gs, gl); len += gl; out[len] = 0;
         r++;
       } else if (*r == '\\' && r[1]) {
-        if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+        if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
         out[len++] = r[1]; out[len] = 0; r++;
       } else {
-        if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+        if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
         out[len++] = *r; out[len] = 0;
       }
     }
     if (mlen == 0) {
       if (pre >= remain) break;
-      if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+      if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
       out[len++] = p[pre]; out[len] = 0;
       p += pre + 1; remain -= pre + 1;
       if (remain == 0) break;
@@ -129,16 +159,16 @@ static int l_ere_replace(lua_State *L) {
     if (remain == 0) {
       /* one final empty-match attempt at the end */
       regmatch_t m2[10];
-      if (regexec(&re, "", 10, m2, 0) == 0 && m2[0].rm_so == 0 && m2[0].rm_eo == 0) {
+      if (regexec(re, "", 10, m2, 0) == 0 && m2[0].rm_so == 0 && m2[0].rm_eo == 0) {
         for (const char *r = repl; *r; r++) {
           if (*r == '\\' && r[1] == '0') {
-            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
             r++;
           } else if (*r == '\\' && r[1]) {
-            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
             out[len++] = r[1]; out[len] = 0; r++;
           } else {
-            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { regfree(&re); lua_pushstring(L, subject); return 1; } }
+            if (len + 2 > cap) { cap *= 2; out = (char *)realloc(out, cap); if (!out) { lua_pushstring(L, subject); return 1; } }
             out[len++] = *r; out[len] = 0;
           }
         }
@@ -147,7 +177,6 @@ static int l_ere_replace(lua_State *L) {
     }
   }
   memcpy(out + len, p, remain); len += remain; out[len] = 0;
-  regfree(&re);
   lua_pushstring(L, out);
   free(out);
   return 1;

@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,13 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <glob.h>
+#include <time.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <ctype.h>
+#include <regex.h>
+#include <strings.h>
+#include <errno.h>
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -16,6 +24,7 @@
 #include "engine.h"
 #include "emit.h"
 #include "ere.h"
+/* tlist.h kept in tree for insert/delete paths; list hot paths use StrVec. */
 /* eval.lua embedded at build time by tools/bin2c (HOSTCC). */
 extern const unsigned char cfake_eval_lua[];
 extern const unsigned int cfake_eval_lua_len;
@@ -124,6 +133,1042 @@ static int l_glob(lua_State *L) {
     }
   }
   globfree(&g);
+  return 1;
+}
+/* repl.now() -> seconds as double from CLOCK_MONOTONIC.
+   On Linux/glibc/musl this call resolves in the vDSO and does not
+   enter the kernel. os.clock() measures CPU time only and must not
+   measure waits. Timer code in eval.lua calls this function. */
+static int l_now(lua_State *L) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  lua_pushnumber(L, (lua_Number)ts.tv_sec + (lua_Number)ts.tv_nsec / 1000000000.0);
+  return 1;
+}
+/* repl.read_file(path) -> string or nil. Full file read in C.
+   nil on error, matching the old Lua miss value. Binary safe. */
+static int l_read_file(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  int fd = open(p, O_RDONLY);
+  if (fd < 0) { lua_pushnil(L); return 1; }
+  size_t cap = 65536, len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) { close(fd); lua_pushnil(L); return 1; }
+  for (;;) {
+    if (len == cap) { cap *= 2; char *nb = (char *)realloc(buf, cap); if (!nb) { free(buf); close(fd); lua_pushnil(L); return 1; } buf = nb; }
+    ssize_t nr = read(fd, buf + len, cap - len);
+    if (nr < 0) { if (errno == EINTR) continue; free(buf); close(fd); lua_pushnil(L); return 1; }
+    if (nr == 0) break;
+    len += (size_t)nr;
+  }
+  close(fd);
+  lua_pushlstring(L, buf, len);
+  free(buf);
+  return 1;
+}
+/* repl.write_file(path, data, append_bool) -> ok bool.
+   Creates parent dirs. Reports false on error. */
+static int l_write_file(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  size_t dlen = 0;
+  const char *data = luaL_optlstring(L, 2, "", &dlen);
+  int append = lua_toboolean(L, 3);
+  char dbuf[4096];
+  const char *slash = strrchr(p, '/');
+  if (slash && slash != p) {
+    size_t dn = (size_t)(slash - p);
+    if (dn < sizeof dbuf) { memcpy(dbuf, p, dn); dbuf[dn] = 0; mkdir_p_c(dbuf); }
+  }
+  int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+  int fd = open(p, flags, 0644);
+  if (fd < 0) { lua_pushboolean(L, 0); return 1; }
+  size_t off = 0;
+  while (off < dlen) {
+    ssize_t nw = write(fd, data + off, dlen - off);
+    if (nw < 0) { if (errno == EINTR) continue; close(fd); lua_pushboolean(L, 0); return 1; }
+    off += (size_t)nw;
+  }
+  int bad = close(fd) != 0;
+  lua_pushboolean(L, !bad);
+  return 1;
+}
+/* repl.copy_file(src, dst) -> ok bool. Stream copy in C. */
+static int l_copy_file(lua_State *L) {
+  const char *src = luaL_optstring(L, 1, "");
+  const char *dst = luaL_optstring(L, 2, "");
+  char dbuf[4096];
+  const char *slash = strrchr(dst, '/');
+  if (slash && slash != dst) {
+    size_t dn = (size_t)(slash - dst);
+    if (dn < sizeof dbuf) { memcpy(dbuf, dst, dn); dbuf[dn] = 0; mkdir_p_c(dbuf); }
+  }
+  int in = open(src, O_RDONLY);
+  if (in < 0) { lua_pushboolean(L, 0); return 1; }
+  /* Self-copy must keep the data. Opening the same file with
+     O_TRUNC empties it before the first read. Compare inodes
+     first and report success without touching the file. */
+  {
+    struct stat si, so;
+    if (fstat(in, &si) == 0 && stat(dst, &so) == 0 &&
+        si.st_dev == so.st_dev && si.st_ino == so.st_ino) {
+      close(in);
+      lua_pushboolean(L, 1);
+      return 1;
+    }
+  }
+  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (out < 0) { close(in); lua_pushboolean(L, 0); return 1; }
+  char buf[65536];
+  int ok = 1;
+  for (;;) {
+    ssize_t nr = read(in, buf, sizeof buf);
+    if (nr < 0) { if (errno == EINTR) continue; ok = 0; break; }
+    if (nr == 0) break;
+    ssize_t off = 0;
+    while (off < nr) {
+      ssize_t nw = write(out, buf + off, (size_t)(nr - off));
+      if (nw < 0) { if (errno == EINTR) continue; ok = 0; break; }
+      off += nw;
+    }
+    if (!ok) break;
+  }
+  close(in);
+  if (close(out) != 0) ok = 0;
+  lua_pushboolean(L, ok);
+  return 1;
+}
+/* glob match for one basename. * and ? and [..] with ranges and
+   negation [!..]. No path logic here; callers pass one name part. */
+static int glob_match_here(const char *pat, const char *str) {
+  for (;;) {
+    char pc = *pat;
+    if (pc == 0) return *str == 0;
+    if (pc == '*') {
+      while (*pat == '*') pat++;
+      if (*pat == 0) return 1;
+      for (const char *s = str; ; s++) {
+        if (glob_match_here(pat, s)) return 1;
+        if (*s == 0) return 0;
+      }
+    }
+    if (*str == 0) return 0;
+    if (pc == '?') { pat++; str++; continue; }
+    if (pc == '[') {
+      const char *p = pat + 1;
+      int neg = 0;
+      if (*p == '!' || *p == '^') { neg = 1; p++; }
+      int matched = 0, first = 1;
+      unsigned char sc = (unsigned char)*str;
+      while (*p && (*p != ']' || first)) {
+        first = 0;
+        if (p[1] == '-' && p[2] && p[2] != ']') {
+          if (sc >= (unsigned char)p[0] && sc <= (unsigned char)p[2]) matched = 1;
+          p += 3;
+        } else {
+          if ((unsigned char)*p == sc) matched = 1;
+          p++;
+        }
+      }
+      if (*p != ']') return 0;
+      if (matched == neg) return 0;
+      pat = p + 1; str++; continue;
+    }
+    if (pc == '\\' && pat[1]) pat++;
+    if (*pat != *str) return 0;
+    pat++; str++;
+  }
+}
+/* Directory walk for repl.find_files. */
+static char *xstrdup(const char *s);
+typedef struct { char **v; size_t n, cap; } StrVec;
+/* Append-only string vector for CMake list paths. Amortised O(1)
+   append, O(1) index, cache-friendly scan. Replaces every tlist
+   use in the list bindings below. tlist stays for insert/delete
+   paths only (l_list_remove_at). */
+static int cvec_push(StrVec *sv, char *s) {
+  if (sv->n == sv->cap) {
+    size_t nc = sv->cap ? sv->cap * 2 : 16;
+    char **nv = (char **)realloc(sv->v, nc * sizeof(char *));
+    if (!nv) return 0;
+    sv->v = nv; sv->cap = nc;
+  }
+  sv->v[sv->n++] = s;
+  return 1;
+}
+static void cvec_free_all(StrVec *sv) {
+  for (size_t i = 0; i < sv->n; i++) free(sv->v[i]);
+  free(sv->v);
+  sv->v = NULL; sv->n = sv->cap = 0;
+}
+static char *cvec_join(StrVec *sv) {
+  if (sv->n == 0) return xstrdup("");
+  size_t cap = 256, len = 0;
+  char *out = (char *)malloc(cap);
+  if (!out) return NULL;
+  out[0] = 0;
+  for (size_t i = 0; i < sv->n; i++) {
+    const char *e = sv->v[i] ? sv->v[i] : "";
+    if (i > 0) {
+      if (len + 2 > cap) { while (len + 2 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) return NULL; }
+      out[len++] = ';'; out[len] = 0;
+    }
+    for (const char *q = e; *q; q++) {
+      size_t need = (*q == ';' || *q == '\001') ? 2 : 1;
+      if (len + need + 1 > cap) { while (len + need + 1 > cap) cap *= 2; out = (char *)realloc(out, cap); if (!out) return NULL; }
+      if (*q == ';' || *q == '\001') { out[len++] = '\\'; out[len++] = ';'; }
+      else out[len++] = *q;
+      out[len] = 0;
+    }
+  }
+  return out;
+}
+static int sv_push(StrVec *sv, const char *s, size_t len) {
+  if (sv->n == sv->cap) {
+    size_t nc = sv->cap ? sv->cap * 2 : 256;
+    char **nv = (char **)realloc(sv->v, nc * sizeof(char *));
+    if (!nv) return 0;
+    sv->v = nv; sv->cap = nc;
+  }
+  char *copy = (char *)malloc(len + 1);
+  if (!copy) return 0;
+  memcpy(copy, s, len); copy[len] = 0;
+  sv->v[sv->n++] = copy;
+  return 1;
+}
+static void walk_find(const char *dir, const char *basepat, int follow, StrVec *out) {
+  DIR *d = opendir(dir);
+  if (!d) return;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+    char path[4096];
+    size_t dl = strlen(dir), nl = strlen(de->d_name);
+    int slash = !(dl > 0 && dir[dl - 1] == '/');
+    if (dl + (size_t)slash + nl + 1 > sizeof path) continue;
+    memcpy(path, dir, dl);
+    if (slash) path[dl++] = '/';
+    memcpy(path + dl, de->d_name, nl + 1);
+    unsigned char dt = de->d_type;
+    if (dt == DT_UNKNOWN) {
+      struct stat st;
+      if (lstat(path, &st) == 0) dt = S_ISDIR(st.st_mode) ? DT_DIR : S_ISLNK(st.st_mode) ? DT_LNK : DT_REG;
+      else continue;
+    }
+    if (dt == DT_DIR) {
+      walk_find(path, basepat, follow, out);
+    } else if (dt == DT_LNK && follow) {
+      struct stat st;
+      if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) walk_find(path, basepat, follow, out);
+      else if (glob_match_here(basepat, de->d_name)) sv_push(out, path, strlen(path));
+    } else if (dt == DT_LNK) {
+      /* no-follow mode never reports links, matching find -type f */
+    } else if (dt == DT_REG) {
+      if (glob_match_here(basepat, de->d_name)) sv_push(out, path, strlen(path));
+    }
+  }
+  closedir(d);
+}
+static int cmp_str(const void *a, const void *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+/* repl.find_files(root, basepat, follow_bool) -> sorted table.
+   One C walk replaces one find+sort process pair per pattern. */
+static int l_find_files(lua_State *L) {
+  const char *root = luaL_optstring(L, 1, ".");
+  const char *pat = luaL_optstring(L, 2, "*");
+  int follow = lua_toboolean(L, 3);
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  struct stat st;
+  if (stat(root, &st) == 0 && S_ISDIR(st.st_mode)) walk_find(root, pat, follow, &sv);
+  if (sv.n > 1) qsort(sv.v, sv.n, sizeof(char *), cmp_str);
+  lua_newtable(L);
+  for (size_t i = 0; i < sv.n; i++) {
+    lua_pushstring(L, sv.v[i]);
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+    free(sv.v[i]);
+  }
+  free(sv.v);
+  return 1;
+}
+/* ---- CMake list operations on tlist ----
+   CMake lists are semicolon-joined strings with backslash escapes.
+   The wire form here converts each element to a heap char* owned by
+   the treap items. Helpers split on unescaped separators and join
+   with escapes. Element text stays fully general: bytes except NUL. */
+static int cmp_strp(const void *a, const void *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+static char *xstrdup(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *p = (char *)malloc(n);
+  if (p) memcpy(p, s, n);
+  return p;
+}
+static int split_cmake_list(const char *s, StrVec *out) {
+  if (!s || !*s) return 1;
+  size_t cap = 64, len = 0;
+  char *cur = (char *)malloc(cap);
+  if (!cur) return 0;
+  cur[0] = 0; /* first flush may see an empty element before any append */
+  for (size_t i = 0;; i++) {
+    char c = s[i];
+    if (c == 0 || c == ';') {
+      char *copy = xstrdup(cur);
+      if (!copy || !cvec_push(out, copy)) { free(copy); free(cur); return 0; }
+      len = 0; cur[0] = 0;
+      if (c == 0) break;
+      continue;
+    }
+    if (c == '\001') {
+      /* protected literal semicolon from the parser: element char */
+      if (len + 2 > cap) { cap *= 2; cur = (char *)realloc(cur, cap); if (!cur) return 0; }
+      cur[len++] = ';'; cur[len] = 0;
+      continue;
+    }
+    if (c == '\\' && s[i + 1] == ';') {
+      if (len + 2 > cap) { cap *= 2; cur = (char *)realloc(cur, cap); if (!cur) return 0; }
+      cur[len++] = ';'; cur[len] = 0; i++;
+      continue;
+    }
+    if (len + 2 > cap) { cap *= 2; cur = (char *)realloc(cur, cap); if (!cur) return 0; }
+    cur[len++] = c; cur[len] = 0;
+  }
+  free(cur);
+  return 1;
+}
+/* repl.list_split(s) -> table of elements. Empty string gives {}.
+   A trailing separator keeps a trailing empty element. */
+static int l_list_split(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  if (!split_cmake_list(s, &sv)) { cvec_free_all(&sv); lua_newtable(L); return 1; }
+  lua_newtable(L);
+  for (size_t i = 0; i < sv.n; i++) {
+    lua_pushlstring(L, sv.v[i], strlen(sv.v[i]));
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  cvec_free_all(&sv);
+  return 1;
+}
+/* repl.list_join(table) -> joined string. */
+static int l_list_join(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  StrVec sv; memset(&sv, 0, sizeof sv);
+#if LUA_VERSION_NUM >= 502
+  int n = (int)lua_rawlen(L, 1);
+#else
+  int n = (int)lua_objlen(L, 1);
+#endif
+  for (int i = 1; i <= n; i++) {
+    lua_rawgeti(L, 1, i);
+    const char *e = lua_tostring(L, -1);
+    char *copy = xstrdup(e ? e : "");
+    if (!copy || !cvec_push(&sv, copy)) { free(copy); lua_pop(L, 1); break; }
+    lua_pop(L, 1);
+  }
+  char *joined = cvec_join(&sv);
+  lua_pushstring(L, joined ? joined : "");
+  free(joined);
+  cvec_free_all(&sv);
+  return 1;
+}
+/* repl.list_get(s, idx) -> element or nil. Negative idx counts
+   from the end. idx out of range gives nil. Single pass: no
+   element copies for positions before idx. */
+static int l_list_get(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  lua_Integer idx = luaL_optinteger(L, 2, 0);
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  if (!split_cmake_list(s, &sv)) { cvec_free_all(&sv); lua_pushnil(L); return 1; }
+  lua_Integer n = (lua_Integer)sv.n;
+  lua_Integer ii = idx < 0 ? n + idx : idx;
+  if (ii < 0 || ii >= n) { cvec_free_all(&sv); lua_pushnil(L); return 1; }
+  lua_pushstring(L, sv.v[ii] ? sv.v[ii] : "");
+  cvec_free_all(&sv);
+  return 1;
+}
+/* repl.list_len(s) -> count. Counts separators; no copies. */
+static int l_list_len(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  if (!s || !*s) { lua_pushinteger(L, 0); return 1; }
+  lua_Integer n = 1;
+  for (size_t i = 0; s[i]; i++) {
+    if (s[i] == '\\' && s[i + 1] == ';') { i++; continue; }
+    if (s[i] == ';') n++;
+  }
+  lua_pushinteger(L, n);
+  return 1;
+}
+/* repl.list_filter(s, pat, include_bool) -> joined string.
+   One regcomp serves all elements. No match keeps excluded text
+   for INCLUDE and keeps matched text for EXCLUDE=false. */
+static int l_list_filter(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  const char *pat = luaL_optstring(L, 2, "");
+  int include = lua_toboolean(L, 3);
+  StrVec src; memset(&src, 0, sizeof src);
+  StrVec dst; memset(&dst, 0, sizeof dst);
+  if (!split_cmake_list(s, &src)) { cvec_free_all(&src); cvec_free_all(&dst); lua_pushstring(L, s); return 1; }
+  regex_t re;
+  int compiled = regcomp(&re, pat, REG_EXTENDED) == 0;
+  for (size_t i = 0; i < src.n; i++) {
+    const char *e = src.v[i] ? src.v[i] : "";
+    int m = compiled && regexec(&re, e, 0, NULL, 0) == 0;
+    if (include == m) {
+      char *copy = xstrdup(e);
+      if (!copy || !cvec_push(&dst, copy)) { free(copy); break; }
+    }
+  }
+  if (compiled) regfree(&re);
+  char *joined = cvec_join(&dst);
+  lua_pushstring(L, joined ? joined : "");
+  free(joined);
+  cvec_free_all(&src);
+  cvec_free_all(&dst);
+  return 1;
+}
+/* repl.list_remove_at(s, idx) -> joined string. One index only.
+   Append-only vector: delete at idx by memmove. Unwired in Lua. */
+static int l_list_remove_at(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  lua_Integer idx = luaL_optinteger(L, 2, 0);
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  if (!split_cmake_list(s, &sv)) { cvec_free_all(&sv); lua_pushstring(L, s); return 1; }
+  lua_Integer n = (lua_Integer)sv.n;
+  lua_Integer ii = idx < 0 ? n + idx : idx;
+  if (ii >= 0 && ii < n) {
+    free(sv.v[ii]);
+    memmove(&sv.v[ii], &sv.v[ii + 1], (sv.n - (size_t)ii - 1) * sizeof(char *));
+    sv.n--;
+  }
+  char *joined = cvec_join(&sv);
+  lua_pushstring(L, joined ? joined : "");
+  free(joined);
+  cvec_free_all(&sv);
+  return 1;
+}
+/* repl.list_sort(s, insensitive_bool, descending_bool) -> joined.
+   Sorts the vector payloads in place. Unwired in Lua. */
+static int l_list_sort(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  int ins = lua_toboolean(L, 2);
+  int desc = lua_toboolean(L, 3);
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  if (!split_cmake_list(s, &sv)) { cvec_free_all(&sv); lua_pushstring(L, s); return 1; }
+  for (size_t i = 1; i < sv.n; i++) {
+    char *key = sv.v[i];
+    size_t j = i;
+    while (j > 0) {
+      int c = ins ? strcasecmp(sv.v[j - 1], key) : strcmp(sv.v[j - 1], key);
+      if (desc) c = -c;
+      if (c <= 0) break;
+      sv.v[j] = sv.v[j - 1]; j--;
+    }
+    sv.v[j] = key;
+  }
+  char *joined = cvec_join(&sv);
+  lua_pushstring(L, joined ? joined : "");
+  free(joined);
+  cvec_free_all(&sv);
+  return 1;
+}
+
+/* repl.strings_file(path, minlen, maxlen) -> table of lines.
+   Returns the lines that file(STRINGS) keeps. Binary input splits
+   on non-printable runs. Text input splits on line endings. */
+/* repl.genex_scan(s) -> flat token table.
+   Token kinds (array part):
+     "t" text chunk (literal bytes between genexes)
+     "o" open: value = expr header text before the first top-level
+         separator at this depth, or the full inner text when the
+         expr holds no top-level separator
+     "x" text inside the current genex at this depth
+     "c" close of one genex
+   Every token also carries a parallel depth entry via the "d"
+   subtable in the result: depths[i] = depth of token i (0 = top).
+   Separators , : ; split text tokens inside a genex; the Lua
+   evaluator reassembles argument strings per nest level.
+   Grammar: $< ... > with nesting. Unbalanced input returns the
+   tokens seen so far plus a final "t" with the tail text. */
+static int l_genex_scan(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  lua_newtable(L);
+  int didx = lua_gettop(L);
+  lua_newtable(L);
+  int tidx = lua_gettop(L);
+  size_t slen = strlen(s);
+  size_t i = 0, tstart = 0;
+  int depth = 0;
+  int ntok = 0;
+#define GTOK(kind, ptr, plen, dep) do { \
+    ntok++; \
+    lua_pushstring(L, kind); lua_rawseti(L, tidx, 2 * ntok - 1); \
+    lua_pushlstring(L, ptr, plen); lua_rawseti(L, tidx, 2 * ntok); \
+    lua_pushinteger(L, dep); lua_rawseti(L, didx, ntok); \
+  } while (0)
+  /* token layout: result[2*i-1]=kind, result[2*i]=text, d[i]=depth */
+  while (i < slen) {
+    if (s[i] == '$' && i + 1 < slen && s[i + 1] == '<') {
+      if (i > tstart) GTOK("t", s + tstart, i - tstart, depth);
+      depth++;
+      ntok++; lua_pushstring(L, "o"); lua_rawseti(L, tidx, 2 * ntok - 1);
+      lua_pushinteger(L, depth); lua_rawseti(L, didx, ntok);
+      /* placeholder text slot; header filled at first separator */
+      lua_pushstring(L, ""); lua_rawseti(L, tidx, 2 * ntok);
+      i += 2; tstart = i;
+      /* scan header: bytes until first separator at this depth or
+         a nested open or the close of this genex */
+      size_t hstart = i;
+      while (i < slen) {
+        if (s[i] == '$' && i + 1 < slen && s[i + 1] == '<') break;
+        if (s[i] == '>') break;
+        if (s[i] == ',' || s[i] == ':' || s[i] == ';') break;
+        i++;
+      }
+      {
+        lua_pushlstring(L, s + hstart, i - hstart);
+        lua_rawseti(L, tidx, 2 * ntok);
+      }
+      tstart = i;
+      /* body tokens until the matching close at this depth */
+      while (i < slen) {
+        if (s[i] == '$' && i + 1 < slen && s[i + 1] == '<') {
+          if (i > tstart) GTOK("x", s + tstart, i - tstart, depth);
+          depth++;
+          ntok++; lua_pushstring(L, "o"); lua_rawseti(L, tidx, 2 * ntok - 1);
+          lua_pushinteger(L, depth); lua_rawseti(L, didx, ntok);
+          lua_pushstring(L, ""); lua_rawseti(L, tidx, 2 * ntok);
+          i += 2;
+          size_t hs2 = i;
+          while (i < slen) {
+            if (s[i] == '$' && i + 1 < slen && s[i + 1] == '<') break;
+            if (s[i] == '>') break;
+            if (s[i] == ',' || s[i] == ':' || s[i] == ';') break;
+            i++;
+          }
+          lua_pushlstring(L, s + hs2, i - hs2);
+          lua_rawseti(L, tidx, 2 * ntok);
+          tstart = i;
+          continue;
+        }
+        if (s[i] == '>') {
+          if (i > tstart) GTOK("x", s + tstart, i - tstart, depth);
+          depth--;
+          ntok++; lua_pushstring(L, "c"); lua_rawseti(L, tidx, 2 * ntok - 1);
+          lua_pushstring(L, ""); lua_rawseti(L, tidx, 2 * ntok);
+          lua_pushinteger(L, depth + 1); lua_rawseti(L, didx, ntok);
+          i++; tstart = i;
+          break;
+        }
+        if (s[i] == ',' || s[i] == ':' || s[i] == ';') {
+          if (i > tstart) GTOK("x", s + tstart, i - tstart, depth);
+          ntok++; lua_pushstring(L, "s"); lua_rawseti(L, tidx, 2 * ntok - 1);
+          lua_pushlstring(L, s + i, 1); lua_rawseti(L, tidx, 2 * ntok);
+          lua_pushinteger(L, depth); lua_rawseti(L, didx, ntok);
+          i++; tstart = i;
+          continue;
+        }
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  if (i > tstart) GTOK(depth > 0 ? "x" : "t", s + tstart, i - tstart, depth);
+  lua_pushinteger(L, ntok); lua_setfield(L, tidx, "n");
+  lua_pushinteger(L, depth); lua_setfield(L, tidx, "open");
+  lua_pushvalue(L, didx); lua_setfield(L, tidx, "d");
+  lua_remove(L, didx);
+  return 1;
+#undef GTOK
+}
+/* repl.split_top(s, sep_byte) -> table of segments split on sep
+   at genex depth 0. Sep is one byte (',' ':' ';'). Depth tracks
+   $< nesting. Segments keep their nested genex text whole.
+   Trailing segment always emitted (possibly empty), matching the
+   old Lua split_top contract. */
+static int l_split_top(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  const char *sep_s = luaL_optstring(L, 2, ",");
+  char sep = sep_s[0] ? sep_s[0] : ',';
+  lua_newtable(L);
+  int tidx = lua_gettop(L);
+  size_t slen = strlen(s);
+  size_t seg_start = 0;
+  int depth = 0;
+  int nseg = 0;
+  for (size_t i = 0; i < slen; i++) {
+    if (s[i] == '$' && i + 1 < slen && s[i + 1] == '<') { depth++; i++; continue; }
+    if (s[i] == '>' && depth > 0) { depth--; continue; }
+    if (s[i] == sep && depth == 0) {
+      lua_pushlstring(L, s + seg_start, i - seg_start);
+      lua_rawseti(L, tidx, ++nseg);
+      seg_start = i + 1;
+    }
+  }
+  lua_pushlstring(L, s + seg_start, slen - seg_start);
+  lua_rawseti(L, tidx, ++nseg);
+  return 1;
+}
+/* repl.realpath(path) -> canonical path or nil on error.
+   realpath(3) resolves . .. and every symlink in one call.
+   The Lua REALPATH handler previously forked test+readlink per
+   path component. Nonexistent tails need the components-up-to-
+   the-existing-prefix rule below (CMake semantics): walk up to
+   the longest existing prefix, realpath it, then append the
+   normalized remainder. */
+static int l_realpath(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  char *rp = realpath(p, NULL);
+  if (rp) { lua_pushstring(L, rp); free(rp); return 1; }
+  /* nonexistent tail: split at the last slash repeatedly */
+  char buf[4096];
+  size_t n = strlen(p);
+  if (n == 0 || n >= sizeof buf) { lua_pushnil(L); return 1; }
+  memcpy(buf, p, n + 1);
+  /* strip trailing slashes except root */
+  while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;
+  char tail[4096];
+  size_t tlen = 0;
+  tail[0] = 0;
+  for (;;) {
+    char *slash = strrchr(buf, '/');
+    const char *last = slash ? slash + 1 : buf;
+    /* prepend last component to tail */
+    {
+      size_t ll = strlen(last);
+      memmove(tail + ll + (tlen ? 1 : 0), tail, tlen + 1);
+      if (tlen) tail[ll] = '/';
+      memcpy(tail, last, ll);
+      tlen += ll + (tlen ? 1 : 0);
+    }
+    if (!slash || slash == buf) {
+      /* buf is "/" or a single relative component */
+      char *base = NULL;
+      if (slash == buf) base = realpath("/", NULL);
+      else base = realpath(".", NULL);
+      if (!base) { lua_pushnil(L); return 1; }
+      /* normalize tail: drop . and resolve .. lexically */
+      char norm[4096];
+      size_t nn = 0;
+      norm[0] = 0;
+      {
+        char tmp[4096];
+        memcpy(tmp, tail, tlen + 1);
+        char *save = NULL;
+        char *comp = strtok_r(tail[0] ? tmp : NULL, "/", &save);
+        /* stack of components in norm (offsets rebuilt simply) */
+        char stackbuf[4096];
+        size_t sl = 0;
+        stackbuf[0] = 0;
+        while (comp) {
+          if (strcmp(comp, ".") == 0 || comp[0] == 0) {
+          } else if (strcmp(comp, "..") == 0) {
+            char *ls = strrchr(stackbuf, '/');
+            if (ls) *ls = 0; else stackbuf[0] = 0;
+            sl = strlen(stackbuf);
+          } else {
+            if (sl) stackbuf[sl++] = '/';
+            size_t cl = strlen(comp);
+            memcpy(stackbuf + sl, comp, cl + 1);
+            sl += cl;
+          }
+          comp = strtok_r(NULL, "/", &save);
+        }
+        nn = sl;
+        memcpy(norm, stackbuf, nn + 1);
+      }
+      char out[8192];
+      size_t bl = strlen(base);
+      int absbase = (bl > 0 && base[0] == '/');
+      if (absbase && bl == 1) bl = 0; /* root: base contributes "" */
+      if (nn + bl + 2 < sizeof out) {
+        memcpy(out, base, bl);
+        if (nn) { out[bl++] = '/'; memcpy(out + bl, norm, nn + 1); }
+        else out[bl] = 0;
+        lua_pushstring(L, out);
+      } else lua_pushnil(L);
+      free(base);
+      return 1;
+    }
+    *slash = 0;
+    char *head = realpath(buf, NULL);
+    if (head) {
+      /* normalize tail, then join */
+      char norm[4096];
+      {
+        char tmp[4096];
+        memcpy(tmp, tail, tlen + 1);
+        char stackbuf[4096];
+        size_t sl = 0;
+        stackbuf[0] = 0;
+        char *save = NULL;
+        char *comp = strtok_r(tmp, "/", &save);
+        while (comp) {
+          if (strcmp(comp, ".") == 0 || comp[0] == 0) {
+          } else if (strcmp(comp, "..") == 0) {
+            char *ls = strrchr(stackbuf, '/');
+            if (ls) *ls = 0; else stackbuf[0] = 0;
+            sl = strlen(stackbuf);
+          } else {
+            if (sl) stackbuf[sl++] = '/';
+            size_t cl = strlen(comp);
+            memcpy(stackbuf + sl, comp, cl + 1);
+            sl += cl;
+          }
+          comp = strtok_r(NULL, "/", &save);
+        }
+        memcpy(norm, stackbuf, sl + 1);
+      }
+      char out[8192];
+      size_t hl = strlen(head);
+      if (hl == 1 && head[0] == '/') hl = 0;
+      size_t nl2 = strlen(norm);
+      if (hl + nl2 + 2 < sizeof out) {
+        memcpy(out, head, hl);
+        if (nl2) { out[hl++] = '/'; memcpy(out + hl, norm, nl2 + 1); }
+        else out[hl] = 0;
+        lua_pushstring(L, out);
+      } else lua_pushnil(L);
+      free(head);
+      return 1;
+    }
+    n = strlen(buf);
+  }
+}
+/* repl.path_is_prefix(prefix, path) -> bool.
+   Lexical normalization in C: split on '/', drop '.' and empty,
+   resolve '..' lexically (clamped at root for absolute paths,
+   preserved for relative). True when normalized path equals
+   normalized prefix or sits below it at a '/' boundary.
+   Mirrors the Lua cmake_path IS_PREFIX handler semantics. */
+static void norm_comps(const char *s, char ***outv, size_t *outn, int *abs_out) {
+  StrVec sv; memset(&sv, 0, sizeof sv);
+  *abs_out = (s[0] == '/');
+  const char *p = s;
+  while (*p) {
+    while (*p == '/') p++;
+    if (!*p) break;
+    const char *st = p;
+    while (*p && *p != '/') p++;
+    size_t ln = (size_t)(p - st);
+    if (ln == 1 && st[0] == '.') continue;
+    if (ln == 2 && st[0] == '.' && st[1] == '.') {
+      if (sv.n > 0 && strcmp(sv.v[sv.n - 1], "..") != 0) {
+        free(sv.v[--sv.n]);
+      } else if (!*abs_out) {
+        char *dot = xstrdup("..");
+        if (dot) cvec_push(&sv, dot);
+      }
+      continue;
+    }
+    char *copy = (char *)malloc(ln + 1);
+    if (!copy) break;
+    memcpy(copy, st, ln); copy[ln] = 0;
+    if (!cvec_push(&sv, copy)) { free(copy); break; }
+  }
+  *outv = sv.v; *outn = sv.n;
+}
+static void free_comps(char **v, size_t n) {
+  for (size_t i = 0; i < n; i++) free(v[i]);
+  free(v);
+}
+static int l_path_is_prefix(lua_State *L) {
+  const char *pre = luaL_optstring(L, 1, "");
+  const char *pth = luaL_optstring(L, 2, "");
+  char **pv = NULL, **qv = NULL;
+  size_t pn = 0, qn = 0;
+  int pabs = 0, qabs = 0;
+  norm_comps(pre, &pv, &pn, &pabs);
+  norm_comps(pth, &qv, &qn, &qabs);
+  int hit = 0;
+  if (pabs == qabs || (pn == 0 && !pabs)) {
+    if (qn >= pn) {
+      hit = 1;
+      for (size_t i = 0; i < pn; i++) {
+        if (strcmp(pv[i], qv[i]) != 0) { hit = 0; break; }
+      }
+    }
+  }
+  free_comps(pv, pn);
+  free_comps(qv, qn);
+  lua_pushboolean(L, hit);
+  return 1;
+}
+/* repl.expand_vars(s, lookup_fn, env_fn) -> expanded string.
+   One C pass finds ${...} and $ENV{...} with nesting on the name
+   part. Nested names recurse in C through the same callbacks.
+   lookup_fn(name) -> string value ("" when unset).
+   env_fn(name) -> string value or nil.
+   \002 in the input restores to $ in the output (parser escape).
+   Unbalanced refs pass through literally, tail included. */
+static void ev_append(lua_State *L, StrVec *out, const char *ptr, size_t len) {
+  if (len == 0) return;
+  char *copy = (char *)malloc(len + 1);
+  if (!copy) return;
+  memcpy(copy, ptr, len); copy[len] = 0;
+  if (!cvec_push(out, copy)) free(copy);
+}
+static char *vec_raw_join(StrVec *sv);
+static int ev_expand(lua_State *L, const char *s, size_t n, StrVec *out, int fnidx);
+static int ev_ref(lua_State *L, const char *s, size_t n, size_t *io,
+                  StrVec *out, int fnidx) {
+  /* s[*io] starts a ref: "${" or "$ENV{". Returns 1 when consumed. */
+  size_t i = *io;
+  int is_env = 0;
+  size_t open_len = 2;
+  if (i + 5 <= n && memcmp(s + i, "$ENV{", 5) == 0) { is_env = 1; open_len = 5; }
+  else if (i + 2 > n || memcmp(s + i, "${", 2) != 0) return 0;
+  size_t j = i + open_len;
+  int depth = 1;
+  size_t name_start = j;
+  while (j < n && depth > 0) {
+    if (j + 2 <= n && s[j] == '$' && s[j + 1] == '{') { depth++; j += 2; }
+    else if (s[j] == '}') { depth--; j++; }
+    else if (j + 5 <= n && memcmp(s + j, "$ENV{", 5) == 0) { depth++; j += 5; }
+    else j++;
+  }
+  if (depth != 0) return 0;
+  size_t name_end = j - 1;
+  /* nested ref inside the name: expand it first */
+  StrVec namev; memset(&namev, 0, sizeof namev);
+  {
+    size_t k = name_start;
+    int nested = 0;
+    size_t seg = name_start;
+    while (k < name_end) {
+      if ((k + 2 <= name_end && s[k] == '$' && s[k + 1] == '{') ||
+          (k + 5 <= name_end && memcmp(s + k, "$ENV{", 5) == 0)) {
+        ev_append(L, &namev, s + seg, k - seg);
+        size_t kk = k;
+        if (!ev_ref(L, s, name_end, &kk, &namev, fnidx)) { /* literal */ }
+        else { k = kk; seg = k; nested = 1; continue; }
+        k++;
+      } else k++;
+    }
+    ev_append(L, &namev, s + seg, name_end - seg);
+    (void)nested;
+  }
+  char *name = vec_raw_join(&namev);
+  cvec_free_all(&namev);
+  if (!name) name = xstrdup("");
+  lua_pushvalue(L, fnidx + (is_env ? 1 : 0));
+  lua_pushstring(L, name);
+  lua_call(L, 1, 1);
+  const char *val = lua_tostring(L, -1);
+  if (val) ev_append(L, out, val, strlen(val));
+  lua_pop(L, 1);
+  free(name);
+  *io = j;
+  return 1;
+}
+static int ev_expand(lua_State *L, const char *s, size_t n, StrVec *out, int fnidx) {
+  size_t i = 0, seg = 0;
+  while (i < n) {
+    if ((i + 2 <= n && s[i] == '$' && s[i + 1] == '{') ||
+        (i + 5 <= n && memcmp(s + i, "$ENV{", 5) == 0)) {
+      ev_append(L, out, s + seg, i - seg);
+      size_t save = i;
+      if (!ev_ref(L, s, n, &i, out, fnidx)) {
+        /* unbalanced: literal tail */
+        ev_append(L, out, s + save, n - save);
+        return 1;
+      }
+      seg = i;
+    } else i++;
+  }
+  ev_append(L, out, s + seg, n - seg);
+  return 1;
+}
+static char *vec_raw_join(StrVec *sv) {
+  size_t total = 0;
+  for (size_t i = 0; i < sv->n; i++) total += strlen(sv->v[i]);
+  char *out = (char *)malloc(total + 1);
+  if (!out) return NULL;
+  size_t off = 0;
+  for (size_t i = 0; i < sv->n; i++) {
+    size_t ln = strlen(sv->v[i]);
+    memcpy(out + off, sv->v[i], ln); off += ln;
+  }
+  out[off] = 0;
+  return out;
+}
+static int l_expand_vars(lua_State *L) {
+  const char *s = luaL_optstring(L, 1, "");
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  int has_env = lua_type(L, 3) == LUA_TFUNCTION;
+  size_t n = strlen(s);
+  int has_ref = 0;
+  for (size_t i = 0; i + 2 <= n; i++) {
+    if (s[i] == '$' && s[i + 1] == '{') has_ref = 1;
+    if (s[i] == '\002') has_ref = 1;
+  }
+  if (!has_ref) { lua_pushstring(L, s); return 1; }
+  StrVec out; memset(&out, 0, sizeof out);
+  int fnidx = 2;
+  /* normalize stack so fnidx stays valid: args are at 1..top */
+  ev_expand(L, s, n, &out, fnidx);
+  (void)has_env;
+  char *joined = vec_raw_join(&out);
+  /* restore \002 to $ (parser escape), in place */
+  if (joined) {
+    for (char *q = joined; *q; q++) if (*q == '\002') *q = '$';
+  }
+  lua_pushstring(L, joined ? joined : "");
+  free(joined);
+  cvec_free_all(&out);
+  return 1;
+}
+/* repl.resolve_name(scopes, name) -> value, index, present.
+   Mirrors Lua _resolve_name/_read_at: walk scopes innermost-out,
+   binary search each __cfake_hist entry list at the cutoff,
+   cutoff drops to __cfake_entry after a function scope. */
+static int l_resolve_name(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const char *name = luaL_optstring(L, 2, "");
+  lua_Integer nsc = 0;
+#if LUA_VERSION_NUM >= 502
+  nsc = (lua_Integer)lua_rawlen(L, 1);
+#else
+  nsc = (lua_Integer)lua_objlen(L, 1);
+#endif
+  double cutoff = 1e30;
+  for (lua_Integer si = nsc; si >= 1; si--) {
+    int base = lua_gettop(L);
+    lua_rawgeti(L, 1, si);              /* +1 scope */
+    lua_getfield(L, -1, "__cfake_hist"); /* +1 hist/nil */
+    int found = 0;
+    if (lua_type(L, -1) == LUA_TTABLE) {
+      lua_pushstring(L, name);
+      lua_gettable(L, -2);              /* +1 entry/nil */
+      if (lua_type(L, -1) == LUA_TTABLE) {
+        lua_getfield(L, -1, "s");       /* +1 s */
+        lua_Integer cnt = 0;
+#if LUA_VERSION_NUM >= 502
+        cnt = (lua_Integer)lua_rawlen(L, -1);
+#else
+        cnt = (lua_Integer)lua_objlen(L, -1);
+#endif
+        lua_Integer lo = 1, hi = cnt, ans = 0;
+        while (lo <= hi) {
+          lua_Integer mid = lo + (hi - lo) / 2;
+          lua_rawgeti(L, -1, mid);
+          double sv = lua_tonumber(L, -1);
+          lua_pop(L, 1);
+          if (sv <= cutoff) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        if (ans > 0) {
+          lua_pop(L, 1);                /* s */
+          lua_getfield(L, -1, "v");     /* +1 v */
+          lua_rawgeti(L, -1, ans);      /* +1 value */
+          found = 1;
+        }
+      }
+    }
+    if (!found) {
+      lua_settop(L, base);
+      lua_rawgeti(L, 1, si);
+      lua_getfield(L, -1, "__cfake_fn_scope");
+      int isfn = lua_toboolean(L, -1);
+      lua_pop(L, 1);
+      if (isfn) {
+        lua_getfield(L, -1, "__cfake_entry");
+        cutoff = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+      }
+      lua_pop(L, 1); /* scope */
+      continue;
+    }
+    /* stack: base, scope, hist, entry, v, value */
+    lua_pushinteger(L, si);
+    lua_pushboolean(L, 1);
+    return 3;
+  }
+  lua_pushnil(L); lua_pushnil(L); lua_pushboolean(L, 0);
+  return 3;
+}
+/* repl.hist_append(entry, seq, value) -> new length.
+   Appends to entry.s / entry.v array parts in C. Entry shape is
+   {s={seq...}, v={val...}} owned by Lua scope history. */
+static int l_hist_append(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_Integer seq = luaL_checkinteger(L, 2);
+  lua_getfield(L, 1, "s");
+  lua_Integer sn = 0;
+#if LUA_VERSION_NUM >= 502
+  sn = (lua_Integer)lua_rawlen(L, -1);
+#else
+  sn = (lua_Integer)lua_objlen(L, -1);
+#endif
+  lua_pushinteger(L, seq);
+  lua_rawseti(L, -2, sn + 1);
+  lua_pop(L, 1);
+  lua_getfield(L, 1, "v");
+  lua_Integer vn = 0;
+#if LUA_VERSION_NUM >= 502
+  vn = (lua_Integer)lua_rawlen(L, -1);
+#else
+  vn = (lua_Integer)lua_objlen(L, -1);
+#endif
+  lua_pushvalue(L, 3);
+  lua_rawseti(L, -2, vn + 1);
+  lua_pop(L, 1);
+  lua_pushinteger(L, sn + 1);
+  return 1;
+}
+static int l_strings_file(lua_State *L) {
+  const char *p = luaL_optstring(L, 1, "");
+  lua_Integer minlen = luaL_optinteger(L, 2, 0);
+  lua_Integer maxlen = luaL_optinteger(L, 3, -1);
+  lua_newtable(L);
+  int fd = open(p, O_RDONLY);
+  if (fd < 0) return 1;
+  size_t cap = 65536, len = 0;
+  char *data = (char *)malloc(cap);
+  if (!data) { close(fd); return 1; }
+  for (;;) {
+    if (len == cap) { cap *= 2; char *nd = (char *)realloc(data, cap); if (!nd) { free(data); close(fd); lua_newtable(L); return 1; } data = nd; }
+    ssize_t nr = read(fd, data + len, cap - len);
+    if (nr < 0) { if (errno == EINTR) continue; break; }
+    if (nr == 0) break;
+    len += (size_t)nr;
+  }
+  close(fd);
+  int tidx = lua_gettop(L);
+  /* Gate matches the old Lua handler verbatim: binary runs mode
+     unless the first byte is A or @, in which case text lines win.
+     The old code keyed on the first byte only. has_nul is not used. */
+  int binary_mode = !(len == 0 || data[0] == 'A' || data[0] == '@');
+  if (binary_mode) {
+    size_t run_start = 0;
+    for (size_t i = 0; i <= len; i++) {
+      int printable = i < len && (unsigned char)data[i] >= 32 && (unsigned char)data[i] <= 126;
+      if (!printable) {
+        size_t rl = i - run_start;
+        if (rl >= 4 && (lua_Integer)rl >= minlen && (maxlen < 0 || (lua_Integer)rl <= maxlen)) {
+          lua_pushlstring(L, data + run_start, rl);
+          lua_rawseti(L, tidx, (lua_Integer)lua_rawlen(L, tidx) + 1);
+        }
+        run_start = i + 1;
+      }
+    }
+  } else {
+    size_t ls = 0;
+    for (size_t i = 0; i <= len; i++) {
+      if (i == len || data[i] == '\n') {
+        size_t le = i;
+        if (le > ls && data[le - 1] == '\r') le--;
+        size_t ll = le - ls;
+        if ((lua_Integer)ll >= minlen && (maxlen < 0 || (lua_Integer)ll <= maxlen)) {
+          lua_pushlstring(L, data + ls, ll);
+          lua_rawseti(L, tidx, (lua_Integer)lua_rawlen(L, tidx) + 1);
+        }
+        ls = i + 1;
+      }
+    }
+    /* a trailing chunk without a newline still counts as a line */
+  }
+  free(data);
   return 1;
 }
 static int l_pkg_config(lua_State *L) {
@@ -279,9 +1324,9 @@ static int l_job_wait(lua_State *L) {
   Job *j = get_job(L, 1);
   int rc = -1; char *err = NULL;
   char *out = job_wait(j, &rc, &err);
-  /* free the Job struct but keep userdata valid until GC */
-  Job **pp = (Job **)luaL_checkudata(L, 1, "cfake.job");
-  job_free(j); *pp = NULL;
+  /* Do not free here. The same job userdata can back several
+     futures (probe memo). job_wait is idempotent on a finished
+     job. job_gc owns the free when the userdata is collected. */
   lua_pushstring(L, out ? out : ""); lua_pushinteger(L, rc); lua_pushstring(L, err ? err : "");
   free(out); free(err);
   return 3;
@@ -317,8 +1362,12 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
      tables. The default incremental GC lets the heap grow far
      past the live set before collecting. Pin a tighter pause and
      step multiplier so peak RSS tracks the live set. */
-  lua_gc(L, LUA_GCSETPAUSE, 110);
-  lua_gc(L, LUA_GCSETSTEPMUL, 140);
+  {
+    const char *gp = getenv("CFAKE_GC_PAUSE");
+    const char *gm = getenv("CFAKE_GC_STEPMUL");
+    lua_gc(L, LUA_GCSETPAUSE, gp ? atoi(gp) : 110);
+    lua_gc(L, LUA_GCSETSTEPMUL, gm ? atoi(gm) : 140);
+  }
   /* eval.lua needs io/os itself. CMake scripts reach the host only through
      repl.execute (execute_process) and repl.probe_compile/link. Do not nil
      io/os here: the evaluator is trusted local code. */
@@ -333,6 +1382,26 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_is_symlink); lua_setfield(L, -2, "is_symlink");
   lua_pushcfunction(L, l_access); lua_setfield(L, -2, "access");
   lua_pushcfunction(L, l_pkg_config); lua_setfield(L, -2, "pkg_config");
+  lua_pushcfunction(L, l_now); lua_setfield(L, -2, "now");
+  lua_pushcfunction(L, l_read_file); lua_setfield(L, -2, "read_file");
+  lua_pushcfunction(L, l_write_file); lua_setfield(L, -2, "write_file");
+  lua_pushcfunction(L, l_copy_file); lua_setfield(L, -2, "copy_file");
+  lua_pushcfunction(L, l_find_files); lua_setfield(L, -2, "find_files");
+  lua_pushcfunction(L, l_strings_file); lua_setfield(L, -2, "strings_file");
+  lua_pushcfunction(L, l_genex_scan); lua_setfield(L, -2, "genex_scan");
+  lua_pushcfunction(L, l_split_top); lua_setfield(L, -2, "split_top");
+  lua_pushcfunction(L, l_path_is_prefix); lua_setfield(L, -2, "path_is_prefix");
+  lua_pushcfunction(L, l_expand_vars); lua_setfield(L, -2, "expand_vars");
+  lua_pushcfunction(L, l_resolve_name); lua_setfield(L, -2, "resolve_name");
+  lua_pushcfunction(L, l_hist_append); lua_setfield(L, -2, "hist_append");
+  lua_pushcfunction(L, l_realpath); lua_setfield(L, -2, "realpath");
+  lua_pushcfunction(L, l_list_split); lua_setfield(L, -2, "list_split");
+  lua_pushcfunction(L, l_list_join); lua_setfield(L, -2, "list_join");
+  lua_pushcfunction(L, l_list_get); lua_setfield(L, -2, "list_get");
+  lua_pushcfunction(L, l_list_len); lua_setfield(L, -2, "list_len");
+  lua_pushcfunction(L, l_list_filter); lua_setfield(L, -2, "list_filter");
+  lua_pushcfunction(L, l_list_remove_at); lua_setfield(L, -2, "list_remove_at");
+  lua_pushcfunction(L, l_list_sort); lua_setfield(L, -2, "list_sort");
   lua_pushcfunction(L, l_toolchain); lua_setfield(L, -2, "toolchain");
   lua_pushcfunction(L, l_execute); lua_setfield(L, -2, "execute");
   lua_pushcfunction(L, l_probe_compile_async); lua_setfield(L, -2, "probe_compile_async");

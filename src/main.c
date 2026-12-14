@@ -1,9 +1,11 @@
+#define _GNU_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sched.h>
 #include "probe.h"
 #include "engine.h"
 
@@ -28,7 +30,28 @@ static const char *abspath(const char *p, char *dst, size_t n) {
 static int dir_exists(const char *p) { /* use access on dir */
   return access(p, 4) == 0 && access(p, 0) == 0;
 }
+/* Pin the main process to one CPU when CFAKE_PIN_CPU is set.
+   Value: a CPU number, or "off" to clear any inherited mask.
+   Unset: leave affinity alone. Probe children inherit the mask;
+   the job pool in probe.c resets child affinity where needed. */
+static void pin_main_cpu(void) {
+  const char *env = getenv("CFAKE_PIN_CPU");
+  if (!env || !*env) return;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (strcmp(env, "off") == 0) {
+    for (int i = 0; i < CPU_SETSIZE; i++) CPU_SET(i, &set);
+  } else {
+    char *end = NULL;
+    long cpu = strtol(env, &end, 10);
+    if (!end || *end || cpu < 0 || cpu >= CPU_SETSIZE) return;
+    CPU_SET((int)cpu, &set);
+  }
+  if (sched_setaffinity(0, sizeof set, &set) != 0)
+    fprintf(stderr, "cfake: warning: cannot set affinity to '%s'\n", env);
+}
 int main(int argc, char **argv) {
+  pin_main_cpu();
   char *defines[512]; int ndef = 0;
   const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
   const char *script_arg = NULL;
