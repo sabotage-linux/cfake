@@ -756,6 +756,16 @@ local function get_var(name)
   if _present then
     if _v == _UNDEF then
       if S._is_argv_name(name) then local _lv2, _lok2 = S._lazy_argv(name); if _lok2 then return _lv2 end end
+      -- _UNDEF marks a local unset. Reads fall through to the cache
+      -- entry only (oracle: set(VAR ${empty}) reveals the -D cache
+      -- value; outer normal variables stay shadowed by the unset).
+      local _cv9 = cache_vars[name]
+      if _cv9 ~= nil then
+        if _is_future(_cv9) then local _mv9 = _materialize_future(_cv9); cache_vars[name] = _mv9; return _mv9 end
+        if S._is_rope(_cv9) then return S._rope_flat(_cv9) end
+        if type(_cv9) == "userdata" and repl.th_flat then return repl.th_flat(_cv9) end
+        return _cv9
+      end
       return nil
     end
     if _is_future(_v) then local mv = _materialize_future(_v); _scope_set(scopes[_idx], name, mv); return mv end
@@ -1614,6 +1624,12 @@ local function _ts_inline_set_eval(name, tbl)
       rest_n = rest_n + 1
     end
   end
+  -- Unquoted-empty-only set unsets (sentinel without quoted empty).
+  if rest_n > 0 and #vals == 0 and has_sent and not has_qe then
+    local nm0 = tostring(name == nil and "" or name)
+    if nm0 ~= "" then _scope_del(cur_scope(), nm0) end
+    return
+  end
   if rest_n > 0 and #vals == 0 and (has_qe or has_sent) then vals = {""} end
   local nm = tostring(name == nil and "" or name)
   if nm == "" then return end
@@ -2047,15 +2063,21 @@ reg("set", function(args, ctx)
       vals[#vals+1] = _v
     end
   end
+  -- Upstream: set(VAR <empty-unquoted-expansion>) with no other
+  -- pieces UNSETS the normal variable (cache entry stays visible).
+  -- Only a quoted empty writes "". Distinguish by sentinel-only:
+  -- unquoted expansions arrive as \001EMPTY\001 pieces.
+  if #vals == 0 and _has_sentinel and not _has_quoted_empty and #rest > 0 then
+    -- Unset the normal variable WITHOUT shadowing a cache entry:
+    -- delete the scope field directly so reads fall through to
+    -- cache_vars. _UNDEF would shadow the cache value (oracle:
+    -- set(VAR ${empty}) leaves the -D cache value visible).
+    local _tgt = parent and scopes[_scope_write_index()] or cur_scope()
+    _scope_del(_tgt, name)
+    return
+  end
   if #vals == 0 and (_has_quoted_empty or _has_sentinel) and #rest > 0 then
-    -- All pieces expanded empty. A quoted empty keeps one empty
-    -- element only when other pieces exist; a lone quoted empty
-    -- or a lone sentinel writes the empty string. Zero pieces
-    -- written here means the joined value is the empty string.
     vals = {""}
-    if not _has_quoted_empty and #rest == 1 and _has_sentinel then
-      vals = {""}
-    end
   end
   -- Drop a single leading empty piece that came from a sentinel
   -- joined with a quoted empty: set(v ${empty} "") with empty
@@ -6756,8 +6778,20 @@ reg("execute_process", function(args)
     local _line = nil
     if _exec_cmd[1] == "sh" and _exec_cmd[2] == "-c" then _line = _exec_cmd[3]
     else
+      -- Multi-word first elements (COMPILER="ccache gcc -D..."):
+      -- shell joins them raw so word splitting happens. Oracle
+      -- execute_process does NOT split them (it fails ENOENT),
+      -- but splitting matches user intent for ccache-wrapped
+      -- compilers and is what every other launcher in cfake does.
       local _parts = {}
-      for _, _a in ipairs(_exec_cmd) do _parts[#_parts+1] = shell_quote_early(tostring(_a)) end
+      for _, _a in ipairs(_exec_cmd) do
+        local _as = tostring(_a)
+        if _parts[1] == nil and _as:find("%s") then
+          for _w in _as:gmatch("%S+") do _parts[#_parts+1] = shell_quote_early(_w) end
+        else
+          _parts[#_parts+1] = shell_quote_early(_as)
+        end
+      end
       _line = table.concat(_parts, " ")
     end
     if workdir and workdir ~= "" and not (_line:find("^cd ", 1, true)) then
@@ -11738,11 +11772,11 @@ local function shell_quote_recipe(s)
   -- Make variables $(<target>_OUT...) pass through unquoted so
   -- make expands them. Everything else is shell-quoted, then
   -- remaining $ signs are doubled for make.
-  local m = s:match("^%$%(([%w%-]+_OUT[%w_]*)%)$")
+  local m = s:match("^%$%(([%w_-]+_OUT[%w_]*)%)$")
   if m then return "$(" .. m .. ")" end
   if s:sub(1, 1) == "\003" then
     local rest = s:sub(2)
-    local m2 = rest:match("^%$%(([%w%-]+_OUT[%w_]*)%)$")
+    local m2 = rest:match("^%$%(([%w_-]+_OUT[%w_]*)%)$")
     if m2 then return "$(" .. m2 .. ")" end
     return shell_quote(rest):gsub("%$", "$$")
   end
@@ -11915,8 +11949,8 @@ local function deps_on_str(t)
     elseif rt and rt.type == "INTERFACE" then
       if not dd:find(":", 1, true) and not dd:find("%%", 1, true) then parts[#parts+1] = dd end
     elseif custom_targets[dd] then parts[#parts+1] = dd
-    elseif generated[dd] then parts[#parts+1] = dd
-    elseif dd:sub(1,1) == "/" and generated[rel_or_abs(REPL_BUILDDIR, dd)] then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
+    elseif generated and generated[dd] then parts[#parts+1] = dd
+    elseif dd:sub(1,1) == "/" and generated and generated[rel_or_abs(REPL_BUILDDIR, dd)] then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
     elseif dd:sub(1,1) == "/" then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
     else parts[#parts+1] = dd end
     end
@@ -12389,7 +12423,13 @@ script_mode_command = function(cmd)
       local _cmdparts = {}
       for _i = 2, #rest do
         local _e = expand_all(tostring(rest[_i]), nil)
-        if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" then _cmdparts[#_cmdparts+1] = _e
+        if _i == 2 then
+          local _rt = targets[resolve_target(_e)]
+          if _rt and not _rt.imported and _rt.type ~= "INTERFACE" then
+            _cmdparts[#_cmdparts+1] = "\003$(" .. resolve_target(_e) .. "_OUT_ABS)"
+          elseif _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" then _cmdparts[#_cmdparts+1] = _e
+          else _cmdparts[#_cmdparts+1] = shq(_e) end
+        elseif _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" then _cmdparts[#_cmdparts+1] = _e
         else _cmdparts[#_cmdparts+1] = shq(_e) end
       end
       return "(cd " .. shq(_dir) .. " && " .. table.concat(_cmdparts, " ") .. ")"
@@ -12528,8 +12568,13 @@ function repl_emit_files(srcdir, builddir)
   end
   cm:write("prefix=" .. prefix .. "\n")
   cm:write("CC=" .. (tc.CC or "cc") .. "\nCXX=" .. (tc.CXX or "c++") .. "\nHOSTCC=" .. (tc.HOSTCC or tc.CC or "cc") .. "\nHOSTCXX=" .. (tc.HOSTCXX or tc.CXX or "c++") .. "\n")
-  local _cflags_final = R.get_var("CMAKE_C_FLAGS") or (tc.CFLAGS or "")
-  local _cxxflags_final = R.get_var("CMAKE_CXX_FLAGS") or (tc.CXXFLAGS or "")
+  -- User -DCMAKE_<LANG>_FLAGS=-std=... lives in cache_vars; the root
+  -- scope seed holds the env value. get_var prefers the seed, so
+  -- read the cache value explicitly and merge env + cache.
+  local _cflags_final = (R.cache or {})["CMAKE_C_FLAGS"]
+  if _cflags_final == nil or _cflags_final == "" then _cflags_final = R.get_var("CMAKE_C_FLAGS") or (tc.CFLAGS or "") end
+  local _cxxflags_final = (R.cache or {})["CMAKE_CXX_FLAGS"]
+  if _cxxflags_final == nil or _cxxflags_final == "" then _cxxflags_final = R.get_var("CMAKE_CXX_FLAGS") or (tc.CXXFLAGS or "") end
   local _asmflags_final = R.get_var("CMAKE_ASM_FLAGS") or ""
   local function _flags_with_env(envv, finalv)
     envv = envv or ""; finalv = finalv or ""
@@ -13102,9 +13147,15 @@ function repl_emit_files(srcdir, builddir)
   end
   local function esc_dollars(s)
     s = tostring(s)
-    s = s:gsub("%$%(([%w%-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
+    -- Protect $(*_OUT*) make refs and the  marker byte itself.
+    --  is the map_command_first prefix for OUT_ABS tokens; the
+    -- output-kind emit strips it into parts before this join, but
+    -- script_mode_command segments (cmake -E chdir ...) carry it
+    -- through. Convert \003$(X) to $(X) here so make expands it.
+    s = s:gsub("\003%$%(([%w_-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
+    s = s:gsub("%$%(([%w_-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
     s = s:gsub("%$", "$$")
-    s = s:gsub("\001([%w%-]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
+    s = s:gsub("\001([%w_-]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
     return s
   end
   local function map_command_first(e)
@@ -13940,7 +13991,18 @@ function repl_emit_files(srcdir, builddir)
             for _incn in pairs(_incnames) do
               local _lst = _gen_by_base[basename(_incn)]
               if _lst then
+                -- Same-basename generated headers in several dirs
+                -- (mysql lex_token.h in sql/ and libmysqld/): the
+                -- quoted include resolves to the including source's
+                -- own binary dir first. Prefer same-dir matches;
+                -- only fall back to all matches when none is local.
+                local _local = {}
                 for _, _g in ipairs(_lst) do
+                  local _gd2 = _g:sub(1,1) == "/" and dirname(_g) or (builddir .. "/" .. dirname(_g))
+                  if _gd2 == t.dir_bin or _gd2 == dirname(sp) then _local[#_local+1] = _g end
+                end
+                local _use = #_local > 0 and _local or _lst
+                for _, _g in ipairs(_use) do
                   if not _own_genouts[_g] and not _gseen[_g] then _gseen[_g] = true; _gparts[#_gparts+1] = _g end
                 end
               end
@@ -13950,6 +14012,42 @@ function repl_emit_files(srcdir, builddir)
             end
             if #_gparts > 0 then gdeps = " " .. table.concat(_gparts, " ") end
           end
+        end
+        -- OBJECT_DEPENDS source property: explicit object-level deps
+        -- (mysql sql_yacc.cc -> lex_token.h). Resolve each entry:
+        -- generated outputs keep their relative spelling (they have
+        -- rules); absolute build paths relativize; source files keep
+        -- their path. Entries without rules and without files are
+        -- dropped rather than breaking the build with a phantom
+        -- prerequisite (oracle creates a dummy rule for them).
+        do
+          local _spmap_od = R.source_props or {}
+          local _od_parts = {}
+          local _od_seen = {}
+          local _od_cands = {tostring(s), basename(tostring(s)), sp, rel_or_abs(builddir, sp)}
+          if sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _od_cands[#_od_cands+1] = sp:sub(#t.dir_src + 2) end
+          if sp:sub(1, #builddir + 1) == builddir .. "/" then _od_cands[#_od_cands+1] = sp:sub(#builddir + 2) end
+          if _od_cands[1]:sub(1,1) ~= "/" then _od_cands[#_od_cands+1] = t.dir_bin .. "/" .. _od_cands[1]; _od_cands[#_od_cands+1] = t.dir_src .. "/" .. _od_cands[1] end
+          for _, _cand_od in ipairs(_od_cands) do
+            local _pr_od = _spmap_od[_cand_od]
+            if _pr_od and _pr_od.OBJECT_DEPENDS and not _od_seen[_cand_od] then
+              _od_seen[_cand_od] = true
+              for _, _d_od in ipairs(list_of(tostring(_pr_od.OBJECT_DEPENDS))) do
+                local _dd = tostring(_d_od)
+                local _rel = rel_or_abs(builddir, _dd)
+                if generated[_rel] then
+                  if not _od_seen["g:" .. _rel] then _od_seen["g:" .. _rel] = true; _od_parts[#_od_parts+1] = _rel end
+                elseif _dd:sub(1,1) == "/" and generated[_dd] then
+                  if not _od_seen["g:" .. _dd] then _od_seen["g:" .. _dd] = true; _od_parts[#_od_parts+1] = _dd end
+                elseif file_exists(_dd) or file_exists(_rel) then
+                  local _use = file_exists(_rel) and _rel or _dd
+                  if not _od_seen["f:" .. _use] then _od_seen["f:" .. _use] = true; _od_parts[#_od_parts+1] = _use end
+                end
+                -- else: phantom dep with no rule and no file: drop
+              end
+            end
+          end
+          if #_od_parts > 0 then gdeps = gdeps .. " " .. table.concat(_od_parts, " ") end
         end
         local _odeps = deps_on_str(t)
         local _amoc = ""

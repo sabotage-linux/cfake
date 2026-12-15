@@ -1724,10 +1724,12 @@ static int l_strings_file(lua_State *L) {
   }
   close(fd);
   int tidx = lua_gettop(L);
-  /* Gate matches the old Lua handler verbatim: binary runs mode
-     unless the first byte is A or @, in which case text lines win.
-     The old code keyed on the first byte only. has_nul is not used. */
-  int binary_mode = !(len == 0 || data[0] == 'A' || data[0] == '@');
+  /* Upstream file(STRINGS): binary mode only when the data holds a
+     NUL byte; otherwise text lines split on line endings (tabs and
+     other controls stay inside the line). The old first-byte gate
+     broke every text header not starting with A or @. */
+  int binary_mode = 0;
+  for (size_t i = 0; i < len; i++) if (data[i] == 0) { binary_mode = 1; break; }
   if (binary_mode) {
     size_t run_start = 0;
     for (size_t i = 0; i <= len; i++) {

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(fstext C)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/v.h "#define FOO_VERSION_NUMBER 0x20000000L\n#define BAR 1\n")
+file(STRINGS ${CMAKE_CURRENT_BINARY_DIR}/v.h V REGEX "^#[ ]*define[\t ]+FOO_VERSION_NUMBER[\t ]+0x[0-9].*")
+if(NOT V MATCHES "0x20000000")
+  message(FATAL_ERROR "file STRINGS text mode broke: [${V}]")
+endif()
+add_executable(fstext main.c)
