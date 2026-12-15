@@ -1,0 +1,8 @@
+function(f1)
+  return()
+endfunction()
+set(seen_after_fn TRUE)
+macro(m1)
+  return()
+endmacro()
+set(seen_after_fn TRUE PARENT_SCOPE)

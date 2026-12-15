@@ -2293,6 +2293,38 @@ reg("cmake_parse_arguments", function(args, node)
   if os.getenv("CFAKE_TRACE_TARGETS") and prefix == "arg" then io.stderr:write("TRACECPA values=[" .. table.concat(values, "|") .. "] unparsed=[" .. table.concat(unparsed, "|") .. "] opts=" .. tostring(optstate.MODULE_NAME or optstate.PACKAGE_BASE_NAME or "") .. " one=" .. tostring(onestate.MODULE_NAME or onestate.PACKAGE_BASE_NAME or "") .. "\n") end
 end)
 -- FeatureSummary commands (normally from include(FeatureSummary); ECM docs call them bare)
+-- OBS helpers_common stubs (upstream only loads them on macOS path;
+-- legacy Linux path calls them unguarded).
+reg("target_enable_feature", function(args)
+  local desc = args[2]
+  if desc ~= nil and desc ~= "" then
+    local cur = get_var("OBS_FEATURES_ENABLED") or ""
+    set_var("OBS_FEATURES_ENABLED", cur == "" and tostring(desc) or (cur .. ";" .. tostring(desc)))
+  end
+  if #args > 2 and targets[resolve_target(args[1])] then
+    local defs = {}
+    for i = 3, #args do defs[#defs+1] = tostring(args[i]) end
+    if #defs > 0 then local _ta = {args[1], "PRIVATE"}; for _, _d in ipairs(defs) do _ta[#_ta+1] = _d end; target_compile_definitions(_ta) end
+  end
+end)
+reg("target_disable_feature", function(args)
+  local desc = args[2]
+  if desc ~= nil and desc ~= "" then
+    local cur = get_var("OBS_FEATURES_DISABLED") or ""
+    set_var("OBS_FEATURES_DISABLED", cur == "" and tostring(desc) or (cur .. ";" .. tostring(desc)))
+  end
+  if #args > 2 and targets[resolve_target(args[1])] then
+    local defs = {}
+    for i = 3, #args do defs[#defs+1] = tostring(args[i]) end
+    if #defs > 0 then local _ta = {args[1], "PRIVATE"}; for _, _d in ipairs(defs) do _ta[#_ta+1] = _d end; target_compile_definitions(_ta) end
+  end
+end)
+reg("target_disable", function(args)
+  if args[1] ~= nil and args[1] ~= "" then
+    local cur = get_var("OBS_MODULES_DISABLED") or ""
+    set_var("OBS_MODULES_DISABLED", cur == "" and tostring(args[1]) or (cur .. ";" .. tostring(args[1])))
+  end
+end)
 reg("add_feature_info", function(args) end)
 reg("set_package_properties", function(args) end)
 reg("feature_summary", function(args) end)
@@ -6353,10 +6385,18 @@ S._split_ws_args = function(args)
   local out = {}
   for _, a in ipairs(args) do
     local av = tostring(a)
-    if av:find("%s") then
-      for part in av:gmatch("%S+") do out[#out+1] = part end
-    else
+    if not av:find("%s") then
       out[#out+1] = av
+    else
+      local cur, inq = "", false
+      for i = 1, #av do
+        local c = av:sub(i, i)
+        if c == '"' then inq = not inq; cur = cur .. c
+        elseif (c == " " or c == "\t") and not inq then
+          if cur ~= "" then out[#out+1] = cur; cur = "" end
+        else cur = cur .. c end
+      end
+      if cur ~= "" then out[#out+1] = cur end
     end
   end
   return out
@@ -8366,7 +8406,7 @@ local function _ts_emit_range(nodes, lo, hi, ind, out)
         _ts_emit_range(nodes, i + 1, end_idx - 1, ind + 2, out)
         out[#out+1] = pad .. "  end)"
         out[#out+1] = pad .. "  __macro_exit(__mdecl, __eargs)"
-        out[#out+1] = pad .. "  if not __mok then if tostring(__mres):find('__CONTINUE__$') or tostring(__mres):find('__BREAK__$') then error(__mres, 0) elseif not tostring(__mres):find('__RETURN__', 1, true) then error(__mres, 0) end end"
+        out[#out+1] = pad .. "  if not __mok then error(__mres, 0) end"
       else
         out[#out+1] = pad .. "  local __fdecl = {params={" .. table.concat((function() local t = {}; for _, v in ipairs(params) do t[#t+1] = _ts_lua_str(v) end; return t end)(), ",") .. "}}"
         out[#out+1] = pad .. "  __fn_enter(" .. _ts_lua_str(fname_raw) .. ", __fdecl, __eargs, __node)"
@@ -8771,6 +8811,7 @@ local function _ts_dispatch(cmd, tbl, file, line, orig)
   if fn then
     if fn.transpiled and fn.body then
       local _ok, _res = pcall(fn.body, flat, S._cur_node)
+      if not _ok and fn.is_macro and tostring(_res):find("__RETURN__", 1, true) then error(_res, 0) end
       if not _ok and (tostring(_res):find("__CONTINUE__$") or tostring(_res):find("__BREAK__$")) then error(_res, 0) end
       if not _ok and not tostring(_res):find("__RETURN__", 1, true) then
         local _rs = tostring(_res)
