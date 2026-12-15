@@ -18,18 +18,15 @@ LuaJIT build (see memory note below):
   make -C cfake USE_LUAJIT=1 LUAJIT_CFLAGS=... LUAJIT_LIBS=...
 
 Lua engines and memory (measured on a full qt6 configure):
-Default engine is vendored Lua 5.2. Peak RSS is about 4.1 GB.
-Wall time is about 1150 s on the test machine.
-LuaJIT is faster (about 1.5x on partial runs) but needs more RAM.
-With GC pause 110 and step multiplier 140, LuaJIT dies in the
-fluentwinui3 SBOM step at about 15 GB RSS. Use LuaJIT only on a
-machine with more than 16 GB RAM for large projects. With GC pause
-100 and step multiplier 800, LuaJIT finishes the same configure at
-about 5.5 GB RSS and about 4.6 GB peak heap, at about the same
-wall time as Lua 5.2. The shipped values stay at 110 and 140:
-the tuned values trade speed for memory and do not help small
-runs. Small projects under a few hundred targets fit either
-engine in a few hundred MB.
+Default engine is vendored Lua 5.2. A full qt6 configure
+(basic search mode) takes about 110 s wall on the test
+machine with peak RSS near 750 MB. System Lua 5.2 release
+builds measure in the same band.
+LuaJIT needs more RAM for large projects. Use LuaJIT only
+on a machine with more than 16 GB RAM. The shipped GC values
+stay at pause 110 and step multiplier 140. Small projects
+under a few hundred targets fit either engine in a few
+hundred MB.
 
 Use (recipe compatible; every -DCMAKE_WHATEVER is parsed):
   cfake [options] [source-dir]
