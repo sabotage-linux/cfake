@@ -2304,6 +2304,7 @@ end)
 reg("add_feature_info", function(args) end)
 reg("set_package_properties", function(args) end)
 reg("feature_summary", function(args) end)
+reg("set_feature_info", function(args) end)
 reg("print_enabled_features", function(args) end)
 reg("print_disabled_features", function(args) end)
 -- generate_export_header(target [BASE_NAME n] [EXPORT_FILE_NAME f] [EXPORT_MACRO_NAME m]
@@ -8924,7 +8925,7 @@ local function _ts_dispatch(cmd, tbl, file, line, orig)
   -- unknown command fallback mirrors executor tail (noop table + error)
   local noop = {cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
     define_property=1, get_directory_property=1, set_directory_properties=1,
-    variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1,
+    variable_watch=1, trace=1, write_file=1, set_package_properties=1, set_feature_info=1, configure_package_config_file=1,
     include_regular_expression=1, include_guard=1, mark_as_advanced=1}
   if cmd == "configure_package_config_file" then
     local input, output = flat[1], flat[2]
@@ -9880,7 +9881,7 @@ do_execute_nodes = function(nodes, lo, hi)
         -- unknown command: try module-less fallback for common no-ops, else fatal with helpful message
         local noop = {cmake_file_api=1, cpack_add_component=1, cpack_add_install_type=1,
           define_property=1, get_directory_property=1, set_directory_properties=1,
-          variable_watch=1, trace=1, write_file=1, set_package_properties=1, configure_package_config_file=1,
+          variable_watch=1, trace=1, write_file=1, set_package_properties=1, set_feature_info=1, configure_package_config_file=1,
           include_regular_expression=1, include_guard=1, mark_as_advanced=1}
         if cmd == "configure_package_config_file" then
           -- minimal: input output [INSTALL_DESTINATION ...] [PATH_VARS ...] [@ONLY]
@@ -10959,9 +10960,22 @@ local function find_kind(args, kind)
         return
       end
     end
-    for _, d in ipairs(paths) do
+    -- Default search dirs (blog5): the compiler-reachable dirs in
+    -- CPPFLAGS/LDFLAGS were probed above. The remaining generic
+    -- candidates for headers: empty prefix ("/include/...") and
+    -- /usr, /usr/local, honoring PATH_SUFFIXES. No scanning: fixed
+    -- candidate dirs only, existence-checked. Sabotage installs
+    -- headers under /include with the payload linked into /, so
+    -- bare names resolve through "/" + suffix.
+    for _, _base in ipairs({"/", "/usr", "/usr/local"}) do
       for _, n in ipairs(names) do
-        if file_exists(d .. "/" .. tostring(n)) then set_var(var, d); return end
+        if file_exists(_base .. "/include/" .. tostring(n)) then set_var(var, _base .. "/include"); _scope_set(cur_scope(), var, _base .. "/include"); return end
+        for _, _suf in ipairs(suffixes) do
+          local _cand = _base .. "/include/" .. tostring(_suf)
+          if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+          local _cand2 = _base .. "/" .. tostring(_suf)
+          if file_exists(_cand2 .. "/" .. tostring(n)) then set_var(var, _cand2); _scope_set(cur_scope(), var, _cand2); return end
+        end
       end
     end
     set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
