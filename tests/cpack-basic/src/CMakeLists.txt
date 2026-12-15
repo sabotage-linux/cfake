@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.10)
+project(cpb C)
+add_executable(cpb main.c)
+install(TARGETS cpb DESTINATION bin)
+set(CPACK_PACKAGE_NAME "cpb")
+set(CPACK_PACKAGE_VERSION "1.2.3")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "test package")
+include(CPack)

@@ -50,8 +50,99 @@ static void pin_main_cpu(void) {
   if (sched_setaffinity(0, sizeof set, &set) != 0)
     fprintf(stderr, "cfake: warning: cannot set affinity to '%s'\n", env);
 }
+/* cpack mode: cfake cpack [-C <builddir>] [-G <generator>] [builddir]
+   Reads CPackConfig.cmake from the build dir, runs `make install`
+   into a staging prefix, then tars/zips it. A cpack symlink to this
+   binary behaves the same (argv[0] basename "cpack"). */
+static int run_cpack_mode(const char *builddir_arg, const char *gen_arg) {
+  char bdir[4096];
+  const char *bd = abspath(builddir_arg && *builddir_arg ? builddir_arg : ".", bdir, sizeof bdir);
+  char cfg[4400];
+  snprintf(cfg, sizeof cfg, "%s/CPackConfig.cmake", bd);
+  if (access(cfg, 4) != 0) {
+    fprintf(stderr, "CPack Error: no CPackConfig.cmake in '%s' (run cmake first)\n", bd);
+    return 1;
+  }
+  /* Parse the few vars we need: generator, package name/version, prefix. */
+  char gen[256] = "";
+  char pkgname[256] = "";
+  char pkgver[256] = "";
+  char prefix[2048] = "";
+  FILE *f = fopen(cfg, "r");
+  if (f) {
+    char line[4096];
+    while (fgets(line, sizeof line, f)) {
+      char *eq = strstr(line, "set(CPACK_GENERATOR \"");
+      if (eq) sscanf(eq + strlen("set(CPACK_GENERATOR \""), "%255[^\"]", gen);
+      eq = strstr(line, "set(CPACK_PACKAGE_NAME \"");
+      if (eq) sscanf(eq + strlen("set(CPACK_PACKAGE_NAME \""), "%255[^\"]", pkgname);
+      eq = strstr(line, "set(CPACK_PACKAGE_VERSION \"");
+      if (eq && !strstr(line, "CPACK_PACKAGE_VERSION_MAJOR")) sscanf(eq + strlen("set(CPACK_PACKAGE_VERSION \""), "%255[^\"]", pkgver);
+      eq = strstr(line, "set(CPACK_INSTALL_PREFIX \"");
+      if (eq) sscanf(eq + strlen("set(CPACK_INSTALL_PREFIX \""), "%2047[^\"]", prefix);
+    }
+    fclose(f);
+  }
+  if (gen_arg && *gen_arg) snprintf(gen, sizeof gen, "%s", gen_arg);
+  if (!*gen) snprintf(gen, sizeof gen, "TGZ");
+  if (!*pkgname) snprintf(pkgname, sizeof pkgname, "package");
+  if (!*pkgver) snprintf(pkgver, sizeof pkgver, "1.0.0");
+  if (!*prefix) snprintf(prefix, sizeof prefix, "/usr/local");
+  char stage[4400];
+  snprintf(stage, sizeof stage, "%s/_CPack_Packages/stage", bd);
+  char cmd[16384];
+  snprintf(cmd, sizeof cmd, "make -C '%s' install DESTDIR='%s' > /dev/null", bd, stage);
+  fprintf(stderr, "CPack: Create package using %s\n", gen);
+  fprintf(stderr, "CPack: - Installing into %s\n", stage);
+  int rc = system(cmd);
+  if (rc != 0) { fprintf(stderr, "CPack Error: install failed\n"); return 1; }
+  /* staging prefix: DESTDIR + prefix. Tar from DESTDIR so paths are prefix-relative. */
+  char destdir[4400];
+  snprintf(destdir, sizeof destdir, "%s%s", stage, prefix[0] == '/' ? prefix : "");
+  /* Fall back: if DESTDIR install placed files directly, use stage. */
+  char outname[1024];
+  if (strstr(gen, "DEB") || strstr(gen, "RPM") || strstr(gen, "ZIP") || strstr(gen, "7Z")) {
+    /* Unsupported generators: produce a tarball anyway with a note,
+       matching the sabotage recipe need (files exist for install). */
+    fprintf(stderr, "CPack: generator %s not supported by cfake, producing TGZ instead\n", gen);
+    snprintf(gen, sizeof gen, "TGZ");
+  }
+  snprintf(outname, sizeof outname, "%s-%s-Linux.tar.gz", pkgname, pkgver);
+  char tarcmd[16384];
+  const char *srcdir_tar = (access(destdir, 0) == 0) ? destdir : stage;
+  snprintf(tarcmd, sizeof tarcmd, "tar -czf '%s/%s' -C '%s' .", bd, outname, srcdir_tar);
+  rc = system(tarcmd);
+  if (rc != 0) { fprintf(stderr, "CPack Error: tar failed\n"); return 1; }
+  fprintf(stderr, "CPack: - package: %s/%s\n", bd, outname);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   pin_main_cpu();
+  /* cpack via argv[0] basename or explicit subcommand. */
+  {
+    const char *a0 = argv[0] ? argv[0] : "";
+    const char *bn = strrchr(a0, '/');
+    bn = bn ? bn + 1 : a0;
+    if (strcmp(bn, "cpack") == 0) {
+      const char *bd = NULL, *gg = NULL;
+      for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-C") == 0 && i + 1 < argc) bd = argv[++i];
+        else if (strcmp(argv[i], "-G") == 0 && i + 1 < argc) gg = argv[++i];
+        else if (argv[i][0] != '-') bd = argv[i];
+      }
+      return run_cpack_mode(bd, gg);
+    }
+    if (argc > 1 && strcmp(argv[1], "cpack") == 0) {
+      const char *bd = NULL, *gg = NULL;
+      for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-C") == 0 && i + 1 < argc) bd = argv[++i];
+        else if (strcmp(argv[i], "-G") == 0 && i + 1 < argc) gg = argv[++i];
+        else if (argv[i][0] != '-') bd = argv[i];
+      }
+      return run_cpack_mode(bd, gg);
+    }
+  }
   char *defines[512]; int ndef = 0;
   const char *srcdir_arg = NULL, *builddir_arg = NULL, *prefix_arg = NULL;
   const char *script_arg = NULL;

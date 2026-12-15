@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(pv NONE)
+find_package(PythonInterp 2.7.0 REQUIRED)
+message(STATUS "PY=[${PYTHON_EXECUTABLE}] MAJOR=[${PYTHON_VERSION_MAJOR}] VER=[${PYTHON_VERSION_STRING}]")
+if(NOT PYTHON_VERSION_MAJOR STREQUAL "2")
+  message(FATAL_ERROR "expected python2 for 2.7 request, got major ${PYTHON_VERSION_MAJOR} (${PYTHON_EXECUTABLE})")
+endif()

@@ -90,6 +90,7 @@ install: all
 	install -m 755 cfake $(DESTDIR)$(PREFIX)/bin/cfake
 	install -m 644 modules/*.cmake $(DESTDIR)$(PREFIX)/share/cfake/modules/
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cmake
+	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cpack
 
 clean:
 	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) .lua-flavour .lua-flavour.tmp

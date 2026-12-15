@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(ca1 C CXX)
+message(STATUS "CCOMP=[${CMAKE_C_COMPILER}] CARG1=[${CMAKE_C_COMPILER_ARG1}]")
+message(STATUS "CXXCOMP=[${CMAKE_CXX_COMPILER}] CXXARG1=[${CMAKE_CXX_COMPILER_ARG1}]")
+if(NOT CMAKE_CXX_COMPILER_ARG1 STREQUAL " g++")
+  message(FATAL_ERROR "expected CXX ARG1=[ g++] got [${CMAKE_CXX_COMPILER_ARG1}]")
+endif()

@@ -4480,6 +4480,12 @@ reg("exec_program", function(args)
   end
   local cmd = {tostring(prog or "")}
   for _, x in ipairs(pargs) do cmd[#cmd+1] = tostring(x) end
+  -- Shell-string form: exec_program("prog args 2>/dev/null" ...)
+  -- with no ARGS keyword. Oracle runs it through the shell.
+  -- A single argv entry containing spaces is not a program name.
+  if #pargs == 0 and tostring(prog or ""):find("%s") then
+    cmd = {"sh", "-c", tostring(prog)}
+  end
   -- ${CMAKE_COMMAND} -E ... at configure time: translate like
   -- script_mode_command does for build-time commands. Without
   -- this the literal cfake path is executed with -E args and
@@ -4487,6 +4493,11 @@ reg("exec_program", function(args)
   local _sc = script_mode_command(cmd)
   if _sc then cmd = {"sh", "-c", _sc} end
   local out, rc = repl.execute(cmd)
+  -- Oracle exec_program strips trailing whitespace/newlines from
+  -- OUTPUT_VARIABLE. Without it, destinations built from the
+  -- output (install DESTINATION ${plugindir}) embed a newline
+  -- and corrupt the generated Makefile (skype4pidgin).
+  if out then out = out:gsub("%s+$", "") end
   if outvar then set_var(outvar, out or "") end
   if retvar then set_var(retvar, tostring(rc or 0)) end
 end)
@@ -5887,7 +5898,12 @@ function target_output_path(t)
   if tostring(outname):find("$<", 1, true) then outname = expand_genex_in_string(tostring(outname), t.name) end
   local prefix = t.props.PREFIX
   local suffix = t.props.SUFFIX
+  -- Honour output directory properties (CMAKE_RUNTIME_OUTPUT_DIRECTORY
+  -- and friends) like the emitter does. $<TARGET_FILE:...> otherwise
+  -- points at the binary subdir while the file lands in bin/ etc.
+  -- (WebKit LLIntOffsetsExtractor: asm.rb opens the wrong path).
   local dir = t.dir_bin
+  if S._target_out_dir_abs then dir = S._target_out_dir_abs(t) end
   if t.type == "STATIC" then
     if prefix == nil then prefix = "lib" end
     if suffix == nil then suffix = ".a" end
@@ -10304,9 +10320,28 @@ reg("include", function(args)
   local name = args[1]
   local optional = false; local result_var = nil
   for i = 2, #args do if args[i] == "OPTIONAL" then optional = true elseif args[i] == "RESULT_VARIABLE" then result_var = args[i+1] end end
-  -- include(CPack/CTest) stubs
+  -- include(CPack/CTest) stubs. CPack writes CPackConfig.cmake
+  -- (CPACK_* vars + install prefix) into the binary dir so the
+  -- cpack tool can package without re-evaluating scripts.
   local base = basename(tostring(name)):gsub("%.cmake$", ""):lower()
-  if base == "cpack" or base == "ctest" or base == "featuresummary" then
+  if base == "cpack" then
+    local _bin = get_var("CMAKE_BINARY_DIR") or REPL_BUILDDIR or ""
+    if _bin ~= "" then
+      local _lines = {}
+      local function _cpack_var(_k)
+        local _v = get_var(_k)
+        _lines[#_lines+1] = "set(" .. _k .. " \"" .. tostring(_v or ""):gsub("[%z\n\r]", " ") .. "\")"
+      end
+      for _, _k in ipairs({"CPACK_PACKAGE_NAME", "CPACK_PACKAGE_VERSION", "CPACK_PACKAGE_VERSION_MAJOR", "CPACK_PACKAGE_VERSION_MINOR", "CPACK_PACKAGE_VERSION_PATCH", "CPACK_PACKAGE_DESCRIPTION_SUMMARY", "CPACK_PACKAGE_DESCRIPTION", "CPACK_PACKAGE_VENDOR", "CPACK_PACKAGE_CONTACT", "CPACK_PACKAGE_FILE_NAME", "CPACK_SOURCE_PACKAGE_FILE_NAME", "CPACK_GENERATOR", "CPACK_SOURCE_GENERATOR", "CPACK_DEBIAN_PACKAGE_DEPENDS", "CPACK_DEBIAN_PACKAGE_MAINTAINER", "CPACK_PACKAGE_INSTALL_DIRECTORY"}) do _cpack_var(_k) end
+      _lines[#_lines+1] = "set(CPACK_INSTALL_PREFIX \"" .. tostring(get_var("CMAKE_INSTALL_PREFIX") or "") .. "\")"
+      _lines[#_lines+1] = "set(CPACK_BINARY_DIR \"" .. _bin .. "\")"
+      local _fh = io.open(_bin .. "/CPackConfig.cmake", "w")
+      if _fh then _fh:write(table.concat(_lines, "\n") .. "\n"); _fh:close() end
+    end
+    if result_var then set_var(result_var, name) end
+    return
+  end
+  if base == "ctest" or base == "featuresummary" then
     if result_var then set_var(result_var, name) end
     return
   end
@@ -11598,8 +11633,25 @@ local function init_state(tc, defines)
   -- compiler / flags from env (blog5): required first, user last at emit time.
   _scope_set(root, "CMAKE_AR", tc.AR or "ar")
   _scope_set(root, "CMAKE_RANLIB", tc.RANLIB or "ranlib")
-  _scope_set(root, "CMAKE_C_COMPILER", tc.CC or "cc")
-  _scope_set(root, "CMAKE_CXX_COMPILER", tc.CXX or "c++")
+  -- Multi-word compilers ("ccache gcc"): oracle stores the first
+  -- word in CMAKE_<LANG>_COMPILER and the rest (leading space
+  -- included) in CMAKE_<LANG>_COMPILER_ARG1. Scripts embed the
+  -- compiler quoted ("${CMAKE_CXX_COMPILER}" -E ...) for perl
+  -- code generators (WebKit); the unsplit string breaks those.
+  -- Split on first space for the scope vars only; tc.CC/tc.CXX keep
+  -- the full string for emit (config.mak CC/CXX stay multi-word).
+  local function _split_compiler(_full, _def)
+    local _s = tostring(_full or _def)
+    local _sp = _s:find(" ", 1, true)
+    if _sp then return _s:sub(1, _sp - 1), _s:sub(_sp) end
+    return _s, ""
+  end
+  local _cc_c, _cc_a = _split_compiler(tc.CC, "cc")
+  local _cxx_c, _cxx_a = _split_compiler(tc.CXX, "c++")
+  _scope_set(root, "CMAKE_C_COMPILER", _cc_c)
+  _scope_set(root, "CMAKE_C_COMPILER_ARG1", _cc_a)
+  _scope_set(root, "CMAKE_CXX_COMPILER", _cxx_c)
+  _scope_set(root, "CMAKE_CXX_COMPILER_ARG1", _cxx_a)
   _scope_set(root, "CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or "Unknown")
   _scope_set(root, "CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or "Unknown")
   _scope_set(root, "CMAKE_C_COMPILER_SIMULATE_ID", cache_vars["CMAKE_C_COMPILER_SIMULATE_ID"] or tc.CMAKE_C_COMPILER_SIMULATE_ID or "")
@@ -12638,6 +12690,15 @@ script_mode_command = function(cmd)
       return "rm -f -- " .. shq(expand_all(tostring(rest[2]), nil)) .. " && ln -sfn -- " .. shq(expand_all(tostring(rest[1]), nil)) .. " " .. shq(expand_all(tostring(rest[2]), nil))
     elseif sub == "remove_directory" then return "rm -rf -- " .. joined()
     elseif sub == "touch" then return "touch -- " .. joined()
+    elseif sub == "touch_nocreate" then
+      -- Update mtime only when the file exists (WebKit LLIntAssembly
+      -- stamp). test -f guards each file; missing files stay missing.
+      local _parts = {}
+      for _, _a in ipairs(rest) do
+        local _e = shq(expand_all(tostring(_a), nil))
+        _parts[#_parts+1] = "test -f " .. _e .. " && touch -- " .. _e .. " || true"
+      end
+      return table.concat(_parts, " && ")
     elseif sub == "rename" and #rest >= 2 then return "mv -- " .. shq(expand_all(tostring(rest[1]), nil)) .. " " .. shq(expand_all(tostring(rest[2]), nil))
     end
     return nil
@@ -13556,6 +13617,20 @@ function repl_emit_files(srcdir, builddir)
         if _oo:sub(1,1) ~= "/" then _oo = (c.dir and c.dir.bin or builddir) .. "/" .. _oo end
         outs[#outs+1] = rel_or_abs(builddir, _oo)
       end
+      -- BYPRODUCTS name real files the command creates. Give each
+      -- its own rule forwarding to the OUTPUT rule so objects that
+      -- list a byproduct as a source (WebKit Settings.cpp via
+      -- GenerateSettings.rb) find a rule. Without it make stops
+      -- with "No rule to make target ...".
+      for _, o in ipairs(c.byproducts or {}) do
+        local _oo = tostring(o)
+        if _oo:sub(1,1) ~= "/" then _oo = (c.dir and c.dir.bin or builddir) .. "/" .. _oo end
+        local _rel = rel_or_abs(builddir, _oo)
+        local _dup = false
+        for _, _x in ipairs(outs) do if _x == _rel then _dup = true; break end end
+        if not _dup then outs[#outs+1] = _rel end
+        mw(_rel .. ": " .. table.concat(outs, " ") .. "\n\n")
+      end
       local deps = {}
       local _flat_out_deps = {}
       for _, d in ipairs(c.depends or {}) do _flat_out_deps[#_flat_out_deps+1] = tostring(d) end
@@ -13912,6 +13987,19 @@ function repl_emit_files(srcdir, builddir)
       local _pn = tostring(tok):match("^%$%((.*)_OUT%)$")
       if _pn and _post_stamps[_pn] then
         for _, _st in ipairs(_post_stamps[_pn]) do link_file_deps[#link_file_deps+1] = _st end
+      end
+    end
+    -- POST_BUILD stamps of DEPENDS_ON targets (add_dependencies)
+    -- must also gate this target output: the stamp copies derived
+    -- headers (WebKit JSCBuiltins.h) that this target compiles
+    -- against. Without it the compile races the copy.
+    do
+      local _raw = t.props.DEPENDS_ON or ""
+      for _, _dd in ipairs(list_of(_raw)) do
+        local _rn = resolve_target(tostring(_dd))
+        if _rn and _post_stamps[_rn] then
+          for _, _st in ipairs(_post_stamps[_rn]) do link_file_deps[#link_file_deps+1] = _st end
+        end
       end
     end
     local linkopts = {}
@@ -14446,7 +14534,35 @@ function repl_emit_files(srcdir, builddir)
           -- keep absolute for -c, add relative as order-only dep below via gdeps
         end
         local _sp_first = generated[_sp_rel] and _sp_rel or sp
-        mw(obj .. ": " .. _sp_first .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. "\n")
+        -- POST_BUILD stamps of linked/DEPENDS_ON targets gate
+        -- compilation too (forwarded derived headers race).
+        local _pstamps = ""
+        do
+          local _seen_ps = {}
+          local _collect_ps = function(_pn) if _pn and _post_stamps[_pn] then for _, _st in ipairs(_post_stamps[_pn]) do if not _seen_ps[_st] then _seen_ps[_st] = true; _pstamps = _pstamps .. " " .. _st end end end end
+          for _, _lb in ipairs(t.link_libs or {}) do _collect_ps(resolve_target(tostring(_lb):match("^%$<LINK_ONLY:(.*)>$") or tostring(_lb))) end
+          for _, _dd in ipairs(list_of(t.props.DEPENDS_ON or "")) do _collect_ps(resolve_target(tostring(_dd))) end
+          -- Transitive: compile needs POST stamps of every linked
+          -- target in the closure (WebCore links JavaScriptCore
+          -- only via WebKit, whose link comes after WebCore objects).
+          do
+            local _seen_t = {}; local _stk = {}
+            for _, _lb in ipairs(t.link_libs or {}) do _stk[#_stk+1] = tostring(_lb) end
+            for _, _dd in ipairs(list_of(t.props.DEPENDS_ON or "")) do _stk[#_stk+1] = tostring(_dd) end
+            while #_stk > 0 do
+              local _ln = table.remove(_stk)
+              local _lo = _ln:match("^%$<LINK_ONLY:(.*)>$") or _ln
+              local _rt = targets[resolve_target(_lo)]
+              if _rt and not _seen_t[_rt.name] then
+                _seen_t[_rt.name] = true
+                _collect_ps(_rt.name)
+                for _, _sub in ipairs(_rt.link_libs or {}) do _stk[#_stk+1] = tostring(_sub) end
+                for _, _dd2 in ipairs(list_of(_rt.props.DEPENDS_ON or "")) do _stk[#_stk+1] = tostring(_dd2) end
+              end
+            end
+          end
+        end
+        mw(obj .. ": " .. _sp_first .. " | " .. (odir ~= "." and odir or "") .. gdeps .. " " .. _odeps .. _amoc .. _pstamps .. "\n")
         mw("\t$(Q)mkdir -p " .. odir .. "\n")
         local _src_std = (cls == "CXX") and _cxx_stdflag or ((cls == "C") and _c_stdflag or "")
         local _tag = (cls == "CXX") and "CXX" or ((cls == "C") and "CC" or "ASM")
