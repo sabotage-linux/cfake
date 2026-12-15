@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(ads C)
+add_library(ads STATIC a.c)
+add_definitions("--std=c89 -Wall -Wextra")
+add_compile_options("-funsigned-char")
+add_compile_definitions("FOO=1")
+add_executable(ads2 main.c)
+target_link_libraries(ads2 ads)

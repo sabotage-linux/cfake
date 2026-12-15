@@ -6349,9 +6349,21 @@ reg("remove_definitions", function(args)
   for _, x in ipairs(d.defines) do if not rem[tostring(x)] then out[#out+1] = x end end
   d.defines = out
 end)
+S._split_ws_args = function(args)
+  local out = {}
+  for _, a in ipairs(args) do
+    local av = tostring(a)
+    if av:find("%s") then
+      for part in av:gmatch("%S+") do out[#out+1] = part end
+    else
+      out[#out+1] = av
+    end
+  end
+  return out
+end
 reg("add_definitions", function(args)
   local d = cur_dir(); d.defines = d.defines or {}
-  for _, a in ipairs(args) do d.defines[#d.defines+1] = tostring(a) end
+  for _, a in ipairs(S._split_ws_args(args)) do d.defines[#d.defines+1] = a end
   local cur = get_var("CMAKE_C_FLAGS") or ""
   -- add_definitions affects compile line via directory defines; emit tracks per-dir
 end)
