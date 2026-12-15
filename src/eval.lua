@@ -3580,6 +3580,12 @@ reg("string", function(args)
     for _si = 2, #args do if S._is_rope(args[_si]) then args[_si] = S._rope_flat(args[_si]) end end
   else
     for _si = 3, #args do if S._is_rope(args[_si]) then args[_si] = S._rope_flat(args[_si]) end end
+    -- LENGTH/SUBSTRING/FIND read args[2] (the input value). Ropes are
+    -- flattened above starting at 3 to protect the outvar slot, which
+    -- leaves args[2] as a rope/table: flatten it explicitly here.
+    -- TH userdata: flatten via th_flat for these three subcommands.
+    if S._is_rope(args[2]) then args[2] = S._rope_flat(args[2]) end
+    if S._th_is(args[2]) and repl.th_flat then args[2] = repl.th_flat(args[2]) end
   end
   local _str_t0 = _ep2_on and _now() or 0
   local _str_key = "STR_" .. sub
@@ -3646,7 +3652,9 @@ reg("string", function(args)
   elseif sub == "TOUPPER" then
     set_var(args[3], tostring(args[2] or ""):upper())
   elseif sub == "LENGTH" then
-    if S._is_rope(args[2]) then
+    if S._th_is(args[2]) and repl.th_flat then
+      set_var(args[3], tostring(#repl.th_flat(args[2])))
+    elseif S._is_rope(args[2]) then
       local _rl = rawget(args[2], "_len")
       if _rl == nil then _rl = 0; for _, _pp in ipairs(args[2].parts) do _rl = _rl + #_pp end; rawset(args[2], "_len", _rl) end
       set_var(args[3], tostring(_rl))
@@ -8514,6 +8522,7 @@ local function _ts_flatten_legacy(tbl)
 end
 local function _ts_split1(v)
   if S._is_rope(v) then v = S._rope_flat(v) end
+  if type(v) == "userdata" and repl.th_flat then v = repl.th_flat(v) end
   if type(v) == "table" then return v end
   v = tostring(v == nil and "" or v)
   if v == "" then return {"\001EMPTY\001"} end
@@ -8590,6 +8599,7 @@ S._ts_getraw = function(name)
 end
 local function _ts_qmarked(v)
   if S._is_rope(v) then return {v, __quoted = true} end
+  if type(v) == "userdata" then return {v, __quoted = true} end
   return {tostring(v == nil and "" or v), __quoted = true}
 end
 local _ts_math = (function()
@@ -8784,6 +8794,14 @@ local function _ts_dispatch(cmd, tbl, file, line, orig)
   end
   if cmd ~= "string" then
     for _fi = 1, #flat do if S._is_rope(flat[_fi]) then flat[_fi] = S._rope_flat(flat[_fi]) end end
+  end
+  -- TH userdata reaching handlers as table elements (quoted __q wraps
+  -- via _ts_qmarked tostring()s it to "userdata: 0x..." whose length
+  -- is small). Flatten here for every command: handlers expect
+  -- strings. List handlers that want the raw TH use _th_raw() scope
+  -- reads, not args, so this is safe.
+  for _fi = 1, #flat do
+    if type(flat[_fi]) == "userdata" and repl.th_flat then flat[_fi] = repl.th_flat(flat[_fi]) end
   end
   S._prof_counts.cmds = S._prof_counts.cmds + 1
   S._cur_node = {file = file, line = line, orig = orig}

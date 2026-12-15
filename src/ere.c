@@ -231,6 +231,7 @@ static int l_ere_replace(lua_State *L) {
       break;
     }
   }
+  if (len + remain + 1 > cap) { while (len + remain + 1 > cap) cap *= 2; char *nb = (char *)realloc(out, cap); if (!nb) { free(out); lua_pushstring(L, subject); return 1; } out = nb; }
   memcpy(out + len, p, remain); len += remain; out[len] = 0;
   lua_pushstring(L, out);
   free(out);
