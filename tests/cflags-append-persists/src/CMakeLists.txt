@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(cap C CXX)
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC")
+add_library(caplib STATIC lib.c)
+add_library(capsh SHARED sh.c)
+add_executable(cap main.c)
+target_link_libraries(cap caplib)

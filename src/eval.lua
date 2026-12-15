@@ -658,17 +658,21 @@ local function _resolve_name(name)
   return nil, nil, false
 end
 local function _scope_write_index()
-  -- Upstream PARENT_SCOPE pops exactly one directory scope.
-  -- A plain write lands directly below the current scope.
-  -- Debug traces in the Qt SBOM feature chain show that
-  -- transpiled body entry pushes a tagged scope while the
-  -- dispatch wrapper that invoked a transpiled body also
-  -- pushed a scope for the same callee. Conditional pushes
-  -- now prevent that duplicate for transpiled bodies. The
-  -- remaining rule is the plain one pop from the current
-  -- scope. Block scopes pop one step. Function body scopes
-  -- pop one step to the caller scope. Directory scopes pop
-  -- one step to the parent directory scope.
+  -- PARENT_SCOPE pops exactly one scope frame: the caller of the
+  -- innermost function/macro frame. Walk from the top: skip block
+  -- scopes to the nearest function scope, then target one below
+  -- it. S._fn_dir_scope is a stack of caller indices, one per
+  -- live function frame; the top entry is the innermost caller.
+  -- (Single-value _fn_dir_scope was overwritten by each nested
+  -- call and restored wrongly on unwind, landing helper returns
+  -- in the intermediate scope. Stack discipline fixes recursion.)
+  if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then
+    local idx = S._fn_dir_scope_stack[#S._fn_dir_scope_stack]
+    if idx and idx >= 1 and idx < #scopes then return idx end
+  end
+  if S._fn_dir_scope and S._fn_dir_scope >= 1 and S._fn_dir_scope < #scopes then
+    return S._fn_dir_scope
+  end
   local top = #scopes
   if top <= 1 then return 1 end
   return top - 1
@@ -960,9 +964,11 @@ local function run_deferred_calls_for_dir(drec)
           for _idx4, _pn4 in ipairs(f.params or {}) do _scope_set(_sc4, _pn4, e.args[_idx4]) end
           _sc4._argv = e.args; _sc4._argc_params = #(f.params or {})
           local _sf = S._fn_dir_scope
+          S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1
           S._fn_dir_scope = #scopes - 1
           local _rok2, _rres2
           if f.transpiled and f.body then _rok2, _rres2 = pcall(f.body, e.args, nil) else _rok2, _rres2 = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
+          if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
           S._fn_dir_scope = _sf
           table.remove(scopes)
           if not _rok2 and not tostring(_rres2):find("__RETURN__", 1, true) then error(_rres2) end
@@ -2034,13 +2040,25 @@ reg("set", function(args, ctx)
     end
     cache_note(name, ctype, cdoc, "cache")
     if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then local _cn9 = S._cur_node; io.stderr:write("TRACE cacheknown-write val=[" .. tostring(val) .. "] force=" .. tostring(force) .. " file=" .. tostring(_cn9 and _cn9.file) .. ":" .. tostring(_cn9 and _cn9.line) .. "\n") end
+    local _oldcache = cache_vars[name]
     if cache_vars[name] == nil or force then cache_vars[name] = val end
-    -- The normal variable shadows the cache entry in every scope.
-    -- A cache write must update or clear the shadow in enclosing
-    -- scopes too, or a parent directory keeps reading its stale
-    -- normal value after a child FORCE update.
-    for _si = 1, #scopes do
-      if _scope_has_own(scopes[_si], name) then _scope_set(scopes[_si], name, cache_vars[name]) end
+    -- The normal variable shadows the cache entry only where a
+    -- shadow already mirrors the old cache value. Syncing every
+    -- scope resurrects stale pre-call shadows over callee
+    -- PARENT_SCOPE results (FindQt4 _QT4_FIND_QMAKE recursion).
+    -- Sync shadows that mirror the old cache value, except in the
+    -- current scope: the _scope_set below sets it directly. Caller
+    -- scopes are synced like any other (oracle updates the normal
+    -- variable in the calling scope on a CACHE write). The FindQt4
+    -- recursion bug was the sync loop resurrecting the pre-call
+    -- mirror over a callee PARENT_SCOPE result in the caller scope;
+    -- that happens only when the shadow no longer mirrors the old
+    -- cache value, which the _sh == _oldcache guard prevents.
+    for _si = 1, #scopes - 1 do
+      if _scope_has_own(scopes[_si], name) then
+        local _sh = scopes[_si][name]
+        if _sh == _oldcache then _scope_set(scopes[_si], name, cache_vars[name]) end
+      end
     end
     if os.getenv("CFAKE_TRACE_TARGETS") and name == "QT_REPO_KNOWN_MODULES" then io.stderr:write("TRACE cacheknown set val=[" .. tostring(cache_vars[name]) .. "] cur=" .. tostring(cur_dir() and cur_dir().src) .. " nscopes=" .. tostring(#scopes) .. " shadows=" .. tostring((function() local _n = 0; for _si = 1, #scopes do if scopes[_si][name] ~= nil then _n = _n + 1 end end; return _n end)()) .. "\n") end
     _scope_set(cur_scope(), name, cache_vars[name])
@@ -6068,24 +6086,48 @@ local function qt_tool_path(varnames, toolname)
       if tt and tt.imported then
         local loc = tt.props.IMPORTED_LOCATION or ""
         if loc == "" then for _k, _v in pairs(tt.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then loc = _v; break end end end
-        if loc ~= "" then return loc end
+        if loc ~= "" then
+        local _lp = loc:gsub("^//+", "/")
+        if file_exists(_lp) then return _lp end
+        -- Dead imported location (sabotage Qt5 LinguistTools points
+        -- at //bin/lrelease which does not exist; only lrelease5
+        -- does). Fall through to sibling/PATH resolution below
+        -- instead of emitting a rule that fails at build time.
+      end
       end
       if tostring(v):sub(1,1) == "/" then return tostring(v) end
     end
   end
-  local _qc = targets["Qt6::Core"] or targets["Qt5::Core"] or targets["Qt6::Widgets"] or targets["Qt5::Widgets"]
+  local _qc = targets["Qt6::Core"] or targets["Qt5::Core"] or targets["Qt6::Widgets"] or targets["Qt5::Widgets"] or targets["Qt4::QtCore"]
   if _qc then
     local _qloc = _qc.props.IMPORTED_LOCATION or ""
     if _qloc == "" then for _k, _v in pairs(_qc.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _qloc = _v; break end end end
     if _qloc ~= "" then
-      local _bindir = dirname(dirname(_qloc))
-      for _, _cand in ipairs({_bindir .. "/bin/" .. toolname, _bindir .. "/libexec/" .. toolname}) do
-        if file_exists(_cand) then return _cand end
+      local _bindir = dirname(dirname(_qloc:gsub("^//+", "/")))
+      local _tnames = {toolname}
+      if toolname == "uic" then _tnames = {"uic", "uic5", "uic6", "uic4"}
+      elseif toolname == "moc" then _tnames = {"moc", "moc5", "moc6", "moc4"}
+      elseif toolname == "rcc" then _tnames = {"rcc", "rcc5", "rcc6", "rcc4"}
+      elseif toolname == "lrelease" then _tnames = {"lrelease", "lrelease5", "lrelease6", "lrelease4"}
+      elseif toolname == "lupdate" then _tnames = {"lupdate", "lupdate5", "lupdate6", "lupdate4"} end
+      for _, _tn in ipairs(_tnames) do
+        for _, _cand in ipairs({_bindir .. "/bin/" .. _tn, _bindir .. "/libexec/" .. _tn}) do
+          if file_exists(_cand) then return _cand end
+        end
+      end
+      -- Sabotage root-linked payloads: import prefix is "/" so the
+      -- sibling probe above misses /opt/qt*/bin. Fixed dirs only.
+      for _, _tn in ipairs(_tnames) do
+        for _, _cand in ipairs({"/bin/" .. _tn, "/usr/bin/" .. _tn, "/opt/qt5/bin/" .. _tn, "/opt/qt6/bin/" .. _tn, "/opt/qt4/bin/" .. _tn}) do
+          if file_exists(_cand) then return _cand end
+        end
       end
     end
   end
-  local _h = io.popen("command -v " .. toolname .. " 2>/dev/null")
-  if _h then local _p = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close(); if _p ~= "" then return _p end end
+  for _, _tn in ipairs({toolname, toolname .. "5", toolname .. "6", toolname .. "4"}) do
+    local _h = io.popen("command -v " .. _tn .. " 2>/dev/null")
+    if _h then local _p = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close(); if _p ~= "" then return _p end end
+  end
   return toolname
 end
 local function qt_abs_input(f)
@@ -8936,9 +8978,10 @@ local function _ts_dispatch(cmd, tbl, file, line, orig)
     S._argv_stack[#S._argv_stack+1] = {argc = #flat, argv = flat}
     if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
     local _saved_fds = S._fn_dir_scope
-    if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
+    if not f.is_macro then S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1; S._fn_dir_scope = #scopes - 1 end
     local ok, res
     if f.transpiled and f.body then ok, res = pcall(f.body, flat, S._cur_node) else ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
+    if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
     S._fn_dir_scope = _saved_fds
     if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
     if _saved_mb then S._macro_bindings = _saved_mb end
@@ -9204,12 +9247,14 @@ _ts_run_nodes = function(nodes, path)
       S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
       S._ts_fn_stack = S._ts_fn_stack or {}
       S._ts_fn_stack[#S._ts_fn_stack+1] = {prev = S._fn_dir_scope, idx = #scopes - 1, saved_mb = _saved_mb0}
+      S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1
       S._fn_dir_scope = #scopes - 1
     end,
     function(decl)
       if _ep2_on and S._fn_tstack and #S._fn_tstack > 0 then local _ent = S._fn_tstack[#S._fn_tstack]; local _popi = #S._fn_tstack; for _pi2 = #S._fn_tstack, 1, -1 do if S._fn_tstack[_pi2][4] == decl then _popi = _pi2; break end end; _ent = S._fn_tstack[_popi]; table.remove(S._fn_tstack, _popi); S._fn_by = S._fn_by or {}; local _rec = S._fn_by[_ent[1]]; if not _rec then _rec = {n = 0, t = 0, x = 0}; S._fn_by[_ent[1]] = _rec end; local _span = _now() - _ent[2]; _rec.n = _rec.n + 1; _rec.t = _rec.t + _span; _rec.x = _rec.x + (_span - (_ent[3] or 0)); local _par = S._fn_tstack[#S._fn_tstack]; if _par then _par[3] = _par[3] + _span end end
       local _rent2 = S._ts_fn_stack and S._ts_fn_stack[#S._ts_fn_stack]
       if _rent2 and _rent2.saved_mb ~= nil then S._macro_bindings = _rent2.saved_mb end
+      if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
       if _rent2 then S._ts_fn_stack[#S._ts_fn_stack] = nil; S._fn_dir_scope = _rent2.prev elseif decl and decl._saved_fds and decl._saved_fds > 1 then S._fn_dir_scope = decl._saved_fds - 1 else S._fn_dir_scope = nil end
       S._argv_stack[#S._argv_stack] = nil
       S._call_stack[#S._call_stack] = nil
@@ -9306,9 +9351,11 @@ reg("cmake_language", function(eargs, node)
                 for _idx3, _pn in ipairs(_cfn.params) do _scope_set(_sc3, _pn, _cargs[_idx3]) end
                 _sc3._argv = _cargs; _sc3._argc_params = #(_cfn.params)
                 local _savedfb = S._fn_dir_scope
+                S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1
                 S._fn_dir_scope = #scopes - 1
                 local _ok4, _res4
                 if _cfn.transpiled and _cfn.body then _ok4, _res4 = pcall(_cfn.body, _cargs, node) else _ok4, _res4 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi) end
+                if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
                 S._fn_dir_scope = _savedfb
                 if _pushed then table.remove(scopes) end
                 if not _ok4 and not tostring(_res4):find("__RETURN__", 1, true) then error(_res4) end
@@ -9865,9 +9912,10 @@ do_execute_nodes = function(nodes, lo, hi)
         S._argv_stack[#S._argv_stack+1] = {argc = #eargs, argv = eargs}
         if f.is_macro then S._macro_depth = (S._macro_depth or 0) + 1 end
         local _saved_fn_dir_scope = S._fn_dir_scope
-        if not f.is_macro then S._fn_dir_scope = #scopes - 1 end
+        if not f.is_macro then S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1; S._fn_dir_scope = #scopes - 1 end
         if _ep2_on then _prof_acc("call_setup", _t_call0); _ep2_n.call_setup = _ep2_n.call_setup + 1 end
         if f.transpiled and f.body then ok, res = pcall(f.body, eargs, node) else ok, res = pcall(do_execute_nodes, f.nodes, f.lo, f.hi) end
+        if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
         S._fn_dir_scope = _saved_fn_dir_scope
         if f.is_macro then S._macro_depth = (S._macro_depth or 1) - 1 end
         if _saved_macro_bindings then S._macro_bindings = _saved_macro_bindings end
@@ -10081,8 +10129,10 @@ do_execute_nodes = function(nodes, lo, hi)
                 for _idx3, _pn in ipairs(_cfn.params) do _scope_set(_sc3, _pn, _cargs[_idx3]) end
                 _sc3._argv = _cargs; _sc3._argc_params = #(_cfn.params)
                 local _savedfb = S._fn_dir_scope
+                S._fn_dir_scope_stack = S._fn_dir_scope_stack or {}; S._fn_dir_scope_stack[#S._fn_dir_scope_stack+1] = #scopes - 1
                 S._fn_dir_scope = #scopes - 1
                 local _ok4, _res4 = pcall(do_execute_nodes, _cfn.nodes, _cfn.lo, _cfn.hi)
+                if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then S._fn_dir_scope_stack[#S._fn_dir_scope_stack] = nil end
                 S._fn_dir_scope = _savedfb
                 table.remove(scopes)
                 if not _ok4 and not tostring(_res4):find("__RETURN__", 1, true) then error(_res4) end
@@ -10885,16 +10935,33 @@ local function find_kind(args, kind)
   -- find_program(VAR names... [PATHS ...] ...)
   -- find_file(VAR names... ...)
   local var = args[1]
+  local _find_set = function(vv, val)
+    local _old = cache_vars[vv]
+    cache_vars[vv] = val
+    -- Oracle find_* stores the result in the cache entry and makes
+    -- it the visible value in every scope holding a normal shadow
+    -- of the old cache entry (and the current scope). Enclosing
+    -- shadows that do NOT mirror the old cache value keep their
+    -- normal value, matching plain CACHE writes.
+    for _si = 1, #scopes - 1 do
+      if _scope_has_own(scopes[_si], vv) then
+        local _sh = scopes[_si][vv]
+        if _sh == _old then _scope_set(scopes[_si], vv, val) end
+      end
+    end
+    set_var(vv, val)
+  end
   local _cached = get_var(var)
   if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then return end
-  local names = {}; local paths = {}; local suffixes = {}
+  local names = {}; local paths = {}; local suffixes = {}; local _no_default = false
   local i = 2; local mode = nil
   while i <= #args do
     local a = args[i]
     if a == "PATHS" or a == "HINTS" then mode = "PATHS"; i = i + 1
     elseif a == "NAMES" then mode = "NAMES"; i = i + 1
     elseif a == "REQUIRED" then i = i + 1 -- ignore
-    elseif a == "NO_DEFAULT_PATH" or a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMP0144" then i = i + 1
+    elseif a == "NO_DEFAULT_PATH" then _no_default = true; i = i + 1
+    elseif a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMP0144" then i = i + 1
     elseif a == "PATH_SUFFIXES" then
       mode = "SUFFIXES"; i = i + 1
     else
@@ -10906,11 +10973,41 @@ local function find_kind(args, kind)
   end
   if kind == "program" then
     for _, n in ipairs(names) do
-      local out, rc = repl.execute({"sh", "-c", "command -v '" .. tostring(n):gsub("'", "'\\''") .. "'"})
-      out = (out or ""):gsub("%s+$", "")
-      if rc == 0 and out ~= "" then set_var(var, out); return end
+      if not _no_default then
+        local out, rc = repl.execute({"sh", "-c", "command -v '" .. tostring(n):gsub("'", "'\\''") .. "'"})
+        out = (out or ""):gsub("%s+$", "")
+        if rc == 0 and out ~= "" then _find_set(var, out); return end
+      end
+      -- PATH_SUFFIXES dirs under PATH entries and explicit PATHS:
+      -- existence-checked fixed candidates (FindQt4 qmake in bin/).
+      for _, _pd in ipairs(paths) do
+        for _, _pdd in ipairs(list_of(tostring(_pd))) do
+          for _, _suf in ipairs(suffixes) do
+            local _cand = _pdd .. "/" .. tostring(_suf) .. "/" .. tostring(n)
+            if file_exists(_cand) then _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+          end
+          local _cand0 = _pdd .. "/" .. tostring(n)
+          if file_exists(_cand0) then _find_set(var, _cand0); _scope_set(cur_scope(), var, _cand0); return end
+        end
+      end
+      for _, _suf in ipairs(_no_default and {} or suffixes) do
+        local _roots = {"/", "/usr", "/usr/local"}
+        local _pathenv = os.getenv("PATH") or ""
+        for _pe in _pathenv:gmatch("[^:]+") do
+          if _pe ~= "" and _pe:sub(1,1) == "/" then
+            _roots[#_roots+1] = _pe
+            local _par = _pe:match("^(.*)/[^/]+$")
+            if _par and _par ~= "" then _roots[#_roots+1] = _par end
+          end
+        end
+        for _, _root in ipairs(_roots) do
+          local _cand = _root .. "/" .. tostring(_suf) .. "/" .. tostring(n)
+          if _root == "/" then _cand = "/" .. tostring(_suf) .. "/" .. tostring(n) end
+          if file_exists(_cand) then _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+        end
+      end
     end
-    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
+    _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
     return
   elseif kind == "library" then
     -- Submit one link job per candidate name up front, then reap
@@ -10942,12 +11039,12 @@ local function find_kind(args, kind)
         S._probe_stats.sync = S._probe_stats.sync + 1
         ok = repl.probe_link(false, code, "-l" .. _nm)
       end
-      if ok then set_var(var, "-l" .. _nm); return end
+      if ok then _find_set(var, "-l" .. _nm); return end
       -- full path name?
       if tostring(n):sub(1,1) == "/" then
         S._probe_stats.sync = S._probe_stats.sync + 1
         local ok2 = repl.probe_link(false, code, '"' .. tostring(n) .. '"')
-        if ok2 then set_var(var, tostring(n)); return end
+        if ok2 then _find_set(var, tostring(n)); return end
       end
       end
     end
@@ -10959,12 +11056,12 @@ local function find_kind(args, kind)
         if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
         for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
           local p = _pd2 .. "/" .. cand
-          if file_exists(p) then set_var(var, p); return end
+          if file_exists(p) then _find_set(var, p); return end
         end
       end
      end
     end
-    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
+    _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "path" then
     -- Script-named HINTS/PATHS dirs first: a module that passes pkg-config
     -- dirs explicitly expects that exact dir back. PATH_SUFFIXES append
@@ -10972,12 +11069,12 @@ local function find_kind(args, kind)
     for _, d in ipairs(paths) do
       for _, _pd in ipairs(list_of(tostring(d))) do
         for _, n in ipairs(names) do
-          if file_exists(_pd .. "/" .. tostring(n)) then set_var(var, _pd); _scope_set(cur_scope(), var, _pd); return end
+          if file_exists(_pd .. "/" .. tostring(n)) then _find_set(var, _pd); _scope_set(cur_scope(), var, _pd); return end
         end
         for _, _suf in ipairs(suffixes) do
           for _, n in ipairs(names) do
             local _cand = _pd .. "/" .. tostring(_suf)
-            if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+            if file_exists(_cand .. "/" .. tostring(n)) then _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return end
           end
         end
       end
@@ -10988,7 +11085,7 @@ local function find_kind(args, kind)
       local _flagstr = tostring(S.tc and S.tc.CPPFLAGS or "") .. " " .. tostring(S.tc and S.tc.CFLAGS or "") .. " " .. tostring(S.tc and S.tc.CXXFLAGS or "")
       for _d in _flagstr:gmatch("%-I([^%s]+)") do
         for _, n in ipairs(names) do
-          if file_exists(_d .. "/" .. tostring(n)) then set_var(var, _d); return end
+          if file_exists(_d .. "/" .. tostring(n)) then _find_set(var, _d); return end
         end
       end
     end
@@ -11004,8 +11101,8 @@ local function find_kind(args, kind)
           if _pc then for _tok in _pc:gmatch("%S+") do if _tok:sub(1,2) == "-I" and file_exists(_tok:sub(3) .. "/" .. tostring(n)) then _found_dir = _tok:sub(3); break end end end
           if _found_dir then break end
         end
-        if _found_dir then set_var(var, _found_dir); _scope_set(cur_scope(), var, _found_dir); return end
-        set_var(var, ".")
+        if _found_dir then _find_set(var, _found_dir); _scope_set(cur_scope(), var, _found_dir); return end
+        _find_set(var, ".")
         _scope_set(cur_scope(), var, ".")
         return
       end
@@ -11019,22 +11116,22 @@ local function find_kind(args, kind)
     -- bare names resolve through "/" + suffix.
     for _, _base in ipairs({"/", "/usr", "/usr/local"}) do
       for _, n in ipairs(names) do
-        if file_exists(_base .. "/include/" .. tostring(n)) then set_var(var, _base .. "/include"); _scope_set(cur_scope(), var, _base .. "/include"); return end
+        if file_exists(_base .. "/include/" .. tostring(n)) then _find_set(var, _base .. "/include"); _scope_set(cur_scope(), var, _base .. "/include"); return end
         for _, _suf in ipairs(suffixes) do
           local _cand = _base .. "/include/" .. tostring(_suf)
-          if file_exists(_cand .. "/" .. tostring(n)) then set_var(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+          if file_exists(_cand .. "/" .. tostring(n)) then _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return end
           local _cand2 = _base .. "/" .. tostring(_suf)
-          if file_exists(_cand2 .. "/" .. tostring(n)) then set_var(var, _cand2); _scope_set(cur_scope(), var, _cand2); return end
+          if file_exists(_cand2 .. "/" .. tostring(n)) then _find_set(var, _cand2); _scope_set(cur_scope(), var, _cand2); return end
         end
       end
     end
-    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
+    _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "file" then
     for _, n in ipairs(names) do
-      if file_exists(tostring(n)) then set_var(var, tostring(n)); return end
-      for _, d in ipairs(paths) do if file_exists(d .. "/" .. tostring(n)) then set_var(var, d .. "/" .. tostring(n)); return end end
+      if file_exists(tostring(n)) then _find_set(var, tostring(n)); return end
+      for _, d in ipairs(paths) do if file_exists(d .. "/" .. tostring(n)) then _find_set(var, d .. "/" .. tostring(n)); return end end
     end
-    set_var(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
+    _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   end
 end
 reg("find_library", function(args) find_kind(args, "library") end)
@@ -11472,12 +11569,28 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_CXX_COMPILER_SIMULATE_ID", cache_vars["CMAKE_CXX_COMPILER_SIMULATE_ID"] or tc.CMAKE_CXX_COMPILER_SIMULATE_ID or "")
   _scope_set(root, "CMAKE_C_COMPILER_VERSION", cache_vars["CMAKE_C_COMPILER_VERSION"] or tc.CMAKE_C_COMPILER_VERSION or "")
   _scope_set(root, "CMAKE_CXX_COMPILER_VERSION", cache_vars["CMAKE_CXX_COMPILER_VERSION"] or tc.CMAKE_CXX_COMPILER_VERSION or "")
-  _scope_set(root, "CMAKE_C_FLAGS", tc.CFLAGS or "")
-  _scope_set(root, "CMAKE_CXX_FLAGS", tc.CXXFLAGS or "")
-  _scope_set(root, "CMAKE_EXE_LINKER_FLAGS", tc.LDFLAGS or "")
-  _scope_set(root, "CMAKE_SHARED_LINKER_FLAGS", tc.LDFLAGS or "")
-  _scope_set(root, "CMAKE_MODULE_LINKER_FLAGS", tc.LDFLAGS or "")
-  _scope_set(root, "CMAKE_BUILD_TYPE", cache_vars["CMAKE_BUILD_TYPE"] or "Custom")
+  -- Oracle: CMAKE_<LANG>_FLAGS normal value = -D cache value when
+  -- given, else $ENV{<LANG>FLAGS}. Script appends extend the normal
+  -- value; emitter merges env + live + cache (see _live_flags).
+  -- Seeding env unconditionally here overwrote the -D scope value,
+  -- so get_var returned env and script appends built on env only,
+  -- losing -std=gnu++98 (mysql enum-class-byte failure).
+  _scope_set(root, "CMAKE_C_FLAGS", cache_vars["CMAKE_C_FLAGS"] ~= nil and cache_vars["CMAKE_C_FLAGS"] or (tc.CFLAGS or ""))
+  _scope_set(root, "CMAKE_CXX_FLAGS", cache_vars["CMAKE_CXX_FLAGS"] ~= nil and cache_vars["CMAKE_CXX_FLAGS"] or (tc.CXXFLAGS or ""))
+  _scope_set(root, "CMAKE_EXE_LINKER_FLAGS", cache_vars["CMAKE_EXE_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_EXE_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
+  _scope_set(root, "CMAKE_SHARED_LINKER_FLAGS", cache_vars["CMAKE_SHARED_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_SHARED_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
+  _scope_set(root, "CMAKE_MODULE_LINKER_FLAGS", cache_vars["CMAKE_MODULE_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_MODULE_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
+  -- Oracle seeds CMAKE_BUILD_TYPE as an empty cache entry (DEFINED
+  -- is true, value empty) unless -D sets it. Scripts test DEFINED /
+  -- empty to choose a default themselves (mysql: IF(DEFINED ...)
+  -- then RelWithDebInfo or "" from $ENV{CFLAGS}; then
+  -- ADD_DEFINITIONS(-DDBUG_OFF) when empty). Seeding "Custom" made
+  -- DEFINED true with a non-empty value, so neither branch fired,
+  -- -DDBUG_OFF never fired, and fts0que.cc failed on the missing
+  -- UNIV_DEBUG declaration. Seed empty exactly like oracle; emit
+  -- treats empty as no per-config flags (flags come from CFLAGS).
+  if cache_vars["CMAKE_BUILD_TYPE"] == nil then cache_vars["CMAKE_BUILD_TYPE"] = "" end
+  _scope_set(root, "CMAKE_BUILD_TYPE", cache_vars["CMAKE_BUILD_TYPE"])
   _scope_set(root, "BUILD_SHARED_LIBS", cache_vars["BUILD_SHARED_LIBS"] or "OFF")
   _scope_set(root, "CMAKE_VERBOSE_MAKEFILE", cache_vars["CMAKE_VERBOSE_MAKEFILE"] or "OFF")
   _scope_set(root, "CMAKE_FIND_ROOT_PATH", cache_vars["CMAKE_FIND_ROOT_PATH"] or "")
@@ -12587,11 +12700,11 @@ function repl_emit_files(srcdir, builddir)
   -- User -DCMAKE_<LANG>_FLAGS=-std=... lives in cache_vars; the root
   -- scope seed holds the env value. get_var prefers the seed, so
   -- read the cache value explicitly and merge env + cache.
-  local _cflags_final = (R.cache or {})["CMAKE_C_FLAGS"]
-  if _cflags_final == nil or _cflags_final == "" then _cflags_final = R.get_var("CMAKE_C_FLAGS") or (tc.CFLAGS or "") end
-  local _cxxflags_final = (R.cache or {})["CMAKE_CXX_FLAGS"]
-  if _cxxflags_final == nil or _cxxflags_final == "" then _cxxflags_final = R.get_var("CMAKE_CXX_FLAGS") or (tc.CXXFLAGS or "") end
-  local _asmflags_final = R.get_var("CMAKE_ASM_FLAGS") or ""
+  -- The live scope value is authoritative: scripts append to
+  -- CMAKE_<LANG>_FLAGS (mysql configure.cmake appends
+  -- CMAKE_SHARED_LIBRARY_<LANG>_FLAGS when WITH_PIC). The cache
+  -- entry only seeds the initial value. Prefer the scope value
+  -- when it extends the cache value; fall back to cache, then env.
   local function _flags_with_env(envv, finalv)
     envv = envv or ""; finalv = finalv or ""
     if finalv == envv then return envv end
@@ -12599,7 +12712,36 @@ function repl_emit_files(srcdir, builddir)
     if envv == "" then return finalv end
     return envv .. " " .. finalv
   end
-  cm:write("CPPFLAGS=" .. (tc.CPPFLAGS or "") .. "\nCFLAGS=" .. _flags_with_env(tc.CFLAGS or "", _cflags_final) .. "\nCXXFLAGS=" .. _flags_with_env(tc.CXXFLAGS or "", _cxxflags_final) .. "\nASMFLAGS=" .. _asmflags_final .. "\nLDFLAGS=" .. (tc.LDFLAGS or "") .. "\n")
+  local function _live_flags(key, envv)
+    -- Live scope value = env seed + user -D merged by script reads.
+    -- Script appends extend it. Cache holds the -D value only.
+    -- Merge rule: env + live (live already starts with env-or-cache).
+    -- Concretely: if live starts with cached, live wins (append case).
+    -- If live starts with envv, env+rest wins. Otherwise join
+    -- env, cached, live-unique tail. Empty live falls back to cache/env.
+    local live = R.get_var(key) or ""
+    local cached = (R.cache or {})[key] or ""
+    envv = envv or ""
+    if live == "" then
+      if cached ~= "" then return _flags_with_env(envv, cached) end
+      return envv
+    end
+    if cached ~= "" and live:sub(1, #cached) == cached then
+      return _flags_with_env(envv, live)
+    end
+    -- live does not start with cache: script set it fresh (possibly
+    -- from env seed + appends). env+live preserves both, with
+    -- _flags_with_env deduping the shared prefix.
+    return _flags_with_env(envv, live)
+  end
+  local _cflags_final = _live_flags("CMAKE_C_FLAGS", tc.CFLAGS or "")
+  local _cxxflags_final = _live_flags("CMAKE_CXX_FLAGS", tc.CXXFLAGS or "")
+  local _asmflags_final = R.get_var("CMAKE_ASM_FLAGS") or ""
+    local _ldflags_final = _live_flags("CMAKE_EXE_LINKER_FLAGS", tc.LDFLAGS or "")
+  -- Shared/module linker flags extend the exe flags in oracle link
+  -- lines per target type; config.mak carries the exe set only.
+  -- Target-type linker vars are appended at emit time below.
+  cm:write("CPPFLAGS=" .. (tc.CPPFLAGS or "") .. "\nCFLAGS=" .. _flags_with_env(tc.CFLAGS or "", _cflags_final) .. "\nCXXFLAGS=" .. _flags_with_env(tc.CXXFLAGS or "", _cxxflags_final) .. "\nASMFLAGS=" .. _asmflags_final .. "\nLDFLAGS=" .. _flags_with_env(tc.LDFLAGS or "", _ldflags_final) .. "\n")
   cm:write("AR=" .. (tc.AR or "ar") .. "\nRANLIB=" .. (tc.RANLIB or "ranlib") .. "\nSTRIP=" .. (tc.STRIP or "strip") .. "\nCROSS_COMPILE=" .. (tc.CROSS_COMPILE or "") .. "\n")
   cm:write("CMAKE_SYSTEM_TRIPLET=" .. (tc.TARGET_TRIPLET or "") .. "\n")
   cm:write("CMAKE_HOST_SYSTEM_TRIPLET=" .. (tc.HOST_TRIPLET or "") .. "\n")
@@ -12947,9 +13089,17 @@ function repl_emit_files(srcdir, builddir)
       t._automoc_includes = _mocincs
     end
   end
-  -- AUTOUIC scan: generate ui_<name>.h for .ui sources of AUTOUIC targets
+  -- AUTOUIC scan: generate ui_<name>.h for .ui sources of AUTOUIC targets.
+  -- Upstream: CMAKE_AUTOMOC implies AUTOUIC and AUTORCC (AUTOGEN).
+  -- Drawpile sets only CMAKE_AUTOMOC and lists .ui files; oracle
+  -- generates ui_*.h via uic. Treat AUTOMOC-on as AUTOUIC-on unless
+  -- AUTOUIC is explicitly OFF (target prop or CMAKE_AUTOUIC=OFF var).
   for _, t in ipairs(real_targets) do
-    if truthy(t.props.AUTOUIC) or truthy(R.get_var("CMAKE_AUTOUIC")) then
+    local _autouic_on = false
+    if t.props.AUTOUIC ~= nil then _autouic_on = truthy(t.props.AUTOUIC)
+    elseif R.get_var("CMAKE_AUTOUIC") ~= nil and R.get_var("CMAKE_AUTOUIC") ~= "" then _autouic_on = truthy(R.get_var("CMAKE_AUTOUIC"))
+    elseif _target_automoc_on(t) then _autouic_on = true end
+    if _autouic_on then
       local uic_bin = nil
       do
         local _v6 = targets["Qt6::uic"]
@@ -12958,12 +13108,38 @@ function repl_emit_files(srcdir, builddir)
         if _tt then
           local _loc = _tt.props.IMPORTED_LOCATION or ""
           if _loc == "" then for _k, _v in pairs(_tt.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _loc = _v; break end end end
-          if _loc ~= "" and file_exists(_loc) then uic_bin = _loc end
+          -- Sabotage Qt5 config files compute _IMPORT_PREFIX="//"
+          -- style prefixes (//bin/uic5, //lib/...). file_exists
+          -- must see through the doubled slash: collapse "//" to
+          -- "/" for the probe (kernel resolves both, Lua io may not).
+          local _loc_probe = _loc:gsub("^//+", "/")
+          if _loc ~= "" and file_exists(_loc_probe) then uic_bin = _loc_probe end
         end
         if not uic_bin then
-          for _, _cand in ipairs({"/usr/libexec/uic", "/usr/lib/qt6/libexec/uic", "/usr/bin/uic", "/usr/bin/uic6"}) do
+          -- Qt Core sibling: <prefix>/lib/libQt5Core.so -> <prefix>/bin/uic,
+          -- <prefix>/libexec/uic. Sabotage payloads are root-linked, so
+          -- also probe fixed /opt/qt*/bin and /bin (existence only).
+          local _qc = targets["Qt6::Core"] or targets["Qt5::Core"] or targets["Qt6::Widgets"] or targets["Qt5::Widgets"] or targets["Qt4::QtCore"]
+          if _qc then
+            local _qloc = _qc.props.IMPORTED_LOCATION or ""
+            if _qloc == "" then for _k, _v in pairs(_qc.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _qloc = _v; break end end end
+            if _qloc ~= "" then
+              local _bindir = dirname(dirname(_qloc))
+              for _, _cand in ipairs({_bindir .. "/bin/uic", _bindir .. "/libexec/uic", _bindir .. "/bin/uic5", _bindir .. "/bin/uic6"}) do
+                if file_exists(_cand) then uic_bin = _cand; break end
+              end
+            end
+          end
+        end
+        if not uic_bin then
+          for _, _cand in ipairs({"/usr/libexec/uic", "/usr/lib/qt6/libexec/uic", "/usr/bin/uic", "/usr/bin/uic5", "/usr/bin/uic6", "/bin/uic", "/bin/uic5", "/bin/uic6", "/opt/qt5/bin/uic", "/opt/qt5/bin/uic5", "/opt/qt6/bin/uic", "/opt/qt6/bin/uic6", "/opt/qt4/bin/uic", "/opt/qt4/bin/uic4"}) do
             if file_exists(_cand) then uic_bin = _cand; break end
           end
+        end
+        if not uic_bin then
+          local _o, _rc = repl.execute({"sh", "-c", "command -v uic 2>/dev/null || command -v uic5 2>/dev/null || command -v uic6 2>/dev/null || true"})
+          _o = (_o or ""):gsub("%s+$", "")
+          if _rc == 0 and _o ~= "" then uic_bin = _o end
         end
         if not uic_bin then uic_bin = "uic" end
       end
@@ -13256,8 +13432,23 @@ function repl_emit_files(srcdir, builddir)
       mw(table.concat(outs, " ") .. ": " .. table.concat(deps, " ") .. "\n")
       local wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
       if not c.workdir and outs[1] then
-        local _od = dirname(outs[1])
-        if _od ~= "." and _od ~= "" then wd = "mkdir -p " .. _od .. " && cd " .. shell_quote(_od) .. " && " end
+        -- Oracle runs custom commands with cwd = the current binary
+        -- directory and creates every OUTPUT directory first.
+        -- cfake historically cd'ed into the first OUTPUT dir, which
+        -- breaks tools that create sibling dirs themselves
+        -- (mysql comp_err: --out-dir=.../sql/share/ then mkdir
+        -- <lang> under it; from include/ the mkdir fails). Create
+        -- all OUTPUT dirs, then cd to the current binary dir.
+        local _mk = {}
+        local _seen_od = {}
+        for _, _o in ipairs(outs) do
+          local _od2 = dirname(_o)
+          if _od2 ~= "." and _od2 ~= "" and not _seen_od[_od2] then _seen_od[_od2] = true; _mk[#_mk+1] = _od2 end
+        end
+        local _cbd = (c.dir and c.dir.bin) or builddir
+        local _prefix = ""
+        if #_mk > 0 then _prefix = "mkdir -p " .. table.concat(_mk, " ") .. " && " end
+        wd = _prefix .. "cd " .. shell_quote(_cbd) .. " && "
       end
       local cmdline = {}
       for _, a in ipairs(c.command or {}) do
