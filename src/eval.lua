@@ -456,10 +456,10 @@ end
 -- TH list helpers. TH values are userdata (cfake.thlist). Lua side
 -- promotes large flat lists on write and clones before mutation
 -- when the value may be shared (scope history, parent copies).
-S._th_threshold = tonumber(os.getenv("CFAKE_TH_THRESHOLD") or "") or 64
+S._th_threshold = tonumber(os.getenv("CFAKE_TH_THRESHOLD") or "") or 16
 S._th_is = function(v) return type(v) == "userdata" end
 S._th_maybe = function(v)
-  local _thr = S._th_threshold or 64
+  local _thr = S._th_threshold or 16
   if _thr <= 0 then return v end
   if type(v) ~= "string" then return v end
   if not repl.th_new then return v end
