@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(mle C)
+add_library(core STATIC core.c)
+add_executable(app main.c)
+set_target_properties(app PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(app PRIVATE core)
+add_library(mod1 MODULE mod.c)
+target_link_libraries(mod1 PRIVATE app)

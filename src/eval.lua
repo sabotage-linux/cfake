@@ -12186,7 +12186,14 @@ local function link_closure(t, seen_targets, out, outdirs)
     local resolved = resolve_target(lo)
     local lt = targets[resolved]
     if lt and not lt.imported then
-      if loop_whole and lt.type == "STATIC" then
+      -- Executables with ENABLE_EXPORTS link only for their exported
+      -- symbols: oracle emits nothing for them on the consumer link
+      -- line (the module resolves symbols from the host executable
+      -- at dlopen time) and adds -Wl,--export-dynamic -rdynamic to
+      -- the executable itself. Emit no token here.
+      if lt.type == "EXECUTABLE" then
+        -- fall through: no $(OUT) token, no recursion
+      elseif loop_whole and lt.type == "STATIC" then
         if seen_targets.__dylib_members[resolved] then
           -- already inside the dylib linked above; emitting again double-
           -- registers globals (LLVM CommandLine categories abort).
@@ -14009,10 +14016,12 @@ function repl_emit_files(srcdir, builddir)
       end
     elseif t.type == "EXECUTABLE" then
       local comp = host and (is_cxx_t and "$(HOSTCXX)" or "$(HOSTCC)") or (is_cxx_t and "$(CXX)" or "$(CC)")
+      local _expflags = ""
+      if truthy(t.props.ENABLE_EXPORTS) then _expflags = " -Wl,--export-dynamic -rdynamic" end
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
-      mw("\t$(Q)" .. comp .. " $(LDFLAGS) " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
+      mw("\t$(Q)" .. comp .. _expflags .. " $(LDFLAGS) " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
     elseif t.type == "OBJECT" then
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
