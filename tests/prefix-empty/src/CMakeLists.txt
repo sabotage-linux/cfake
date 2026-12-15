@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(pe C)
+add_library(dri MODULE dri.c)
+set_target_properties(dri PROPERTIES PREFIX "")
+add_library(normal SHARED n.c)
+file(WRITE "${CMAKE_BINARY_DIR}/pfx.txt" "dri_out=${CMAKE_SHARED_MODULE_PREFIX}dri\n")
+get_property(_f TARGET dri PROPERTY PREFIX)
+file(APPEND "${CMAKE_BINARY_DIR}/pfx.txt" "PREFIX=[${_f}] DEFINED prefix check\n")

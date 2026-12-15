@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+project(od C CXX)
+add_subdirectory(agnostic)
+add_executable(od main.cpp)
+target_link_libraries(od PRIVATE objlib)

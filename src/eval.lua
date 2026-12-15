@@ -5288,7 +5288,8 @@ reg("set_property", function(args)
           local j = i + 2
           while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
           local joined = table.concat(vals, ";")
-          if append and append_string and t.props[k] ~= nil and t.props[k] ~= "" then t.props[k] = S._rope_append_node(t.props[k], {joined})
+          if not append and not append_string and #vals == 0 then t.props[k] = nil
+          elseif append and append_string and t.props[k] ~= nil and t.props[k] ~= "" then t.props[k] = S._rope_append_node(t.props[k], {joined})
           elseif append and t.props[k] ~= nil and t.props[k] ~= "" then t.props[k] = S._rope_append_node(t.props[k], {";", joined})
           else t.props[k] = joined end
           if (k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" or k == "INTERFACE_COMPILE_OPTIONS" or k == "LINK_FLAGS" or k == "LINK_OPTIONS" or k == "INTERFACE_COMPILE_DEFINITIONS" or k == "COMPILE_DEFINITIONS") and S._is_rope(t.props[k]) then t.props[k] = S._rope_flat(t.props[k]) end
@@ -5639,7 +5640,7 @@ reg("set_target_properties", function(args)
         if args[i] == "PROPERTIES" then i = i + 1
         else
           local k = tostring(args[i]); local v = tostring(args[i+1] or "")
-          t.props[k] = v
+          if k == "OUTPUT_NAME" and v == "" then t.props[k] = nil else t.props[k] = v end
           if k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
             t.opts_priv = {}
             for _part in v:gmatch("[^; \t]+") do t.opts_priv[#t.opts_priv+1] = _part end
@@ -5881,7 +5882,8 @@ local function add_target(name, ttype, srcs, ctx)
   return t
 end
 function target_output_path(t)
-  local outname = t.props.OUTPUT_NAME or t.name
+  local outname = t.props.OUTPUT_NAME
+  if outname == nil or outname == false or outname == "" then outname = t.name end
   if tostring(outname):find("$<", 1, true) then outname = expand_genex_in_string(tostring(outname), t.name) end
   local prefix = t.props.PREFIX
   local suffix = t.props.SUFFIX
@@ -11998,20 +12000,27 @@ local function rel_or_abs(builddir, path)
   return _cv
 end
 local function out_name_of(t)
-  local _o = t.props.OUTPUT_NAME or t.name
+  local _o = t.props.OUTPUT_NAME
+  if _o == nil or _o == false or _o == "" then _o = t.name end
   if tostring(_o):find("$<", 1, true) then _o = expand_genex_in_string(tostring(_o), t.name) end
   return _o
 end
 local function host_of_target(t) return t and t.props and truthy(t.props.HOST_TOOLS) or (t and t.props and truthy(t.props.HOST_COMPILER)) or false end
 local function target_filename(t)
   local outname = out_name_of(t)
-  local pfx = t.props.PREFIX; local sfx = t.props.SUFFIX
-  if t.type == "STATIC" then return (pfx or "lib") .. outname .. (sfx or ".a") end
+  -- empty PREFIX means no prefix; absent means lib (handled below)
+  local pfx = t.props.PREFIX
+  local sfx = t.props.SUFFIX
+  -- Oracle default PREFIX for libraries is "lib" unless the
+  -- PREFIX property is explicitly set (empty string means no prefix,
+  -- as intel-media-driver sets for its DRI module). Only a set
+  -- property overrides the default; unset falls back to "lib".
+  if t.type == "STATIC" then return (pfx ~= nil and pfx or "lib") .. outname .. (sfx or ".a") end
   if t.type == "SHARED" then
     local ver = t.props.VERSION
-    return (pfx or "lib") .. outname .. (sfx or (ver and (".so." .. ver) or ".so"))
+    return (pfx ~= nil and pfx or "lib") .. outname .. (sfx or (ver and (".so." .. ver) or ".so"))
   end
-  if t.type == "MODULE" then return (pfx or "lib") .. outname .. (sfx or ".so") end
+  if t.type == "MODULE" then return (pfx ~= nil and pfx or "lib") .. outname .. (sfx or ".so") end
   if t.type == "EXECUTABLE" then return outname end
   if t.type == "OBJECT" then return outname .. ".o" end
   return outname
@@ -12906,6 +12915,19 @@ function repl_emit_files(srcdir, builddir)
     if s:find("^extern") then return s end
     return c1
   end
+  -- Lexical path normalization for dedupe keys: collapse //, ./, ../
+  -- without touching the filesystem. Two spellings of one file must
+  -- share a key (intel-media-driver lists agnostic/../media_driver_next
+  -- and media_driver_next/... for the same sources).
+  local function _norm_path_key(_p)
+    local _parts = {}
+    for _c in tostring(_p):gmatch("[^/]+") do
+      if _c == ".." then if #_parts > 0 then _parts[#_parts] = nil end
+      elseif _c ~= "." then _parts[#_parts+1] = _c end
+    end
+    local _pre = tostring(_p):sub(1,1) == "/" and "/" or ""
+    return _pre .. table.concat(_parts, "/")
+  end
   local function src_abs(t, s)
     local _key = tostring(s)
     local _cache = t._src_abs_cache
@@ -12925,6 +12947,16 @@ function repl_emit_files(srcdir, builddir)
     elseif a:sub(1, #t.dir_bin + 1) == t.dir_bin .. "/" then rel = a:sub(#t.dir_bin + 2)
     elseif a:sub(1, #builddir + 1) == builddir .. "/" then rel = a:sub(#builddir + 2)
     else rel = a:gsub("^/", "") end
+    -- Collapse .. and // segments so both spellings map to one
+    -- object path (intel-media-driver). Lexical only, no fs access.
+    do
+      local _rp = {}
+      for _c in rel:gmatch("[^/]+") do
+        if _c == ".." then if #_rp > 0 then _rp[#_rp] = nil end
+        elseif _c ~= "." then _rp[#_rp+1] = _c end
+      end
+      rel = table.concat(_rp, "/")
+    end
     local suffix = host_of_target(t) and ".host.o" or ".o"
     local base = rel_or_abs(builddir, t.dir_bin)
     if base == "." then base = "" end
@@ -13272,10 +13304,19 @@ function repl_emit_files(srcdir, builddir)
   for _, t in ipairs(real_targets) do
     local objs = {}
     local _seen_obj = {}
+    local _seen_src = {}
     for _, s in ipairs(t.sources or {}) do if classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM" then
-      local _origin = t._from_obj and t._from_obj[tostring(s)]
-      local _obj = (_origin and targets[_origin]) and obj_rel(targets[_origin], s) or obj_rel(t, s)
-      if not _seen_obj[_obj] then _seen_obj[_obj] = true; objs[#objs+1] = _obj end
+      -- Same physical source via two spellings (agnostic/../media_driver_next
+      -- vs media_driver_next, media_driver//media_interface double slash)
+      -- must compile once. Intel-media-driver lists both spellings;
+      -- dedupe by absolute source path, not just object spelling.
+      local _abs_s = _norm_path_key(src_abs(t, s))
+      if not _seen_src[_abs_s] then
+        _seen_src[_abs_s] = true
+        local _origin = t._from_obj and t._from_obj[tostring(s)]
+        local _obj = (_origin and targets[_origin]) and obj_rel(targets[_origin], s) or obj_rel(t, s)
+        if not _seen_obj[_obj] then _seen_obj[_obj] = true; objs[#objs+1] = _obj end
+      end
     end end
     t._objs = objs
     mw(t.name .. "_OBJS := " .. table.concat(objs, " ") .. "\n")
@@ -13283,7 +13324,7 @@ function repl_emit_files(srcdir, builddir)
     mw(t.name .. "_OUT_ABS := " .. target_out_abs(t) .. "\n")
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
-      mw(t.name .. "_SONAME := " .. (t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
+      mw(t.name .. "_SONAME := " .. (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
     end
   end
   mw("\n")
@@ -14470,7 +14511,7 @@ function repl_emit_files(srcdir, builddir)
       mw("\t$(Q)" .. comp .. " -shared" .. soname_flag .. build_rpath_flag() .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
       if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
-        local base = (t.props.PREFIX or "lib") .. out_name_of(t)
+        local base = (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t)
         local ver_file = out_rel
         if t.props.SOVERSION and t.props.VERSION and t.props.SOVERSION ~= t.props.VERSION then
           local sover_rel = (odir == "." and "" or odir .. "/") .. base .. ".so." .. t.props.SOVERSION
@@ -14623,7 +14664,7 @@ function repl_emit_files(srcdir, builddir)
           local srcf = target_out_rel(t)
           iw("\t$(Q)install -D -m " .. mode .. " " .. srcf .. " " .. dest_for(d) .. "/" .. fname .. "\n")
           if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
-            local base = (t.props.PREFIX or "lib") .. out_name_of(t)
+            local base = (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t)
             if t.props.VERSION then
               iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so\n")
               if t.props.SOVERSION and t.props.SOVERSION ~= t.props.VERSION then
