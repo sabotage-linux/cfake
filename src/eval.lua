@@ -2232,6 +2232,19 @@ reg("cmake_parse_arguments", function(args, node)
   if os.getenv("CFAKE_DEBUG_CPAARG") and (prefix == "arg" or prefix == "ARG") then
     io.stderr:write("DBG CPA arg values=[" .. table.concat(values, "|") .. "] opts=[" .. optlist:gsub(";", "|") .. "] one=[" .. onelist:gsub(";", "|") .. "] multi=[" .. multilist:gsub(";", "|") .. "]\n")
   end
+  if #values == 0 then
+    local _csc0 = cur_scope()
+    for k in pairs(opts) do _scope_set(_csc0, prefix .. "_" .. k, "FALSE") end
+    for k in pairs(one) do
+      if S._ever_written[prefix .. "_" .. k] and get_var(prefix .. "_" .. k) ~= nil then _scope_set(_csc0, prefix .. "_" .. k, _UNDEF) end
+    end
+    for k in pairs(multi) do
+      if S._ever_written[prefix .. "_" .. k] and get_var(prefix .. "_" .. k) ~= nil then _scope_set(_csc0, prefix .. "_" .. k, _UNDEF) end
+    end
+    if S._ever_written[prefix .. "_UNPARSED_ARGUMENTS"] and get_var(prefix .. "_UNPARSED_ARGUMENTS") ~= nil then _scope_set(_csc0, prefix .. "_UNPARSED_ARGUMENTS", _UNDEF) end
+    if S._ever_written[prefix .. "_KEYWORDS_MISSING_VALUES"] and get_var(prefix .. "_KEYWORDS_MISSING_VALUES") ~= nil then _scope_set(_csc0, prefix .. "_KEYWORDS_MISSING_VALUES", _UNDEF) end
+    return
+  end
   local optstate, onestate, multistate = {}, {}, {}
   local unparsed, missing = {}, {}
   local i = 1
