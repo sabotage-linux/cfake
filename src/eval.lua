@@ -2475,6 +2475,22 @@ reg("cmake_minimum_required", function(args)
     end
   end
 end)
+-- cmake_initialize_per_config_variable(<var> <doc>): create cache var
+-- plus per-config _DEBUG/_RELEASE/... variants seeded from it.
+reg("cmake_initialize_per_config_variable", function(args)
+  local varname = tostring(args[1] or "")
+  if varname == "" then return end
+  local doc = tostring(args[2] or "")
+  local base = cache_vars[varname]
+  if base == nil then base = get_var(varname) or "" end
+  cache_note(varname, "STRING", doc, "cache")
+  if cache_vars[varname] == nil then cache_vars[varname] = base end
+  for _, cfg in ipairs({"DEBUG", "RELEASE", "RELWITHDEBINFO", "MINSIZEREL"}) do
+    local cv = varname .. "_" .. cfg
+    cache_note(cv, "STRING", doc, "cache")
+    if cache_vars[cv] == nil then cache_vars[cv] = base end
+  end
+end)
 reg("cmake_policy", function(args)
   local sub = tostring(args[1] or ""):upper()
   if sub == "VERSION" then
