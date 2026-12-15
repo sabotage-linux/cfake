@@ -11915,6 +11915,8 @@ local function deps_on_str(t)
     elseif rt and rt.type == "INTERFACE" then
       if not dd:find(":", 1, true) and not dd:find("%%", 1, true) then parts[#parts+1] = dd end
     elseif custom_targets[dd] then parts[#parts+1] = dd
+    elseif generated[dd] then parts[#parts+1] = dd
+    elseif dd:sub(1,1) == "/" and generated[rel_or_abs(REPL_BUILDDIR, dd)] then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
     elseif dd:sub(1,1) == "/" then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
     else parts[#parts+1] = dd end
     end
@@ -12992,6 +12994,52 @@ function repl_emit_files(srcdir, builddir)
   -- custom command OUTPUT rules first (so objects can depend on them)
   local generated = {} -- rel path -> true (custom outputs + configure_file outputs)
   for _, g in ipairs(R.gen_headers or {}) do generated[rel_or_abs(builddir, g)] = true end
+  -- Sources marked GENERATED via set_source_files_properties are
+  -- produced by custom commands whose OUTPUT is often a stamp file
+  -- (ppsspp git-version.cpp via something_that_never_exists).
+  -- Register a forwarding rule: the generated file depends on the
+  -- stamp output of the custom command in the same directory, so
+  -- make runs the stamp command (which writes the file) first.
+  -- Only when no real rule for the file exists yet.
+  do
+    local _gen_outs = {}
+    for _, c in ipairs(R.customs or {}) do
+      if c.kind == "output" then
+        for _, o in ipairs(c.outputs or {}) do
+          local _oo = tostring(o)
+          if _oo:sub(1,1) ~= "/" then _oo = (c.dir and c.dir.bin or builddir) .. "/" .. _oo end
+          _gen_outs[rel_or_abs(builddir, _oo)] = true
+        end
+      end
+    end
+    for _spk, _spv in pairs(R.source_props or {}) do
+      if _spv and _spv.GENERATED and truthy(_spv.GENERATED) then
+        local _rel = rel_or_abs(builddir, tostring(_spk))
+        generated[_rel] = true
+        if not _gen_outs[_rel] then
+          -- find the stamp output: a custom output in the same dir
+          -- whose command mentions this file's stem is unknowable;
+          -- use the directory-local stamp outputs list.
+          local _stamps = {}
+          for _, c in ipairs(R.customs or {}) do
+            if c.kind == "output" then
+              local _cd = c.dir and c.dir.bin or builddir
+              for _, o in ipairs(c.outputs or {}) do
+                local _oo = tostring(o)
+                if _oo:sub(1,1) ~= "/" then _oo = _cd .. "/" .. _oo end
+                if dirname(_oo) == dirname(tostring(_spk):sub(1,1) == "/" and tostring(_spk) or (builddir .. "/" .. tostring(_spk))) then
+                  _stamps[#_stamps+1] = rel_or_abs(builddir, _oo)
+                end
+              end
+            end
+          end
+          if #_stamps > 0 then
+            mw(_rel .. ": " .. table.concat(_stamps, " ") .. "\n\n")
+          end
+        end
+      end
+    end
+  end
   for _, c in ipairs(R.customs or {}) do
     if c.kind == "target" then
       for _, o in ipairs(c.byproducts or {}) do

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.5)
+project(gs C CXX)
+add_custom_target(GitVersion DEPENDS something_that_never_exists)
+add_custom_command(OUTPUT something_that_never_exists
+  COMMAND ${CMAKE_COMMAND} -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/gen.cmake)
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/git-version.c PROPERTIES GENERATED TRUE)
+add_library(core STATIC ${CMAKE_CURRENT_BINARY_DIR}/git-version.c use.c)
+add_dependencies(core GitVersion)
+add_executable(gs main.c)
+target_link_libraries(gs PRIVATE core)
