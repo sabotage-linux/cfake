@@ -1,0 +1,8 @@
+#!/bin/sh
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+printf '/* fake moc */\n' > "$out"

@@ -6205,6 +6205,7 @@ reg("qt6_wrap_ui", qt_wrap_ui_impl)
 reg("qt_wrap_ui", qt_wrap_ui_impl)
 reg("qt5_add_resources", function(args)
   local outvar = args[1]
+  local _prev_res = get_var(outvar)
   do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
   local rcc = qt_tool_path({"Qt5Core_RCC_EXECUTABLE", "QT_RCC_EXECUTABLE"}, "rcc")
   local outs = {}
@@ -6224,10 +6225,11 @@ reg("qt5_add_resources", function(args)
       outs[#outs+1] = outfile
     end
   end
-  set_var(outvar, join_list(outs))
+  if _prev_res and _prev_res ~= "" then set_var(outvar, _prev_res .. ";" .. join_list(outs)) else set_var(outvar, join_list(outs)) end
 end)
 reg("qt5_add_translation", function(args)
   local outvar = args[1]
+  local _prev_tr = get_var(outvar)
   do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
   local lrelease = qt_tool_path({"Qt5_LRELEASE_EXECUTABLE", "QT_LRELEASE_EXECUTABLE"}, "lrelease")
   local outs = {}
@@ -6242,11 +6244,12 @@ reg("qt5_add_translation", function(args)
     customs[#customs+1] = {kind = "output", outputs = {outfile}, byproducts = {}, depends = {infile}, command = cmd, segments = {cmd}, dir = cur_dir(), workdir = nil, comment = nil}
     outs[#outs+1] = outfile
   end
-  set_var(outvar, join_list(outs))
+  if _prev_tr and _prev_tr ~= "" then set_var(outvar, _prev_tr .. ";" .. join_list(outs)) else set_var(outvar, join_list(outs)) end
 end)
 reg("qt5_create_translation", function(args)
   -- qt5_create_translation(qm_files ts_files... sources...): run lupdate then lrelease per ts.
   local outvar = args[1]
+  local _prev_ct = get_var(outvar)
   do local _fa = {outvar}; for i = 2, #args do for _, part in ipairs(list_of(tostring(args[i]))) do _fa[#_fa+1] = part end end; args = _fa end
   local lrelease = qt_tool_path({"Qt5_LRELEASE_EXECUTABLE", "QT_LRELEASE_EXECUTABLE"}, "lrelease")
   local lupdate = qt_tool_path({"Qt5_LUPDATE_EXECUTABLE", "QT_LUPDATE_EXECUTABLE"}, "lupdate")
@@ -6268,7 +6271,7 @@ reg("qt5_create_translation", function(args)
     customs[#customs+1] = {kind = "output", outputs = {qm}, byproducts = {ts}, depends = deps, command = cmd1, segments = {cmd1, cmd2}, dir = cur_dir(), workdir = nil, comment = nil}
     outs[#outs+1] = qm
   end
-  set_var(outvar, join_list(outs))
+  if _prev_ct and _prev_ct ~= "" then set_var(outvar, _prev_ct .. ";" .. join_list(outs)) else set_var(outvar, join_list(outs)) end
 end)
 
 reg("add_dependencies", function(args)
@@ -13079,7 +13082,7 @@ function repl_emit_files(srcdir, builddir)
         if _cls == "HEADER" then
           local _hp = src_abs(t, s)
           local _hd = read_all(_hp)
-          if _hd and _hd:find("Q_OBJECT", 1, true) then
+          if _hd and (_hd:find("Q_OBJECT", 1, true) or _hd:find("Q_GADGET", 1, true)) then
             local _stem2 = stem_of(basename(_hp))
             if not _seen_hdr2["moc:" .. _stem2] then
               _seen_hdr2["moc:" .. _stem2] = true
@@ -13108,7 +13111,7 @@ function repl_emit_files(srcdir, builddir)
                 local _kw, _sym = _ln:match("^%s*#%s*(ifdef)%s+(%S+)"), _ln:match("^%s*#%s*(ifdef)%s+(%S+)")
                 -- simpler: detect guard lines explicitly
                 local _guard = nil
-                if _ln:match("^%s*#%s*ifdef%s+__APPLE__") or _ln:match("^%s*#%s*ifdef%s+_WIN32") or _ln:match("^%s*#%s*ifdef%s+WIN32") then _guard = "skip" end
+                if _ln:match("^%s*#%s*ifdef%s+__APPLE__") or _ln:match("^%s*#%s*ifdef%s+_WIN32") or _ln:match("^%s*#%s*ifdef%s+WIN32") or _ln:match("^%s*#%s*ifdef%s+Q_OS_MAC") or _ln:match("^%s*#%s*ifdef%s+Q_OS_OSX") or _ln:match("^%s*#%s*ifdef%s+Q_OS_WIN") or _ln:match("^%s*#%s*ifdef%s+Q_OS_WIN32") then _guard = "skip" end
                 if _ln:match("^%s*#%s*endif") then
                   if _skip_depth > 0 then _skip_depth = _skip_depth - 1 end
                 elseif _guard == "skip" then
@@ -13126,6 +13129,13 @@ function repl_emit_files(srcdir, builddir)
             -- follows includes transitively (balance-slider.hpp is
             -- included only from adv-audio-control.hpp). Track a
             -- worklist of (file, data) pairs starting at the source.
+            -- Oracle AUTOMOC mocs only headers belonging to this
+            -- target: headers reached via the target source dir,
+            -- its own subdirs, or its include dirs that lie inside
+            -- the target source tree. Headers from linked targets
+            -- (drawpile shared/server/*.h reached from srvlib via
+            -- ../shared/...) belong to the linked target; moccing
+            -- them here duplicates symbols at link time.
             local _wl = {{f = sp, d = data}}
             local _wseen = {[sp] = true}
             while #_wl > 0 do
@@ -13133,10 +13143,54 @@ function repl_emit_files(srcdir, builddir)
               for _inc in _cur.d:gmatch('#include%s*"([^"]+)"') do
                 if (_inc:sub(-2) == ".h" or _inc:sub(-4) == ".hpp" or _inc:sub(-3) == ".hh" or _inc:sub(-4) == ".hxx") and not _seen_hdr2[_inc] then
                   _seen_hdr2[_inc] = true
+                  -- Resolve like the compiler: directory of the
+                  -- including file first, then the target source
+                  -- dir and binary dir (drawpile includes
+                  -- "dialogs/foo.h" from dialogs/foo.cpp via the
+                  -- desktop include dir), then target include
+                  -- directories. A wrong-directory-only probe
+                  -- misses those headers and skips their moc.
                   local _hpath = dirname(_cur.f) .. "/" .. _inc
                   local _hdata = read_all(_hpath)
+                  if not _hdata then
+                    for _, _cand in ipairs({t.dir_src .. "/" .. _inc, t.dir_bin .. "/" .. _inc}) do
+                      _hdata = read_all(_cand)
+                      if _hdata then _hpath = _cand; break end
+                    end
+                  end
+                  if not _hdata then
+                    local _incs = {}
+                    for _, _x in ipairs(t.includes_pub or {}) do _incs[#_incs+1] = tostring(_x) end
+                    for _, _x in ipairs(t.includes_priv or {}) do _incs[#_incs+1] = tostring(_x) end
+                    for _, _x in ipairs(t.includes_sys or {}) do _incs[#_incs+1] = tostring(_x) end
+                    for _, _d in ipairs(dir_stack) do
+                      for _, _x in ipairs(_d.includes or {}) do _incs[#_incs+1] = tostring(_x) end
+                    end
+                    for _, _base in ipairs(_incs) do
+                      local _cand = _base .. "/" .. _inc
+                      _hdata = read_all(_cand)
+                      if _hdata then _hpath = _cand; break end
+                    end
+                  end
                   if _hdata then
-                    if _hdata:find("Q_OBJECT", 1, true) then
+                    -- belongs-to-target gate: resolved header must
+                    -- lie under the target source dir after lexical
+                    -- normalisation (.. collapsed). The raw path
+                    -- src/client/../shared/... starts with the
+                    -- target prefix textually but escapes it once
+                    -- normalised; those headers belong to the
+                    -- linked target (drawpilenet), not this one.
+                    local _npath = _hpath:gsub("//+", "/")
+                    do
+                      local _parts = {}
+                      for _c in _npath:gmatch("[^/]+") do
+                        if _c == ".." then if #_parts > 0 then _parts[#_parts] = nil end
+                        elseif _c ~= "." then _parts[#_parts+1] = _c end
+                      end
+                      _npath = (_hpath:sub(1,1) == "/" and "/" or "") .. table.concat(_parts, "/")
+                    end
+                    local _belongs = _npath == t.dir_src or _npath:sub(1, #t.dir_src + 1) == t.dir_src .. "/"
+                    if _belongs and (_hdata:find("Q_OBJECT", 1, true) or _hdata:find("Q_GADGET", 1, true)) then
                       local _stem = stem_of(basename(_inc))
                       if not _seen_hdr2["moc:" .. _stem] then
                         _seen_hdr2["moc:" .. _stem] = true
