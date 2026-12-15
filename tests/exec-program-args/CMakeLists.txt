@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(epa C)
+set(_dst "${CMAKE_CURRENT_BINARY_DIR}/copied.txt")
+exec_program(${CMAKE_COMMAND} ARGS -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/in.txt ${_dst})
+if(NOT EXISTS ${_dst})
+  message(FATAL_ERROR "exec_program ARGS copy_if_different did not run: ${_dst} missing")
+endif()
+add_executable(epa main.c)

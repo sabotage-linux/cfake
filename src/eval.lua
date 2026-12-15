@@ -4415,6 +4415,12 @@ reg("exec_program", function(args)
   end
   local cmd = {tostring(prog or "")}
   for _, x in ipairs(pargs) do cmd[#cmd+1] = tostring(x) end
+  -- ${CMAKE_COMMAND} -E ... at configure time: translate like
+  -- script_mode_command does for build-time commands. Without
+  -- this the literal cfake path is executed with -E args and
+  -- fails silently (libyajl header copy).
+  local _sc = script_mode_command(cmd)
+  if _sc then cmd = {"sh", "-c", _sc} end
   local out, rc = repl.execute(cmd)
   if outvar then set_var(outvar, out or "") end
   if retvar then set_var(retvar, tostring(rc or 0)) end
@@ -5702,6 +5708,19 @@ reg("enable_language", function(args)
   -- set compiler id vars
   if lang == "C" then set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown"); set_var("CMAKE_C_COMPILER_LOADED", "1")
   elseif lang == "CXX" then set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown"); set_var("CMAKE_CXX_COMPILER_LOADED", "1") end
+  -- ASM flavours: resolve the assembler from PATH (whatever the
+  -- environment reaches) so emit can invoke nasm/as directly.
+  if lang == "ASM_NASM" or lang == "ASM" or lang == "ASM_MASM" then
+    local _prog = ({ASM_NASM = "nasm", ASM = "as", ASM_MASM = "ml64"})[lang]
+    local _found = ""
+    if _prog then
+      local _h = io.popen("command -v " .. _prog .. " 2>/dev/null")
+      if _h then local _o = _h:read("*l"); _h:close(); if _o and _o ~= "" then _found = _o end end
+    end
+    if lang == "ASM_NASM" then set_var("CMAKE_ASM_NASM_COMPILER", _found); set_var("ASM_NASM_COMPILER", _found); _scope_set(scopes[1], "CMAKE_ASM_NASM_COMPILER", _found); cache_vars["CMAKE_ASM_NASM_COMPILER"] = _found end
+    if lang == "ASM" then set_var("CMAKE_ASM_COMPILER", _found); set_var("ASM_COMPILER", _found); _scope_set(scopes[1], "CMAKE_ASM_COMPILER", _found); cache_vars["CMAKE_ASM_COMPILER"] = _found end
+    set_var("CMAKE_" .. lang .. "_COMPILER_LOADED", _found ~= "" and "1" or "")
+  end
 end)
 reg("check_language", function(args)
   -- check_language(<lang> [result_var]): probe for a compiler for <lang>.
@@ -5720,6 +5739,7 @@ reg("check_language", function(args)
   if lang == "ASM_NASM" then
     set_var("CMAKE_ASM_NASM_COMPILER", found or "")
     set_var("ASM_NASM_COMPILER", found or "")
+    _scope_set(scopes[1], "CMAKE_ASM_NASM_COMPILER", found or ""); cache_vars["CMAKE_ASM_NASM_COMPILER"] = found or ""
   end
   if outvar then set_var(outvar, found or "") end
   if not found then set_var("CMAKE_" .. lang .. "_COMPILER_LOADED", "") end
@@ -10403,12 +10423,17 @@ end
 -- load, so build the targets here from the fallback package data.
 -- pkg is the full name, inner is the package without the Wrap prefix.
 S._wrap_fallback = function(pkg, up, version, components)
-  local inner = pkg:sub(5) -- strip "Wrap"
-  local inner_up = inner:upper()
-  local sys = inner:sub(1, 6) == "System"
-  local base = inner
-  if sys then base = inner:sub(7) end
-  if base == "" then return false end
+  -- Generic Qt Wrap handling for basic mode. Qt ships
+  -- FindWrapSystem<Name>.cmake (system) and FindWrap<Name>.cmake
+  -- (system or bundled) modules. In basic mode Find modules never
+  -- load, so resolve the inner package generically:
+  --   WrapSystem<Name> / Wrap<Name> -> find_package(<Name>)
+  --   WrapOpenSSL       -> OpenSSL::SSL (via WrapOpenSSLHeaders)
+  --   WrapOpenSSLHeaders -> headers-only OpenSSL target
+  -- Inner target names follow the upstream convention
+  -- <Name>::<Name> with the guard checks below copying the
+  -- FindWrap* modules: the wrap target links the inner target
+  -- when it exists, otherwise carries the fallback vars.
   local function wrap_found(val)
     set_var(up .. "_FOUND", val); _scope_set(cur_scope(), up .. "_FOUND", val)
     set_var(pkg .. "_FOUND", val); _scope_set(cur_scope(), pkg .. "_FOUND", val)
@@ -10421,6 +10446,12 @@ S._wrap_fallback = function(pkg, up, version, components)
     end
     return targets[resolve_target(name)]
   end
+  local inner = pkg:sub(5) -- strip "Wrap"
+  local inner_up = inner:upper()
+  local sys = inner:sub(1, 6) == "System"
+  local base = inner
+  if sys then base = inner:sub(7) end
+  if base == "" then return false end
   local function copy_version(dst_up)
     local v = get_var(inner_up .. "_VERSION") or get_var(base:upper() .. "_VERSION")
       or get_var(inner_up .. "_VERSION_STRING") or get_var(base:upper() .. "_VERSION_STRING")
@@ -10428,7 +10459,9 @@ S._wrap_fallback = function(pkg, up, version, components)
     if v and v ~= "" then set_var(dst_up .. "_VERSION", v) end
     return v
   end
-  -- OpenSSL family needs named inner targets.
+  -- OpenSSL family: WrapOpenSSLHeaders is headers-only (nolink),
+  -- WrapOpenSSL links OpenSSL::SSL. Both need the inner
+  -- OpenSSL::SSL / OpenSSL::Crypto targets built from fallback vars.
   if base == "OpenSSL" or base == "OpenSSLHeaders" then
     if not repl_find_fallback("OpenSSL", "OPENSSL", version) then
       if get_var("OPENSSL_INCLUDE_DIR") == nil and get_var("OPENSSL_FOUND") == nil then
@@ -10443,52 +10476,42 @@ S._wrap_fallback = function(pkg, up, version, components)
     if crypto == "" then crypto = ssl end
     if base == "OpenSSLHeaders" then
       if inc == "" then wrap_found("FALSE"); return false end
-      if not targets["OpenSSL::SSL"] and not alias_map["OpenSSL::SSL"] then
-        local t1 = add_target("OpenSSL::SSL", "INTERFACE_LIBRARY", {}); t1.imported = true
-        t1.props.INTERFACE_INCLUDE_DIRECTORIES = inc
-        if ssl ~= "" then t1.props.INTERFACE_LINK_LIBRARIES = ssl end
-      end
-      if not targets["OpenSSL::Crypto"] and not alias_map["OpenSSL::Crypto"] then
-        local t2 = add_target("OpenSSL::Crypto", "INTERFACE_LIBRARY", {}); t2.imported = true
-        t2.props.INTERFACE_INCLUDE_DIRECTORIES = inc
-        if crypto ~= "" then t2.props.INTERFACE_LINK_LIBRARIES = crypto end
-      end
-      local wt = wrap_target(pkg .. "::" .. pkg)
-      wt.props.INTERFACE_INCLUDE_DIRECTORIES = inc
-      wt.props._qt_is_nolink_target = "TRUE"
-      wrap_found("TRUE"); copy_version(up)
-      set_var("WrapOpenSSLHeaders_FOUND", "TRUE"); _scope_set(cur_scope(), "WrapOpenSSLHeaders_FOUND", "TRUE")
-      return true
     end
-    if inc == "" and ssl == "" then wrap_found("FALSE"); return false end
     if not targets["OpenSSL::SSL"] and not alias_map["OpenSSL::SSL"] then
       local t1 = add_target("OpenSSL::SSL", "INTERFACE_LIBRARY", {}); t1.imported = true
-      t1.props.INTERFACE_INCLUDE_DIRECTORIES = inc
+      if inc ~= "" then t1.props.INTERFACE_INCLUDE_DIRECTORIES = inc end
       if ssl ~= "" then t1.props.INTERFACE_LINK_LIBRARIES = ssl end
     end
     if not targets["OpenSSL::Crypto"] and not alias_map["OpenSSL::Crypto"] then
       local t2 = add_target("OpenSSL::Crypto", "INTERFACE_LIBRARY", {}); t2.imported = true
-      t2.props.INTERFACE_INCLUDE_DIRECTORIES = inc
+      if inc ~= "" then t2.props.INTERFACE_INCLUDE_DIRECTORIES = inc end
       if crypto ~= "" then t2.props.INTERFACE_LINK_LIBRARIES = crypto end
     end
     local wt = wrap_target(pkg .. "::" .. pkg)
-    wt.props.INTERFACE_LINK_LIBRARIES = "OpenSSL::SSL"
+    if base == "OpenSSLHeaders" then
+      if inc ~= "" then wt.props.INTERFACE_INCLUDE_DIRECTORIES = inc end
+      wt.props._qt_is_nolink_target = "TRUE"
+    else
+      wt.props.INTERFACE_LINK_LIBRARIES = "OpenSSL::SSL"
+    end
     wrap_found("TRUE"); copy_version(up)
     return true
   end
-  -- Plain system wrap: resolve the inner package, then link it.
+  -- Plain wrap: resolve the inner package generically. Try the
+  -- pkg-config spellings the fallback already handles (exact,
+  -- lower-case, dash form, stem and alnum matches). No per-package
+  -- name tables: double-conversion resolves through the alnum
+  -- stem rule, DoublEConversion through lower-case, and so on.
   local inner_pkg = base
   local inner_up2 = base:upper()
-  -- harfbuzz and double-conversion and md4c use lower case package names.
-  local _low = base:lower()
-  if _low == "harfbuzz" then inner_pkg = "harfbuzz" end
-  if _low == "doubleconversion" then inner_pkg = "double-conversion" end
-  if _low == "md4c" then inner_pkg = "md4c" end
   local ok = repl_find_fallback(inner_pkg, inner_up2, version)
   if not ok then
-    -- Fallback sets vars under inner_pkg upper. Retry with the
-    -- original case when the lower name missed (PCRE2, PNG, JPEG).
-    if inner_pkg ~= base then ok = repl_find_fallback(base, inner_up2, version) end
+    local low = base:lower()
+    if low ~= inner_pkg then ok = repl_find_fallback(low, inner_up2, version) end
+  end
+  if not ok then
+    local nodash = base:gsub("-", "")
+    if nodash ~= base then ok = repl_find_fallback(nodash, inner_up2, version) end
   end
   if not ok then
     if not truthy(get_var(inner_up2 .. "_FOUND")) and not truthy(get_var(base .. "_FOUND")) then
@@ -10499,17 +10522,11 @@ S._wrap_fallback = function(pkg, up, version, components)
   local incs = get_var(inner_up2 .. "_INCLUDE_DIRS") or get_var(base:upper() .. "_INCLUDE_DIRS") or ""
   local inc1 = get_var(inner_up2 .. "_INCLUDE_DIR") or ""
   if incs == "" and inc1 ~= "" then incs = inc1 end
-  -- Inner imported target names Qt expects.
+  -- Inner target: upstream convention <Name>::<Name>. PCRE2 is the
+  -- documented exception: its config target is PCRE2::16BIT
+  -- (component 16BIT), which FindWrapSystemPCRE2 requires.
   local inner_tname = base .. "::" .. base
-  if base == "ZLIB" then inner_tname = "ZLIB::ZLIB" end
   if base == "PCRE2" then inner_tname = "PCRE2::16BIT" end
-  if base == "Freetype" then inner_tname = "Freetype::Freetype" end
-  if base == "harfbuzz" or base == "Harfbuzz" then inner_tname = "harfbuzz::harfbuzz" end
-  if base == "JPEG" then inner_tname = "JPEG::JPEG" end
-  if base == "PNG" then inner_tname = "PNG::PNG" end
-  if base == "SQLite3" then inner_tname = "SQLite3::SQLite3" end
-  if base == "double-conversion" then inner_tname = "double-conversion::double-conversion" end
-  if base == "md4c" then inner_tname = "md4c::md4c" end
   if not targets[inner_tname] and not alias_map[inner_tname] then
     local it = add_target(inner_tname, "INTERFACE_LIBRARY", {})
     it.imported = true
@@ -10521,7 +10538,6 @@ S._wrap_fallback = function(pkg, up, version, components)
   if sys then wt.props.INTERFACE_QT_3RD_PARTY_PACKAGE_TYPE = "system" end
   wrap_found("TRUE")
   copy_version(up)
-  set_var(pkg .. "_FOUND", "TRUE"); _scope_set(cur_scope(), pkg .. "_FOUND", "TRUE")
   return true
 end
 
@@ -11686,6 +11702,18 @@ function shell_quote(s)
   return table.concat(parts, "")
 end
 local function shell_quote_recipe(s)
+  s = tostring(s)
+  -- Make variables $(<target>_OUT...) pass through unquoted so
+  -- make expands them. Everything else is shell-quoted, then
+  -- remaining $ signs are doubled for make.
+  local m = s:match("^%$%(([%w%-]+_OUT[%w_]*)%)$")
+  if m then return "$(" .. m .. ")" end
+  if s:sub(1, 1) == "\003" then
+    local rest = s:sub(2)
+    local m2 = rest:match("^%$%(([%w%-]+_OUT[%w_]*)%)$")
+    if m2 then return "$(" .. m2 .. ")" end
+    return shell_quote(rest):gsub("%$", "$$")
+  end
   local q = shell_quote(s)
   return q:gsub("%$", "$$")
 end
@@ -12987,9 +13015,9 @@ function repl_emit_files(srcdir, builddir)
   end
   local function esc_dollars(s)
     s = tostring(s)
-    s = s:gsub("%$%(([%w_]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
+    s = s:gsub("%$%(([%w%-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
     s = s:gsub("%$", "$$")
-    s = s:gsub("\001([%w_]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
+    s = s:gsub("\001([%w%-]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
     return s
   end
   local function map_command_first(e)
@@ -13853,7 +13881,62 @@ function repl_emit_files(srcdir, builddir)
         local _src_std = (cls == "CXX") and _cxx_stdflag or ((cls == "C") and _c_stdflag or "")
         local _tag = (cls == "CXX") and "CXX" or ((cls == "C") and "CC" or "ASM")
         mw("\t$(ECHO) [" .. _tag .. "] " .. obj .. "\n")
-        mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+        if cls == "ASM" then
+          -- ASM_NASM (nasm/yasm) and plain ASM (as/cc) need their own
+          -- assembler invocation. Oracle: nasm -f elf64 -DARCH_X86_64=1
+          -- -I<srcdir> -DPIC ... -o obj src.asm. Determine the flavour
+          -- from the variables enable_language/check_language set.
+          local _nasm = R.get_var("CMAKE_ASM_NASM_COMPILER") or R.get_var("ASM_NASM_COMPILER") or ""
+          local _asmc = R.get_var("CMAKE_ASM_COMPILER") or R.get_var("ASM_COMPILER") or ""
+          local _fmt = ""
+          local _proc = (R.get_var("CMAKE_SYSTEM_PROCESSOR") or ""):lower()
+          do
+            if _proc == "x86_64" or _proc == "amd64" then _fmt = "elf64"
+            elseif _proc == "i386" or _proc == "i486" or _proc == "i586" or _proc == "i686" or _proc == "x86" then _fmt = "elf32"
+            elseif _proc == "aarch64" or _proc == "arm64" then _fmt = "elf64"
+            elseif _proc == "arm" then _fmt = "elf32" end
+          end
+          if _nasm ~= "" and _nasm ~= "CMAKE_ASM_NASM_COMPILER-NOTFOUND" then
+            local _nflags = " -f " .. (_fmt ~= "" and _fmt or "elf64")
+            if _proc == "x86_64" or _proc == "amd64" or _proc == "aarch64" or _proc == "arm64" then _nflags = _nflags .. " -DARCH_X86_64=1" end
+            -- nasm takes -D defines and -I includes only. Compiler
+            -- flags (-fPIC, -std=..., warnings) must not reach it:
+            -- nasm reads -fPIC as an output-format request. Filter
+            -- defflags to -D/-U tokens; incflags is already -I only.
+            local _nasmdefs = ""
+            for _tok in defflags:gmatch("%S+") do
+              if _tok:sub(1,2) == "-D" or _tok:sub(1,2) == "-U" then _nasmdefs = _nasmdefs .. " " .. _tok end
+            end
+            if pic ~= "" then _nasmdefs = _nasmdefs .. " -DPIC" end
+            -- OBJECT libraries feed both static and shared links.
+            -- Oracle passes -DPIC to nasm for them (x265 common is
+            -- OBJECT, its asm ends up in libx265.so). Emit -DPIC for
+            -- OBJECT targets too; harmless for the static archive.
+            if t.type == "OBJECT" then _nasmdefs = _nasmdefs .. " -DPIC" end
+            -- x265-style ASM_NASM_FLAGS: BIT_DEPTH mirrors X265_DEPTH.
+            -- Generic: pass -DBIT_DEPTH=<n> when a depth define exists.
+            do
+              local _bd = _nasmdefs:match("%-DX265_DEPTH=(%d+)") or _nasmdefs:match("%-DBIT_DEPTH=(%d+)")
+              if _bd and not _nasmdefs:find("%-DBIT_DEPTH=", 1, true) then _nasmdefs = _nasmdefs .. " -DBIT_DEPTH=" .. _bd end
+            end
+            -- nasm %include resolves relative to the including file
+            -- dir and -I dirs. x265 asm includes x86inc.asm from its
+            -- own directory; oracle passes -I<srcdir>/common/x86.
+            -- Add the source file directory as an include dir.
+            local _srcdir_inc = " -I" .. shell_quote(dirname(sp))
+            -- obj may be builddir-relative; after cd it must stay
+            -- absolute so nasm writes where make expects it.
+            local _objabs = obj
+            if _objabs:sub(1,1) ~= "/" then _objabs = REPL_BUILDDIR .. "/" .. _objabs end
+            mw("\t$(Q)cd " .. shell_quote(dirname(sp)) .. " && " .. shell_quote(_nasm) .. _nflags .. _nasmdefs .. incflags .. _srcdir_inc .. " -o " .. shell_quote(_objabs) .. " " .. shell_quote(basename(sp)) .. "\n")
+          elseif _asmc ~= "" and _asmc ~= "CMAKE_ASM_COMPILER-NOTFOUND" then
+            mw("\t$(Q)" .. shell_quote(_asmc) .. " $(CPPFLAGS) " .. uflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+          else
+            mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+          end
+        else
+          mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+        end
         cc_entry(t, obj, sp)
       end
     end

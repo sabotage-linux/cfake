@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.5)
+project(an C)
+enable_language(ASM_NASM)
+add_library(an STATIC a.asm)
+add_executable(anuse main.c)
+target_link_libraries(anuse PRIVATE an)
