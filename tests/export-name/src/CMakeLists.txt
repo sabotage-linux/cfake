@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5)
+project(en NONE)
+add_library(Vulkan-Headers INTERFACE)
+add_library(Vulkan::Headers ALIAS Vulkan-Headers)
+target_include_directories(Vulkan-Headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+set_target_properties(Vulkan-Headers PROPERTIES EXPORT_NAME "Headers")
+install(TARGETS Vulkan-Headers EXPORT VulkanHeadersConfig INCLUDES DESTINATION include)
+install(EXPORT VulkanHeadersConfig NAMESPACE "Vulkan::" DESTINATION share/cmake/VulkanHeaders)

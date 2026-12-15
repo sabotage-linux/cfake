@@ -11655,7 +11655,7 @@ end
 -- at emit time. add_custom_command(COMMAND $<TARGET_FILE:gen>) then works
 -- under cross because gen is the host binary path.
 -- Q6 (install EXPORT): install(EXPORT <set> DESTINATION <dir>) writes
--- <dir>/<set>Targets.cmake with plain add_library IMPORTED lines and
+-- <dir>/<set>.cmake with plain add_library IMPORTED lines and
 -- name-based INTERFACE flags. No absolute paths are baked in, so
 -- DESTDIR and cross builds keep working. Consumers include the file
 -- through their own <Pkg>Config.cmake in config mode.
@@ -14222,7 +14222,7 @@ function repl_emit_files(srcdir, builddir)
       iw("\t$(Q)echo \"install(SCRIPT " .. tostring(rec.script) .. ") skipped by cfake\" >&2\n")
     elseif rec.kind == "EXPORT_INSTALL" then
       local dest = rec.destination or "lib/cmake"
-      local fname = rec.file or (rec.export .. "Targets.cmake")
+      local fname = rec.file or (rec.export .. ".cmake")
       iw("\t$(Q)install -D -m 644 " .. builddir .. "/" .. fname .. " " .. dest_for(dest) .. "/" .. fname .. "\n")
     end
   end
@@ -14276,7 +14276,8 @@ function repl_emit_files(srcdir, builddir)
           elseif sx:find("/", 1, true) then _plain2[#_plain2+1] = sx
           else _plain2[#_plain2+1] = "-l" .. sx end
         end
-        _lines2[#_lines2+1] = "add_library(" .. _ns2 .. tn .. " " .. (_t.type == "EXECUTABLE" and "EXECUTABLE" or _t.type) .. " IMPORTED)\n"
+        local _ename2 = (_t.props and _t.props.EXPORT_NAME ~= nil and tostring(_t.props.EXPORT_NAME) ~= "") and tostring(_t.props.EXPORT_NAME) or tn
+        _lines2[#_lines2+1] = "add_library(" .. _ns2 .. _ename2 .. " " .. (_t.type == "EXECUTABLE" and "EXECUTABLE" or _t.type) .. " IMPORTED)\n"
         local _props2 = {}
         if _mod2 then _props2[#_props2+1] = 'INTERFACE_PKGCONFIG_MODULE "' .. _mod2 .. '"' end
         if #_plain2 > 0 then _props2[#_props2+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(_plain2, ";") .. '"' end
@@ -14289,7 +14290,7 @@ function repl_emit_files(srcdir, builddir)
           if not sx:find(REPL_BUILDDIR, 1, true) and not sx:find(REPL_SRCDIR, 1, true) then _incs2[#_incs2+1] = sx end
         end
         if #_incs2 > 0 then _props2[#_props2+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(_incs2, ";") .. '"' end
-        if #_props2 > 0 then _lines2[#_lines2+1] = "set_target_properties(" .. _ns2 .. tn .. " PROPERTIES " .. table.concat(_props2, " ") .. ")\n" end
+        if #_props2 > 0 then _lines2[#_lines2+1] = "set_target_properties(" .. _ns2 .. _ename2 .. " PROPERTIES " .. table.concat(_props2, " ") .. ")\n" end
       end
     end
     local _d2 = dirname(_ef)
@@ -14298,7 +14299,7 @@ function repl_emit_files(srcdir, builddir)
   end
   for _, ex in ipairs(R.exports or {}) do
     if not ex.name then goto continue_export end
-    local fname = ex.name .. "Targets.cmake"
+    local fname = ex.name .. ".cmake"
     local destdir = nil; local ns = ""; local file = fname
     for _, rec in ipairs(R.installs or {}) do
       if rec.kind == "EXPORT_INSTALL" and rec.export == ex.name then
@@ -14336,12 +14337,13 @@ function repl_emit_files(srcdir, builddir)
           end
           -- Define the imported target so config-mode consumers that
           -- include this file get usable targets. Flags stay name-based.
-          lines[#lines+1] = "add_library(" .. ns .. tn .. " " .. (t.type == "EXECUTABLE" and "EXECUTABLE" or t.type) .. " IMPORTED)\n"
+          local _ename = (t.props and t.props.EXPORT_NAME ~= nil and tostring(t.props.EXPORT_NAME) ~= "") and tostring(t.props.EXPORT_NAME) or tn
+          lines[#lines+1] = "add_library(" .. ns .. _ename .. " " .. (t.type == "EXECUTABLE" and "EXECUTABLE" or t.type) .. " IMPORTED)\n"
           local props = {}
           if mod then props[#props+1] = 'INTERFACE_PKGCONFIG_MODULE "' .. mod .. '"' end
           if #plainlibs > 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. '"' end
           if #incs > 0 then props[#props+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(incs, ";") .. '"' end
-          if #props > 0 then lines[#lines+1] = "set_target_properties(" .. ns .. tn .. " PROPERTIES " .. table.concat(props, " ") .. ")\n" end
+          if #props > 0 then lines[#lines+1] = "set_target_properties(" .. ns .. _ename .. " PROPERTIES " .. table.concat(props, " ") .. ")\n" end
         end
       end
       local f = assert(io.open(builddir .. "/" .. file, "w"))
