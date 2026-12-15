@@ -12390,6 +12390,14 @@ local function link_closure(t, seen_targets, out, outdirs)
     seen_targets.__segment_seen = {}
   end
   local _libs = {}
+  -- Plain -l flags from this target own link list must repeat after
+  -- the static segment repeats: a static archive pulled in late
+  -- (dolphin core -> State.cpp -> lzo) needs its provider again at
+  -- the end. Record direct plain flags in emission order; the
+  -- top-entry epilogue re-emits them after the segment repeats,
+  -- mirroring oracle which repeats -llzo2 after the second libcore.
+  seen_targets.__plain_flags = seen_targets.__plain_flags or {}
+  if not seen_targets.__plain_seen then seen_targets.__plain_seen = {} end
   for _, lib in ipairs(t.link_libs or {}) do
     local s0 = tostring(lib)
     if s0:find("$<", 1, true) then
@@ -12456,9 +12464,14 @@ local function link_closure(t, seen_targets, out, outdirs)
     else
       local e = expand_all(lo, t.name)
       if e ~= "" then
-        if e:find(";", 1, true) then for item in e:gmatch("[^;]+") do out[#out+1] = item end
-        elseif e:sub(1,2) == "-l" or e:sub(1,1) == "-" or e:sub(1,1) == "$" or e:find("/", 1, true) or e:find("%.", 1, true) then out[#out+1] = e
-        else out[#out+1] = "-l" .. e end
+        local _is_plain = false
+        if e:find(";", 1, true) then for item in e:gmatch("[^;]+") do out[#out+1] = item; if item:sub(1,2) == "-l" then _is_plain = item end end
+        elseif e:sub(1,2) == "-l" or e:sub(1,1) == "-" or e:sub(1,1) == "$" or e:find("/", 1, true) or e:find("%.", 1, true) then out[#out+1] = e; _is_plain = e
+        else out[#out+1] = "-l" .. e; _is_plain = "-l" .. e end
+        if _is_plain and not seen_targets.__plain_seen[_is_plain] then
+          seen_targets.__plain_seen[_is_plain] = true
+          seen_targets.__plain_flags[#seen_targets.__plain_flags+1] = _is_plain
+        end
       end
     end
   end
@@ -12491,6 +12504,10 @@ local function link_closure(t, seen_targets, out, outdirs)
         if (_in_out[tok] or 0) < 4 then out[#out+1] = tok; _in_out[tok] = (_in_out[tok] or 0) + 1; _need = true end
       end
     end
+    -- Trailing plain -l providers for archives pulled in by the
+    -- repeats above (dolphin: -llzo2 after the final libcore).
+    -- Emit each distinct plain flag once at the very end.
+    for _, _pf in ipairs(seen_targets.__plain_flags or {}) do out[#out+1] = _pf end
   end
   return out
 end
