@@ -2137,6 +2137,18 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     /* -DNAME="a;b" quoted values keep their quotes in argv? shell strips them; cmake -D values from add_custom_command retain quotes as part of value in upstream? Real cmake strips surrounding quotes from -D value? LLVM passes "-DNAMES=\"LLVM;CLANG\"" intending value LLVM;CLANG. Strip one surrounding quote pair if present. */
     static char qbuf[2048];
     if (val[0] == '"' && strlen(val) >= 2 && val[strlen(val)-1] == '"') { snprintf(qbuf, sizeof qbuf, "%s", val+1); qbuf[strlen(qbuf)-1] = 0; val = qbuf; }
+    /* -DNAME:TYPE=value form (mono btls: -DBTLS_ROOT:PATH=/x,
+       -DCMAKE_INSTALL_PREFIX:PATH=): type sits between name and
+       '='. Strip it from the name. The old suffix strip below only
+       handled name=value:TYPE and truncated PATH values at the
+       last colon, yielding empty. Both forms must work. */
+    {
+      char *tc2 = strchr(name, ':');
+      if (tc2 && tc2[1]) {
+        const char *types[] = {"BOOL","STRING","PATH","FILEPATH","NUMBER","INTERNAL",0};
+        for (int t = 0; types[t]; t++) if (strcmp(tc2 + 1, types[t]) == 0) { *tc2 = 0; break; }
+      }
+    }
     /* strip :TYPE suffix from value if present: name=val:BOOL -> val */
     static char vbuf[2048]; snprintf(vbuf, sizeof vbuf, "%s", val);
     char *colon = strrchr(vbuf, ':');

@@ -60,7 +60,10 @@ int main(int argc, char **argv) {
   int list_mode = 0;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
-    if (strncmp(a, "-D", 2) == 0 && a[2]) {
+    if (strcmp(a, "-D") == 0 && i + 1 < argc) {
+      /* separate-arg form: -D NAME=VALUE (mono btls Makefile.am) */
+      if (ndef < 510) defines[ndef++] = argv[++i];
+    } else if (strncmp(a, "-D", 2) == 0 && a[2]) {
       if (ndef < 510) defines[ndef++] = (char *)a + 2;
     } else if (strcmp(a, "-S") == 0 && i + 1 < argc) srcdir_arg = argv[++i];
     else if (strncmp(a, "-S", 2) == 0 && a[2]) srcdir_arg = a + 2;

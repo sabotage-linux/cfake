@@ -5782,8 +5782,20 @@ reg("enable_language", function(args)
       local _h = io.popen("command -v " .. _prog .. " 2>/dev/null")
       if _h then local _o = _h:read("*l"); _h:close(); if _o and _o ~= "" then _found = _o end end
     end
-    if lang == "ASM_NASM" then set_var("CMAKE_ASM_NASM_COMPILER", _found); set_var("ASM_NASM_COMPILER", _found); _scope_set(scopes[1], "CMAKE_ASM_NASM_COMPILER", _found); cache_vars["CMAKE_ASM_NASM_COMPILER"] = _found end
-    if lang == "ASM" then set_var("CMAKE_ASM_COMPILER", _found); set_var("ASM_COMPILER", _found); _scope_set(scopes[1], "CMAKE_ASM_COMPILER", _found); cache_vars["CMAKE_ASM_COMPILER"] = _found end
+    -- Preset wins: mono/btls sets CMAKE_ASM_COMPILER=${CMAKE_C_COMPILER}
+    -- before enable_language(ASM), because plain GAS .S files need the
+    -- C preprocessor. Oracle keeps the preset (cc) and drives it with
+    -- -D/-I/-Wa flags. Only probe PATH when unset.
+    if lang == "ASM_NASM" then
+      local _preset = get_var("CMAKE_ASM_NASM_COMPILER") or ""
+      if _preset == "" then _scope_set(scopes[1], "CMAKE_ASM_NASM_COMPILER", _found); cache_vars["CMAKE_ASM_NASM_COMPILER"] = _found end
+      set_var("ASM_NASM_COMPILER", get_var("CMAKE_ASM_NASM_COMPILER") or _found)
+    end
+    if lang == "ASM" then
+      local _preset = get_var("CMAKE_ASM_COMPILER") or ""
+      if _preset == "" then _scope_set(scopes[1], "CMAKE_ASM_COMPILER", _found); cache_vars["CMAKE_ASM_COMPILER"] = _found end
+      set_var("ASM_COMPILER", get_var("CMAKE_ASM_COMPILER") or _found)
+    end
     set_var("CMAKE_" .. lang .. "_COMPILER_LOADED", _found ~= "" and "1" or "")
   end
 end)
@@ -6065,11 +6077,19 @@ reg("add_custom_command", function(args)
     if #curseg > 0 then segments[#segments+1] = curseg end
     if #segments == 0 then segments = {command} end
   end
+  -- Preserve per-arg quoted flags for quoted-empty emission
+  -- (boringssl perlasm '' flavor arg). Handler ctx is the dispatch
+  -- node (transpiled: file/line only) or the real node (interpreted).
+  -- Transpiled quoted empties arrive as {} tables in flat args and
+  -- are tagged below from the flat shape instead.
+  local _cqf = nil
+  if ctx and ctx._qflags then _cqf = ctx._qflags
+  elseif ctx and ctx.qflags then _cqf = ctx.qflags end
   if target_mode then
-    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir}
+    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir, _qflags = _cqf}
   else
     if main_dep then depends[#depends+1] = main_dep end
-    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment}
+    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment, _qflags = _cqf}
   end
 end)
 
@@ -8868,15 +8888,16 @@ local function _ts_cond_marked(tbl, file, line)
 end
 local function _ts_dispatch(cmd, tbl, file, line, orig)
   local flat = {}
+  local _flat_q = {}
   for _, it in ipairs(tbl) do
     if type(it) == "table" and rawget(it, "__quoted") then
-      flat[#flat+1] = it[1]
+      flat[#flat+1] = it[1]; _flat_q[#flat] = true
     elseif type(it) == "table" and rawget(it, "__rope") == true then
-      flat[#flat+1] = it
+      flat[#flat+1] = it; _flat_q[#flat] = false
     elseif type(it) == "table" then
-      for _, v in ipairs(it) do flat[#flat+1] = v end
+      for _, v in ipairs(it) do flat[#flat+1] = v; _flat_q[#flat] = false end
     else
-      flat[#flat+1] = it
+      flat[#flat+1] = it; _flat_q[#flat] = false
     end
   end
   -- drop empties from unquoted only? Executor keeps pieces from split;
@@ -8897,7 +8918,7 @@ local function _ts_dispatch(cmd, tbl, file, line, orig)
     if type(flat[_fi]) == "userdata" and repl.th_flat then flat[_fi] = repl.th_flat(flat[_fi]) end
   end
   S._prof_counts.cmds = S._prof_counts.cmds + 1
-  S._cur_node = {file = file, line = line, orig = orig}
+  S._cur_node = {file = file, line = line, orig = orig, _qflags = _flat_q}
   if not commands[cmd] and not functions[cmd] then
     local _base = nil
     if cmd:sub(-6) == "__prev" then _base = cmd:sub(1, -7)
@@ -10334,6 +10355,17 @@ local function enter_subdir(src_sub, bin_rel)
     return "/" .. table.concat(parts, "/")
   end
   bin_dir = norm(bin_dir); src_dir = norm(src_dir)
+  -- Re-entering the same (src,bin) pair is a script bug that oracle
+  -- also loops on, but cfake must fail cleanly instead of recursing
+  -- until C stack overflow (mono btls: BTLS_ROOT env-unset made
+  -- add_subdirectory("" boringssl) resolve to the btls dir itself
+  -- with bin nesting boringssl/boringssl/...). Detect the exact
+  -- self-recursion: same src+bin already on the dir stack.
+  for _, _d in ipairs(dir_stack) do
+    if _d.src == src_dir then
+      error("add_subdirectory: recursive entry of source dir " .. src_dir .. " (bin " .. bin_dir .. ")", 0)
+    end
+  end
   mkdir_p2(bin_dir)
   subdirs[#subdirs+1] = bin_dir
   -- new scope: chained child (cmake directory scope inheritance)
@@ -11896,6 +11928,17 @@ function shell_quote(s)
   if #parts == 0 then return "''" end
   return table.concat(parts, "")
 end
+-- Multi-word tool commands ("ccache gcc", "gcc -m32") split into
+-- words; single-word paths quote normally.
+S.shell_quote_cmd = function(s)
+  s = tostring(s)
+  if s:find("[ \t]") then
+    local _parts = {}
+    for _w in s:gmatch("%S+") do _parts[#_parts+1] = shell_quote(_w) end
+    return table.concat(_parts, " ")
+  end
+  return shell_quote(s)
+end
 local function shell_quote_recipe(s)
   s = tostring(s)
   -- Make variables $(<target>_OUT...) pass through unquoted so
@@ -13430,8 +13473,18 @@ function repl_emit_files(srcdir, builddir)
       end
       for _, _cd in ipairs(command_target_dep(c)) do deps[#deps+1] = _cd end
       mw(table.concat(outs, " ") .. ": " .. table.concat(deps, " ") .. "\n")
-      local wd = c.workdir and ("cd " .. shell_quote(c.workdir) .. " && ") or ""
-      if not c.workdir and outs[1] then
+      -- WORKING_DIRECTORY resolves relative to the current binary
+      -- dir (oracle). "." and "./" mean that dir itself. Strip a
+      -- trailing slash so cd target joins cleanly.
+      local _wdraw = c.workdir
+      if _wdraw then
+        _wdraw = expand_all(tostring(_wdraw), nil)
+        _wdraw = _wdraw:gsub("/+$", "")
+        if _wdraw == "." then _wdraw = (c.dir and c.dir.bin) or builddir
+        elseif _wdraw:sub(1,1) ~= "/" then _wdraw = ((c.dir and c.dir.bin) or builddir) .. "/" .. _wdraw end
+      end
+      local wd = _wdraw and ("cd " .. shell_quote(_wdraw) .. " && ") or ""
+      if not _wdraw and outs[1] then
         -- Oracle runs custom commands with cwd = the current binary
         -- directory and creates every OUTPUT directory first.
         -- cfake historically cd'ed into the first OUTPUT dir, which
@@ -13463,7 +13516,7 @@ function repl_emit_files(srcdir, builddir)
         local segcmds = {}
         local segs = c.segments
         if not segs or #segs == 0 then segs = (c.command and #c.command > 0) and {c.command} or {} end
-        for _, seg in ipairs(segs) do
+        for _seg_i, seg in ipairs(segs) do
           local sc = script_mode_command(seg)
           if sc then
             segcmds[#segcmds+1] = sc
@@ -13471,10 +13524,23 @@ function repl_emit_files(srcdir, builddir)
             local parts = {}
             if tostring(seg[2] or "") == "ARGS" and (tostring(seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(seg[1] or ""):match("/cfake$") or tostring(seg[1] or "") == "cfake" or tostring(seg[1] or "") == "cmake") then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
             local _first = true
-            for _, a in ipairs(seg) do
+            local _segq = nil
+            for _ai, a in ipairs(seg) do
               local _e = expand_all(tostring(a), nil)
               if _first then _e = map_command_first(_e); _first = false end
-              if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then
+              -- Quoted empty args ("") are real empty words. Unquoted
+              -- empty expansions (${empty}) drop. Raw arg text ""
+              -- means a quoted empty token; _cqf is the fallback for
+              -- computed empties. BoringSSL perlasm flavor arg.
+              if _e == "" and (tostring(a) == "" or (_segq and _segq[_ai])) then _e = "\001QEMPTY\001" end
+              if _e == "\001QEMPTY\001" then
+                -- Oracle drops empty expansions in COMMAND (empty
+                -- PERLASM_FLAGS vanishes; perl sees elf sha512).
+                -- A literal "" in source is indistinguishable here
+                -- after expansion, so drop like oracle. The perl
+                -- flavor-arg probe showed '' shifts $output and
+                -- breaks boringssl sha512 generation.
+              elseif _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then
                 parts[#parts+1] = _e
               elseif _e:sub(1,1) == "\003" then
                 parts[#parts+1] = _e:sub(2)
@@ -14320,9 +14386,24 @@ function repl_emit_files(srcdir, builddir)
             -- absolute so nasm writes where make expects it.
             local _objabs = obj
             if _objabs:sub(1,1) ~= "/" then _objabs = REPL_BUILDDIR .. "/" .. _objabs end
-            mw("\t$(Q)cd " .. shell_quote(dirname(sp)) .. " && " .. shell_quote(_nasm) .. _nflags .. _nasmdefs .. incflags .. _srcdir_inc .. " -o " .. shell_quote(_objabs) .. " " .. shell_quote(basename(sp)) .. "\n")
+            mw("\t$(Q)cd " .. shell_quote(dirname(sp)) .. " && " .. S.shell_quote_cmd(_nasm) .. _nflags .. _nasmdefs .. incflags .. _srcdir_inc .. " -o " .. shell_quote(_objabs) .. " " .. shell_quote(basename(sp)) .. "\n")
           elseif _asmc ~= "" and _asmc ~= "CMAKE_ASM_COMPILER-NOTFOUND" then
-            mw("\t$(Q)" .. shell_quote(_asmc) .. " $(CPPFLAGS) " .. uflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+            -- Plain ASM driven by the C compiler (mono/btls preset,
+            -- boringssl .S): oracle uses cc with ASM_DEFINES,
+            -- ASM_INCLUDES and ASM_FLAGS only. CFLAGS/CXXFLAGS would
+            -- add -std/-W flags the assembler driver rejects only in
+            -- part, and bare `as` rejects -D outright. Emit cc form
+            -- when the assembler is a C compiler, bare-as form with
+            -- -Wa translations when it is literally `as`.
+            local _asmflags_live = R.get_var("CMAKE_ASM_FLAGS") or ""
+            local _is_cc = (_asmc == (R.get_var("CMAKE_C_COMPILER") or "")) or (_asmc == ((S.tc and S.tc.CC) or "")) or (_asmc:match("gcc$") ~= nil) or (_asmc:match("/cc$") ~= nil) or (_asmc:match("/gcc$") ~= nil)
+            if _is_cc then
+              local _aflags = ""
+              if _asmflags_live ~= "" then _aflags = " " .. _asmflags_live end
+              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. defflags .. incflags .. _aflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+            else
+              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. " $(CPPFLAGS) " .. uflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+            end
           else
             mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
           end
