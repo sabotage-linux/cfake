@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+project(qgp C CXX)
+find_package(Qt5Gui QUIET)
+add_executable(qgp m.cpp)
+target_link_libraries(qgp PRIVATE Qt5::GuiPrivate)

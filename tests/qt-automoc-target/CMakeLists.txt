@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.5)
+project(qat CXX)
+find_package(Qt5Widgets REQUIRED)
+add_executable(qat main.cpp wdg.hpp)
+set_target_properties(qat PROPERTIES AUTOMOC ON)
+target_link_libraries(qat PRIVATE Qt5::Widgets)

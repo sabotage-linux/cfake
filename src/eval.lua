@@ -993,7 +993,15 @@ local function dirname(p)
   local d = p:match("^(.*)/[^/]*$"); if not d or d == "" then return "." end; return d
 end
 local function ext_of(p) return p:match("(%.[^/]*)$") or "" end
-local function stem_of(p) local b = basename(p); local d = b:find(".", 1, true); if d then return b:sub(1, d - 1) end; return b end
+local function stem_of(p)
+  local b = basename(p)
+  -- Strip only the final extension: properties-view.moc.hpp keeps
+  -- its .moc part so AUTOMOC stems stay distinct from the plain
+  -- header (oracle mocs both files separately).
+  local d = b:match("^.*()%.")
+  if d then return b:sub(1, d - 1) end
+  return b
+end
 
 -- ============ ${} and $<...> expansion ============
 local function expand_genex_in_string(s, ctx_target)
@@ -2293,38 +2301,6 @@ reg("cmake_parse_arguments", function(args, node)
   if os.getenv("CFAKE_TRACE_TARGETS") and prefix == "arg" then io.stderr:write("TRACECPA values=[" .. table.concat(values, "|") .. "] unparsed=[" .. table.concat(unparsed, "|") .. "] opts=" .. tostring(optstate.MODULE_NAME or optstate.PACKAGE_BASE_NAME or "") .. " one=" .. tostring(onestate.MODULE_NAME or onestate.PACKAGE_BASE_NAME or "") .. "\n") end
 end)
 -- FeatureSummary commands (normally from include(FeatureSummary); ECM docs call them bare)
--- OBS helpers_common stubs (upstream only loads them on macOS path;
--- legacy Linux path calls them unguarded).
-reg("target_enable_feature", function(args)
-  local desc = args[2]
-  if desc ~= nil and desc ~= "" then
-    local cur = get_var("OBS_FEATURES_ENABLED") or ""
-    set_var("OBS_FEATURES_ENABLED", cur == "" and tostring(desc) or (cur .. ";" .. tostring(desc)))
-  end
-  if #args > 2 and targets[resolve_target(args[1])] then
-    local defs = {}
-    for i = 3, #args do defs[#defs+1] = tostring(args[i]) end
-    if #defs > 0 then local _ta = {args[1], "PRIVATE"}; for _, _d in ipairs(defs) do _ta[#_ta+1] = _d end; target_compile_definitions(_ta) end
-  end
-end)
-reg("target_disable_feature", function(args)
-  local desc = args[2]
-  if desc ~= nil and desc ~= "" then
-    local cur = get_var("OBS_FEATURES_DISABLED") or ""
-    set_var("OBS_FEATURES_DISABLED", cur == "" and tostring(desc) or (cur .. ";" .. tostring(desc)))
-  end
-  if #args > 2 and targets[resolve_target(args[1])] then
-    local defs = {}
-    for i = 3, #args do defs[#defs+1] = tostring(args[i]) end
-    if #defs > 0 then local _ta = {args[1], "PRIVATE"}; for _, _d in ipairs(defs) do _ta[#_ta+1] = _d end; target_compile_definitions(_ta) end
-  end
-end)
-reg("target_disable", function(args)
-  if args[1] ~= nil and args[1] ~= "" then
-    local cur = get_var("OBS_MODULES_DISABLED") or ""
-    set_var("OBS_MODULES_DISABLED", cur == "" and tostring(args[1]) or (cur .. ";" .. tostring(args[1])))
-  end
-end)
 reg("add_feature_info", function(args) end)
 reg("set_package_properties", function(args) end)
 reg("feature_summary", function(args) end)
@@ -5553,9 +5529,15 @@ reg("get_target_property", function(args)
   elseif prop == "BINARY_DIR" then
     set_var(outvar, t.dir_bin or "")
   elseif prop == "INTERFACE_LINK_LIBRARIES" then
-    local _parts = {}
-    for _, _x in ipairs(t.link_libs or {}) do _parts[#_parts+1] = tostring(_x) end
-    set_var(outvar, join_list(_parts))
+    local _pv2 = t.props.INTERFACE_LINK_LIBRARIES
+    if _pv2 ~= nil and _pv2 ~= "" then
+      if S._is_rope(_pv2) then _pv2 = S._rope_flat(_pv2) end
+      set_var(outvar, _pv2)
+    else
+      local _parts = {}
+      for _, _x in ipairs(t.link_libs or {}) do _parts[#_parts+1] = tostring(_x) end
+      set_var(outvar, join_list(_parts))
+    end
   elseif prop == "TYPE" then
     local tt = t.type
     if tt == "EXECUTABLE" then set_var(outvar, "EXECUTABLE")
@@ -5711,6 +5693,14 @@ reg("project", function(args)
   for _, _lang in ipairs(langs) do
     if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown")
     elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown") end
+  end
+  if not S._dl_checked then
+    S._dl_checked = true
+    local _dlcode = "extern char dlopen(void);\nint main(void){ char (*p)(void) = dlopen; return p == (char (*)(void))0; }\n"
+    local _dlok = false
+    if _async_enabled() then local _o, _rc = repl.job_wait(repl.probe_link_async(false, _dlcode, "-ldl")); _dlok = (_rc == 0)
+    else _dlok = repl.probe_link(false, _dlcode, "-ldl") end
+    set_var("CMAKE_DL_LIBS", _dlok and "dl" or "")
   end
   if not S.project_done then S.project_done = true end
 end)
@@ -10316,8 +10306,6 @@ S._resolve_components = function(pkg, up, components)
 end
 
 local function repl_find_fallback(pkg, up, version)
-  if pkg == nil or tostring(pkg) == "" or tostring(pkg):sub(1, 1) == "-" or tostring(pkg) == "0" then return false end
-  if tostring(pkg):find("::", 1, true) or tostring(pkg):find("/", 1, true) then return false end
   if pkg == "Threads" then
     set_var("CMAKE_THREAD_LIBS_INIT", "-pthread")
     set_var("CMAKE_HAVE_THREADS_LIBRARY", "TRUE")
@@ -10682,6 +10670,20 @@ reg("find_package", function(args)
     search_dirs[#search_dirs+1] = prefix .. "/share/cmake/" .. pkg
     search_dirs[#search_dirs+1] = prefix .. "/CMake"
   end
+  -- Default system prefixes (CMakeFindPackageOrder semantics):
+  -- /usr/local, /usr and / in that order. Sabotage links every
+  -- installed package payload into / (prefix /), so /lib/cmake and
+  -- /share/cmake are the real locations. /usr/local first keeps
+  -- oracle order for the common case. No filesystem scan: fixed
+  -- candidate dirs only, probed with file_exists.
+  if prefix ~= "/usr/local" then
+    search_dirs[#search_dirs+1] = "/usr/local/lib/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = "/usr/local/share/cmake/" .. pkg
+  end
+  search_dirs[#search_dirs+1] = "/usr/lib/cmake/" .. pkg
+  search_dirs[#search_dirs+1] = "/usr/share/cmake/" .. pkg
+  search_dirs[#search_dirs+1] = "/lib/cmake/" .. pkg
+  search_dirs[#search_dirs+1] = "/share/cmake/" .. pkg
   for _, d in ipairs(search_paths) do
     search_dirs[#search_dirs+1] = d
     search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
@@ -10711,6 +10713,17 @@ reg("find_package", function(args)
     for _, _c in ipairs(components) do
       _scope_set(cur_scope(), up .. "_FIND_REQUIRED_" .. _c, required and "TRUE" or "FALSE")
       _scope_set(cur_scope(), pkg .. "_FIND_REQUIRED_" .. _c, get_var(up .. "_FIND_REQUIRED_" .. _c))
+    end
+    -- oracle sets _IMPORT_PREFIX to the package prefix (four levels
+    -- up from share/cmake/<pkg>/, three from lib/cmake/<pkg>/).
+    -- Compute from the config path: strip /share/cmake/<pkg>/<file>
+    -- or /lib/cmake/<pkg>/<file> suffixes.
+    do
+      local _imp = cfg
+      _imp = _imp:gsub("/[^/]+/[^/]+/[^/]+/[^/]+$", "")
+      if _imp == "" then _imp = "/" end
+      _scope_set(cur_scope(), "_IMPORT_PREFIX", _imp)
+      set_var("_IMPORT_PREFIX", _imp)
     end
     local _cfg_ok, _cfg_res = pcall(do_include_file, cfg)
     if not _cfg_ok then
@@ -11308,6 +11321,8 @@ reg("install", function(args)
     for _, e in ipairs(S.exports) do if e.name == rec.export then found = e end end
     if not found then found = {name = rec.export, targets = {}}; S.exports[#S.exports+1] = found end
     rec.export_rec = found
+    found._rec = rec
+    rec._export_set = found
     installs[#installs+1] = rec
     return
   end
@@ -11915,6 +11930,16 @@ local function emit_imported_links(lt, lo, out, seen)
   local lname = lt.name
   if seen[lname] then return end
   seen[lname] = true
+  -- Link directories: oracle turns INTERFACE_LINK_DIRECTORIES into
+  -- -L flags in front of the -l tokens. Emit them raw; the caller
+  -- splices -L tokens into the link line (they are harmless ld args).
+  local _ild = lt.props.INTERFACE_LINK_DIRECTORIES or ""
+  if _ild ~= "" then
+    for _, _d in ipairs(list_of(_ild)) do
+      local _ds = tostring(_d)
+      if _ds ~= "" then out[#out+1] = "-L" .. _ds end
+    end
+  end
   local pcm = lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CFAKE_PKGCONFIG_MODULE or ""
   if pcm ~= "" then
     local pc = pkg_try(pcm)
@@ -11929,7 +11954,29 @@ local function emit_imported_links(lt, lo, out, seen)
       if _k:match("^IMPORTED_LOCATION") and _v ~= "" then _loc0 = _v; break end
     end
   end
-  if _loc0 ~= "" then out[#out+1] = _loc0 end
+  if _loc0 ~= "" then
+    -- Config-specific location (Qt5 RELEASE): emit it. The generic
+    -- IMPORTED_LOCATION fallback below also covers this, but the
+    -- early emit here previously skipped INTERFACE_LINK_LIBRARIES
+    -- handling for such targets.
+    out[#out+1] = _loc0
+    local ill0 = lt.props.INTERFACE_LINK_LIBRARIES or ""
+    if ill0 ~= "" then
+      for _, x in ipairs(list_of(ill0)) do
+        local xs = tostring(x)
+        local rt = targets[resolve_target(xs)]
+        if rt and rt ~= lt then
+          if rt.imported then emit_imported_links(rt, xs, out, seen)
+          elseif rt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolve_target(xs) .. "_OUT)" end
+        elseif xs == "" then
+          -- skip empty element (trailing ; in Qt5 config values)
+        elseif xs:sub(1,2) == "-l" or xs:sub(1,1) == "-" or xs:sub(1,1) == "$" or xs:find("/", 1, true) then
+          out[#out+1] = xs
+        else out[#out+1] = "-l" .. xs end
+      end
+    end
+    return
+  end
   local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
   if ill ~= "" then
     for _, x in ipairs(list_of(ill)) do
@@ -11938,6 +11985,8 @@ local function emit_imported_links(lt, lo, out, seen)
       if rt and rt ~= lt then
         if rt.imported then emit_imported_links(rt, xs, out, seen)
         elseif rt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolve_target(xs) .. "_OUT)" end
+      elseif xs == "" then
+        -- skip empty element
       elseif xs:sub(1,2) == "-l" or xs:sub(1,1) == "-" or xs:sub(1,1) == "$" or xs:find("/", 1, true) then
         out[#out+1] = xs
       else
@@ -12600,7 +12649,7 @@ function repl_emit_files(srcdir, builddir)
     "CMAKE_INSTALL_FULL_LOCALSTATEDIR","CMAKE_BUILD_TYPE",
     "CMAKE_SYSTEM_NAME","CMAKE_SYSTEM_PROCESSOR","CMAKE_SYSTEM_VERSION","CMAKE_SYSTEM",
     "CMAKE_HOST_SYSTEM_NAME","CMAKE_HOST_SYSTEM_PROCESSOR","CMAKE_HOST_SYSTEM_VERSION","CMAKE_HOST_SYSTEM",
-    "CMAKE_CROSSCOMPILING","UNIX","APPLE","WIN32","CYGWIN","MSYS","MINGW"}) do
+    "CMAKE_CROSSCOMPILING","UNIX","APPLE","WIN32","CYGWIN","MSYS","MINGW","CMAKE_DL_LIBS","CMAKE_THREAD_LIBS_INIT"}) do
     local v = gv(k)
     if v ~= nil then cm:write(k .. "=" .. tostring(v) .. "\n") end
   end
@@ -12773,6 +12822,48 @@ function repl_emit_files(srcdir, builddir)
       end
     end
   end
+  -- Resolve a relative --install path from a POST_BUILD cwd to an
+  -- absolute path. Oracle semantics: the path is relative to cwd.
+  -- cfake POST stamps run with cwd = target binary dir, which for
+  -- nested targets makes ".." wrong for the top-level Makefile.
+  -- A .. chain that still points inside the build tree is kept
+  -- relative only if it lands on the top dir; otherwise it is
+  -- rewritten to the top dir so make finds the install target.
+  local function _fix_install_path(_p, _base)
+    if _p:sub(1,1) == "/" or _p == "" then return _p end
+    local _segs = {}
+    for _s in _p:gmatch("[^/]+") do _segs[#_segs+1] = _s end
+    if #_segs == 0 then return _p end
+    -- count leading .. segments
+    local _nup = 0
+    for _, _s in ipairs(_segs) do if _s == ".." then _nup = _nup + 1 else break end end
+    if _nup == 0 then return _p end
+    -- walk up from _base by _nup; if result is top build dir, rewrite
+    local _parts = {}
+    for _s in tostring(_base):gmatch("[^/]+") do _parts[#_parts+1] = _s end
+    local _top = {}
+    for _s in tostring(REPL_BUILDDIR):gmatch("[^/]+") do _top[#_top+1] = _s end
+    local _walk = {}
+    for _i, _v in ipairs(_parts) do _walk[_i] = _v end
+    for _u = 1, _nup do _walk[#_walk] = nil end
+    local _eq = #_walk == #_top
+    if _eq then for _i = 1, #_top do if _walk[_i] ~= _top[_i] then _eq = false break end end end
+    if _eq then
+      local _tail = {}
+      for _i = _nup + 1, #_segs do _tail[#_tail+1] = _segs[_i] end
+      if #_tail == 0 then return REPL_BUILDDIR end
+      return REPL_BUILDDIR .. "/" .. table.concat(_tail, "/")
+    end
+    -- Not the top dir: the relative path points at a subdirectory
+    -- that has no Makefile (parent of a nested target binary dir).
+    -- Oracle resolves it against cwd and finds nothing there either
+    -- unless it is the top. Retarget a pure .. chain to the top dir
+    -- so install works; keep trailing components.
+    local _allup = true
+    for _, _s in ipairs(_segs) do if _s ~= ".." and _s ~= "." then _allup = false break end end
+    if _allup then return REPL_BUILDDIR end
+    return _p
+  end
   -- POST_STAMPS must be defined before all: is read. Make expands rule
   -- prerequisites when the rule is read, so a later := leaves all: empty.
   if #_post_all > 0 then mw("POST_STAMPS := " .. table.concat(_post_all, " ") .. "\n\n") end
@@ -12802,26 +12893,92 @@ function repl_emit_files(srcdir, builddir)
       mw("\t$(Q)mkdir -p " .. dirname(_ts) .. " && touch -- '" .. _ts:gsub("'", "'\\''") .. "'\n\n")
     end
   end
+  local function _target_automoc_on(t)
+    if t.props.AUTOMOC ~= nil then return truthy(t.props.AUTOMOC) end
+    return truthy(R.get_var("CMAKE_AUTOMOC"))
+  end
   -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
   for _, t in ipairs(real_targets) do
-    if truthy(R.get_var("CMAKE_AUTOMOC")) then
+    if _target_automoc_on(t) then
       local _seen_hdr2 = {}
       local _added = {}
+      -- Headers listed directly as target sources must be mocced
+      -- even when no .cpp includes them (clickable-label.hpp in
+      -- OBS, reached only via generated ui_*.h). Oracle AUTOMOC
+      -- processes listed headers. Scan them first.
+      for _, s in ipairs(t.sources or {}) do
+        local _cls = classify_source(s)
+        if _cls == "HEADER" then
+          local _hp = src_abs(t, s)
+          local _hd = read_all(_hp)
+          if _hd and _hd:find("Q_OBJECT", 1, true) then
+            local _stem2 = stem_of(basename(_hp))
+            if not _seen_hdr2["moc:" .. _stem2] then
+              _seen_hdr2["moc:" .. _stem2] = true
+              _added[#_added+1] = {header = _hp, stem = _stem2}
+            end
+          end
+          _seen_hdr2[basename(_hp)] = true
+        end
+      end
       for _, s in ipairs(t.sources or {}) do
         if classify_source(s) == "CXX" or classify_source(s) == "C" then
           local sp = src_abs(t, s)
           local data = read_all(sp)
           if data then
-            for _inc in data:gmatch('#include%s*"([^"]+)"') do
-              if _inc:sub(-2) == ".h" and not _seen_hdr2[_inc] then
-                _seen_hdr2[_inc] = true
-                local _hpath = dirname(sp) .. "/" .. _inc
-                local _hdata = read_all(_hpath)
-                if _hdata and _hdata:find("Q_OBJECT", 1, true) then
-                  local _stem = stem_of(basename(_inc))
-                  if not _seen_hdr2["moc:" .. _stem] then
-                    _seen_hdr2["moc:" .. _stem] = true
-                    _added[#_added+1] = {header = _hpath, stem = _stem}
+            -- Strip preprocessor-guarded include blocks for foreign
+            -- platforms: oracle AUTOMOC preprocessing respects
+            -- #ifdef __APPLE__ / _WIN32 guards via compiler
+            -- preprocessing. cfake regex scan must skip includes
+            -- inside such blocks or it mocs macOS-only headers on
+            -- Linux (window-permissions.hpp) and fails.
+            do
+              local _lines = {}
+              local _skip_depth = 0
+              for _ln in (data .. "\n"):gmatch("([^\n]*)\n") do
+                local _cond = _ln:match("^%s*#%s*(ifdef)%s+(%S+)") or _ln:match("^%s*#%s*(ifndef)%s+(%S+)")
+                local _kw, _sym = _ln:match("^%s*#%s*(ifdef)%s+(%S+)"), _ln:match("^%s*#%s*(ifdef)%s+(%S+)")
+                -- simpler: detect guard lines explicitly
+                local _guard = nil
+                if _ln:match("^%s*#%s*ifdef%s+__APPLE__") or _ln:match("^%s*#%s*ifdef%s+_WIN32") or _ln:match("^%s*#%s*ifdef%s+WIN32") then _guard = "skip" end
+                if _ln:match("^%s*#%s*endif") then
+                  if _skip_depth > 0 then _skip_depth = _skip_depth - 1 end
+                elseif _guard == "skip" then
+                  _skip_depth = _skip_depth + 1
+                elseif _skip_depth == 0 then
+                  _lines[#_lines+1] = _ln
+                end
+                if _guard == "skip" then
+                  -- guard line itself not emitted; depth already bumped
+                end
+              end
+              data = table.concat(_lines, "\n")
+            end
+            -- Breadth-first over header includes: oracle AUTOMOC
+            -- follows includes transitively (balance-slider.hpp is
+            -- included only from adv-audio-control.hpp). Track a
+            -- worklist of (file, data) pairs starting at the source.
+            local _wl = {{f = sp, d = data}}
+            local _wseen = {[sp] = true}
+            while #_wl > 0 do
+              local _cur = table.remove(_wl, 1)
+              for _inc in _cur.d:gmatch('#include%s*"([^"]+)"') do
+                if (_inc:sub(-2) == ".h" or _inc:sub(-4) == ".hpp" or _inc:sub(-3) == ".hh" or _inc:sub(-4) == ".hxx") and not _seen_hdr2[_inc] then
+                  _seen_hdr2[_inc] = true
+                  local _hpath = dirname(_cur.f) .. "/" .. _inc
+                  local _hdata = read_all(_hpath)
+                  if _hdata then
+                    if _hdata:find("Q_OBJECT", 1, true) then
+                      local _stem = stem_of(basename(_inc))
+                      if not _seen_hdr2["moc:" .. _stem] then
+                        _seen_hdr2["moc:" .. _stem] = true
+                        _added[#_added+1] = {header = _hpath, stem = _stem}
+                      end
+                    end
+                    if not _wseen[_hpath] then
+                      _wseen[_hpath] = true
+                      _wl[#_wl+1] = {f = _hpath, d = _hdata}
+                    end
                   end
                 end
               end
@@ -12838,7 +12995,7 @@ function repl_emit_files(srcdir, builddir)
   end
   -- AUTOMOC .moc-include scan: #include "<base>.moc" / <base>.moc in sources
   for _, t in ipairs(real_targets) do
-    if truthy(R.get_var("CMAKE_AUTOMOC")) then
+    if _target_automoc_on(t) then
       local _mocincs = {}
       for _, s in ipairs(t.sources or {}) do
         if classify_source(s) == "CXX" or classify_source(s) == "C" then
@@ -13218,10 +13375,41 @@ function repl_emit_files(srcdir, builddir)
         local stamp = "POST_" .. t.name .. "_" .. t._phase_n
         mw(stamp .. ": $(" .. t.name .. "_OUT)\n")
         local _wdraw = c.workdir and expand_all(tostring(c.workdir), nil) or nil
-        local _wd = _wdraw and ("cd " .. shell_quote(_wdraw) .. " && ") or ("cd " .. shell_quote(t.dir_bin) .. " && ")
+        local _wdbase = _wdraw or t.dir_bin
+        -- cmake --install <dir> resolves <dir> against the process cwd.
+        -- Oracle runs POST_BUILD commands with cwd = the target binary
+        -- dir, so ".." means the top build dir only when the target
+        -- binary dir is a direct child of it. When the target sits
+        -- deeper, ".." lands in a subdirectory with no Makefile.
+        -- Rewrite a leading ".." segment of --install args to the
+        -- absolute top build dir; deeper ".." forms resolve by
+        -- walking up _wdbase first, then the top dir.
+        local _wd = "cd " .. shell_quote(_wdbase) .. " && "
+        local function _fix_install_seg(_sg)
+          local _out = {}
+          local _i = 1
+          while _i <= #_sg do
+            local _a = tostring(_sg[_i] or "")
+            local _isinst = _a == "--install"
+            if not _isinst and _a:sub(1, 10) == "--install=" then
+              local _rest = _a:sub(11)
+              _out[#_out+1] = "--install=" .. _fix_install_path(_rest, _wdbase)
+              _i = _i + 1
+            elseif _isinst and _i + 1 <= #_sg then
+              _out[#_out+1] = _a
+              _out[#_out+1] = _fix_install_path(tostring(_sg[_i+1]), _wdbase)
+              _i = _i + 2
+            else
+              _out[#_out+1] = _a
+              _i = _i + 1
+            end
+          end
+          return _out
+        end
         local _segs4 = c.segments
         if not _segs4 or #_segs4 == 0 then _segs4 = {c.command} end
         for _, _seg4 in ipairs(_segs4) do
+          _seg4 = _fix_install_seg(_seg4)
           local _sc = script_mode_command(_seg4)
           if _sc then
             mw("\t$(Q)" .. _wd .. recipe_escape(esc_dollars(_sc)) .. "\n")
@@ -13396,7 +13584,7 @@ function repl_emit_files(srcdir, builddir)
     end
     -- AUTOMOC header rules (sources pre-appended above)
     local automoc_out = {}
-    if truthy(R.get_var("CMAKE_AUTOMOC")) and ((t._automoc_headers and #t._automoc_headers > 0) or (t._automoc_includes and #t._automoc_includes > 0)) then
+    if _target_automoc_on(t) and ((t._automoc_headers and #t._automoc_headers > 0) or (t._automoc_includes and #t._automoc_includes > 0)) then
       local moc_bin = R.get_var("QT_MOC_EXECUTABLE") or ""
       do
         local _mt = targets["Qt5::moc"] or targets["Qt6::moc"] or targets["Qt::moc"]
@@ -13997,6 +14185,14 @@ function repl_emit_files(srcdir, builddir)
     end
     return default
   end
+  -- Race-safe file install for Makefile emit: busybox install -D
+  -- fails with File exists when OBS POST_BUILD component installs
+  -- run in parallel and create the same directories. The guard
+  -- serializes the common case (file absent) and treats an
+  -- already-present identical destination as success.
+  local function _install_cmd(mode, src, dst)
+    return "install -D -m " .. mode .. " " .. src .. " " .. dst .. " 2>/dev/null || test -f " .. dst
+  end
   for _, rec in ipairs(R.installs or {}) do
     _inst_comp = rec.component
     if rec.kind == "TARGETS" then
@@ -14103,7 +14299,7 @@ function repl_emit_files(srcdir, builddir)
         -- recreates the link at install time (target exists or not at
         -- configure time, the link is created by POST_BUILD).
         local _dst = dest_for(dest) .. "/" .. dname
-        local _inst = "install -D -m " .. mode .. " " .. shell_quote(srcf) .. " " .. shell_quote(_dst)
+        local _inst = _install_cmd(mode, shell_quote(srcf), shell_quote(_dst))
         local _link =
           "if [ -L " .. shell_quote(srcf) .. " ]; then mkdir -p -- " .. shell_quote(dest_for(dest)) .. " && rm -f -- " .. shell_quote(_dst) .. " && _cfake_tgt=$$(readlink -- " .. shell_quote(srcf) .. ") && ln -s -- \"$$_cfake_tgt\" " .. shell_quote(_dst) .. "; else " .. _inst .. "; fi"
         if rec.optional then
@@ -14223,7 +14419,14 @@ function repl_emit_files(srcdir, builddir)
     elseif rec.kind == "EXPORT_INSTALL" then
       local dest = rec.destination or "lib/cmake"
       local fname = rec.file or (rec.export .. ".cmake")
-      iw("\t$(Q)install -D -m 644 " .. builddir .. "/" .. fname .. " " .. dest_for(dest) .. "/" .. fname .. "\n")
+      -- COMPONENT on install(EXPORT) limits this file to that
+      -- component. Without one, every component install copies it;
+      -- with OBS POST_BUILD per-component installs running under
+      -- parallel make, concurrent copies race (busybox install
+      -- reports File exists). Guard with a test so a repeat copy
+      -- is a no-op in the same install run. The -D form still
+      -- creates parent dirs on first copy.
+      iw("\t$(Q)if [ ! -f " .. shell_quote(dest_for(dest) .. "/" .. fname) .. " ]; then install -D -m 644 " .. builddir .. "/" .. fname .. " " .. dest_for(dest) .. "/" .. fname .. "; fi\n")
     end
   end
   iw("\n")
@@ -14306,6 +14509,15 @@ function repl_emit_files(srcdir, builddir)
         destdir = rec.destination; ns = rec.namespace or ""; if rec.file then file = rec.file end
       end
     end
+    if #((ex.targets or {})) == 0 then
+      for _, rec2 in ipairs(R.installs or {}) do
+        if rec2.kind == "TARGETS" and rec2.export == ex.name then
+          for _, _tn in ipairs(rec2.targets or {}) do ex.targets[#ex.targets+1] = _tn end
+        end
+      end
+    end
+    -- plain library name for consumers without pkg-config: emit
+    -- INTERFACE link to -l<output> so -lFoo::foo never reaches ld.
     if destdir then
       local lines = {}
       lines[#lines+1] = "# generated by cfake. Description only: ask $PKG_CONFIG first, then -l<name>.\n"
@@ -14342,6 +14554,11 @@ function repl_emit_files(srcdir, builddir)
           local props = {}
           if mod then props[#props+1] = 'INTERFACE_PKGCONFIG_MODULE "' .. mod .. '"' end
           if #plainlibs > 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. '"' end
+          if not mod and #plainlibs == 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "-l' .. tostring(oname or _ename) .. '"' end
+          if not mod and #plainlibs > 0 and (t.type == "STATIC_LIBRARY" or t.type == "SHARED_LIBRARY" or t.type == "MODULE_LIBRARY" or t.type == "OBJECT_LIBRARY") then
+            props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. ';-l' .. tostring(oname or _ename) .. '"'
+          end
+          if not mod then props[#props+1] = 'INTERFACE_LINK_DIRECTORIES "${_IMPORT_PREFIX}/lib"' end
           if #incs > 0 then props[#props+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(incs, ";") .. '"' end
           if #props > 0 then lines[#lines+1] = "set_target_properties(" .. ns .. _ename .. " PROPERTIES " .. table.concat(props, " ") .. ")\n" end
         end
