@@ -2685,6 +2685,34 @@ local _IF_GUARD = {EQUAL=1, LESS=1, GREATER=1, STREQUAL=1, MATCHES=1, STRGREATER
 eval_condition = function(args, qflags)
   -- args already expanded strings (but genex not expanded except contexts)
   if #args == 0 then return false end
+  -- Oracle if() lexer splits attached parens: "(a)" lexes as three
+  -- tokens even without spaces. Split leading/trailing parens of
+  -- unquoted args so group parsing sees clean tokens. Quoted args and
+  -- bracket args keep their text. Parens inside quoted text stay.
+  do
+    local _na = {}; local _nq = {}
+    for _i = 1, #args do
+      local _a = args[_i]
+      local _q = qflags and qflags[_i] or false
+      if not _q and type(_a) == "string" and (_a:find("(", 1, true) or _a:find(")", 1, true)) and _a ~= "(" and _a ~= ")" then
+        local _pre = 0
+        while _a:sub(_pre + 1, _pre + 1) == "(" do _pre = _pre + 1 end
+        local _suf = 0
+        while _a:sub(#_a - _suf, #_a - _suf) == ")" and _pre + _suf < #_a do _suf = _suf + 1 end
+        if _pre > 0 or _suf > 0 then
+          for _k = 1, _pre do _na[#_na+1] = "("; _nq[#_nq+1] = false end
+          local _mid = _a:sub(_pre + 1, #_a - _suf)
+          if _mid ~= "" then _na[#_na+1] = _mid; _nq[#_nq+1] = _q end
+          for _k = 1, _suf do _na[#_na+1] = ")"; _nq[#_nq+1] = false end
+        else
+          _na[#_na+1] = _a; _nq[#_nq+1] = _q
+        end
+      else
+        _na[#_na+1] = _a; _nq[#_nq+1] = _q
+      end
+    end
+    args = _na; qflags = _nq
+  end
   local pos = 1
   local function peek() return args[pos] end
   local function nextarg() local a = args[pos]; pos = pos + 1; return a end
@@ -2777,8 +2805,15 @@ eval_condition = function(args, qflags)
       if binops[uop] and uop ~= "IN_LIST" then
         nextarg()
         local rhs = nextarg()
+        local rhs_is_group = false
+        if rhs == "(" and not (qflags and qflags[pos - 1]) then
+          local _gv = parse_expr()
+          if peek() == ")" then nextarg() end
+          rhs = _gv and "1" or "0"
+          rhs_is_group = true
+        end
         local rhs_idx = pos - 1
-        local rhs_quoted = qflags and qflags[rhs_idx] or false
+        local rhs_quoted = rhs_is_group or (qflags and qflags[rhs_idx] or false)
         if rhs == nil then
           local _cn2 = S._cur_node
           local _qa = {}
