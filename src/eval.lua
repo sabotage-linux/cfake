@@ -14063,6 +14063,9 @@ function repl_emit_files(srcdir, builddir)
       local dest = rec.destination or ""
       for _, d in ipairs(rec.directories or {}) do
         local dd = expand_all(tostring(d), nil)
+        -- Oracle tolerates a leading ':' before the directory path
+        -- (mbedtls p256-m passes DIRECTORY :<srcdir>). Strip it.
+        dd = dd:gsub("^:", "")
         local srcd = dd
         if dd:sub(1,1) ~= "/" then
           local _cs = (rec.dir.src or srcdir) .. "/" .. dd
