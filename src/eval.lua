@@ -7974,10 +7974,10 @@ local function _ts_expr(text, quoted, raw_ok)
     elseif ea then p2, is_env = ea, true
     end
     if not p2 then
-      parts[#parts+1] = _ts_lua_str(text:sub(pos))
+      parts[#parts+1] = _ts_lua_str(restore_protected(text:sub(pos)))
       break
     end
-    if p2 > pos then parts[#parts+1] = _ts_lua_str(text:sub(pos, p2 - 1)) end
+    if p2 > pos then parts[#parts+1] = _ts_lua_str(restore_protected(text:sub(pos, p2 - 1))) end
     local name_start = p2 + (is_env and 5 or 2)
     local depth = 1
     local j = name_start
@@ -7988,7 +7988,7 @@ local function _ts_expr(text, quoted, raw_ok)
       else j = j + 1 end
     end
     if depth ~= 0 then
-      parts[#parts+1] = _ts_lua_str(text:sub(p2))
+      parts[#parts+1] = _ts_lua_str(restore_protected(text:sub(p2)))
       break
     end
     local inner = text:sub(name_start, j - 2)
