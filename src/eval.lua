@@ -464,6 +464,7 @@ S._th_maybe = function(v)
   if type(v) ~= "string" then return v end
   if not repl.th_new then return v end
   if v == "" then return v end
+  if #v < _thr - 1 then return v end
   -- capped count: promotion needs _thr-1 separators; stop early
   local _need = _thr - 1
   if _thr == 1 then _need = 1 end
@@ -568,10 +569,13 @@ local function _scope_set(sc, name, value)
   local _h = sc.__cfake_hist
   if _h then
     local _e = rawget(_h, name)
-    if _e == nil then _e = {s = {}, v = {}}; rawset(_h, name, _e) end
-    local _newlen = nil
+    if _e == nil then
+      rawset(_h, name, {s = {_write_seq}, v = {value}})
+      S._mem.hist = S._mem.hist + 1
+      return
+    end
     local _es = _e.s; local _ev = _e.v
-    _es[#_es+1] = _write_seq; _ev[#_ev+1] = value; _newlen = #_es
+    _es[#_es+1] = _write_seq; _ev[#_ev+1] = value; local _newlen = #_es
     S._mem.hist = S._mem.hist + 1
     if _newlen == 65 then
       local _ls = _e.s[65]; local _lv = _e.v[65]
