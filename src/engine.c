@@ -25,6 +25,7 @@
 #include "engine.h"
 #include "emit.h"
 #include "ere.h"
+#include "hash.h"
 /* tlist.h kept in tree for insert/delete paths; list hot paths use StrVec. */
 /* eval.lua embedded at build time by tools/bin2c (HOSTCC). */
 extern const unsigned char cfake_eval_lua[];
@@ -1840,6 +1841,79 @@ static void push_job_result(lua_State *L, Job *j) {
   lua_pushstring(L, out ? out : ""); lua_pushinteger(L, rc); lua_pushstring(L, err ? err : "");
   free(out); free(err);
 }
+/* ---- native hashes and UUIDs (no subprocess) ---- */
+static int l_hash(lua_State *L) {
+  const char *algo = luaL_optstring(L, 1, "");
+  size_t len = 0;
+  const unsigned char *data = (const unsigned char *)luaL_optlstring(L, 2, "", &len);
+  unsigned char out[64];
+  size_t olen = 0;
+  static char hexbuf[129];
+  size_t i;
+  cfake_hash(algo, data, len, out, &olen);
+  if (olen > 64) { lua_pushstring(L, ""); return 1; }
+  for (i = 0; i < olen; i++) {
+    static const char hd[] = "0123456789abcdef";
+    hexbuf[2*i] = hd[out[i] >> 4];
+    hexbuf[2*i+1] = hd[out[i] & 15];
+  }
+  hexbuf[2*olen] = 0;
+  lua_pushstring(L, hexbuf);
+  return 1;
+}
+static int hexval(int c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+static int l_uuid(lua_State *L) {
+  /* l_uuid(namespace, name, type): type SHA1 -> v5, MD5 -> v3.
+     RFC 4122 name-based UUID over namespace bytes + name bytes. */
+  const char *ns = luaL_optstring(L, 1, "");
+  const char *name = luaL_optstring(L, 2, "");
+  const char *type = luaL_optstring(L, 3, "SHA1");
+  unsigned char nsb[16];
+  unsigned char dig[64];
+  size_t dlen = 0;
+  int is_md5 = (strcmp(type, "MD5") == 0);
+  static const char hd[] = "0123456789abcdef";
+  char out[37];
+  int nb = 0, i;
+  /* parse the 16 hex bytes, ignoring dashes */
+  for (i = 0; ns[i] && nb < 16; i++) {
+    if (ns[i] == '-') continue;
+    { int hi = hexval((unsigned char)ns[i]);
+      int lo = (ns[i+1]) ? hexval((unsigned char)ns[i+1]) : -1;
+      if (hi < 0 || lo < 0) break;
+      nsb[nb++] = (unsigned char)((hi << 4) | lo);
+      i++; }
+  }
+  if (nb != 16) { lua_pushstring(L, ""); return 1; }
+  {
+    size_t nlen = strlen(name);
+    unsigned char *buf = (unsigned char *)malloc(16 + nlen);
+    if (!buf) { lua_pushstring(L, ""); return 1; }
+    memcpy(buf, nsb, 16);
+    memcpy(buf + 16, name, nlen);
+    if (is_md5) cfake_md5(buf, 16 + nlen, dig);
+    else cfake_hash("sha1", buf, 16 + nlen, dig, &dlen);
+    free(buf);
+  }
+  dig[6] = (unsigned char)((dig[6] & 0x0f) | (is_md5 ? 0x30 : 0x50));
+  dig[8] = (unsigned char)((dig[8] & 0x3f) | 0x80);
+  {
+    int oi = 0;
+    for (i = 0; i < 16; i++) {
+      if (i == 4 || i == 6 || i == 8 || i == 10) out[oi++] = '-';
+      out[oi++] = hd[dig[i] >> 4];
+      out[oi++] = hd[dig[i] & 15];
+    }
+    out[oi] = 0;
+  }
+  lua_pushstring(L, out);
+  return 1;
+}
 static int l_execute(lua_State *L) {
   char *cmd = build_shell_cmd(L, 1);
   if (!cmd) { lua_pushstring(L, ""); lua_pushinteger(L, -1); lua_pushstring(L, ""); return 3; }
@@ -2005,6 +2079,8 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_th_elems); lua_setfield(L, -2, "th_elems");
   lua_pushcfunction(L, l_toolchain); lua_setfield(L, -2, "toolchain");
   lua_pushcfunction(L, l_execute); lua_setfield(L, -2, "execute");
+  lua_pushcfunction(L, l_hash); lua_setfield(L, -2, "hash");
+  lua_pushcfunction(L, l_uuid); lua_setfield(L, -2, "uuid");
   lua_pushcfunction(L, l_probe_compile_async); lua_setfield(L, -2, "probe_compile_async");
   lua_pushcfunction(L, l_probe_link_async); lua_setfield(L, -2, "probe_link_async");
   lua_pushcfunction(L, l_probe_flag_async); lua_setfield(L, -2, "probe_flag_async");

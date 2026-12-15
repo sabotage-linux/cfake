@@ -30,7 +30,7 @@ LUA_DIR := lua52
 LUA_SRCS := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c $(LUA_DIR)/print.c,$(wildcard $(LUA_DIR)/*.c))
 LUA_OBJS := $(LUA_SRCS:.c=.o)
 
-SRCS := src/main.c src/probe.c src/engine.c src/emit.c src/ere.c
+SRCS := src/main.c src/probe.c src/engine.c src/emit.c src/ere.c src/hash.c
 OBJS := $(SRCS:.c=.o)
 
 all: cfake

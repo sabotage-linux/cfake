@@ -3746,16 +3746,10 @@ reg("string", function(args)
     if _ident ~= "" and _ident:sub(1, 1):match("%d") then _ident = "_" .. _ident end
     set_var(args[3], _ident)
   elseif sub == "MD5" or sub == "SHA1" or sub == "SHA224" or sub == "SHA256" or sub == "SHA384" or sub == "SHA512" then
-    -- string(<HASH> <outvar> <input...>): external digest tools.
-    -- python3 hashlib is the portable path: one subprocess per call.
+    -- string(<HASH> <outvar> <input...>): native digest in engine.c.
     local _inp = ""
     do local _parts = {}; for i = 3, #args do _parts[#_parts+1] = tostring(args[i]) end; _inp = table.concat(_parts, "") end
-    local _algo = sub:lower()
-    local function _sq(_s) return "'" .. tostring(_s):gsub("'", "'\\''") .. "'" end
-    local _cmd = "python3 -c 'import hashlib,sys; sys.stdout.write(hashlib.new(sys.argv[1], sys.argv[2].encode()).hexdigest())' " .. _sq(_algo) .. " " .. _sq(_inp)
-    local _hout, _hrc = repl.execute({"sh", "-c", _cmd})
-    local _hex = _hout and tostring(_hout):match("^%s*([0-9a-f]+)%s*$") or ""
-    set_var(args[2], _hex)
+    set_var(args[2], repl.hash(sub:lower(), _inp))
   elseif sub == "UUID" then
     -- string(UUID <outvar> NAMESPACE <ns> NAME <name> TYPE SHA1|MD5 [OUTPUT_VARIABLE <var>])
     -- Upstream: without OUTPUT_VARIABLE the outvar is the first arg slot
@@ -3772,11 +3766,7 @@ reg("string", function(args)
       elseif _a == "OUTPUT_VARIABLE" then _ov = args[_i+1]; _i = _i + 2
       else _i = _i + 1 end
     end
-    local function _sq(_s) return "'" .. tostring(_s):gsub("'", "'\\''") .. "'" end
-    local _py = "import uuid,sys; ns=uuid.UUID(sys.argv[1]); f=uuid.uuid3 if sys.argv[3]==chr(77)+chr(68)+chr(53) else uuid.uuid5; sys.stdout.write(str(f(ns, sys.argv[2])))"
-    local _cmd = "python3 -c '" .. _py .. "' " .. _sq(_ns) .. " " .. _sq(_name) .. " " .. _sq(_type)
-    local _uout, _urc = repl.execute({"sh", "-c", _cmd})
-    local _uuid = _uout and tostring(_uout):match("^%s*([0-9a-fA-F%-]+)%s*$") or ""
+    local _uuid = repl.uuid(_ns, _name, _type)
     if _ov then set_var(_ov, _uuid) end
     set_var(_outvar, _uuid)
     set_var("CMAKE_MATCH_0", _uuid)
@@ -12271,13 +12261,13 @@ script_mode_command = function(cmd)
       for _i = 3, #rest do files[#files+1] = shq(expand_all(tostring(rest[_i]), nil)) end
       local fl = table.concat(files, " ")
       if mode == "cJf" then
-        return "tar cf - " .. fl .. " | { if [ -x /opt/xz/bin/xz ]; then /opt/xz/bin/xz -c; elif command -v xz >/dev/null 2>&1; then xz -c; else python3 -c \"import sys,lzma; sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read()))\"; fi; } > " .. shq(arch)
+        return "tar cf - " .. fl .. " | { if [ -x /opt/xz/bin/xz ]; then /opt/xz/bin/xz -c; elif command -v xz >/dev/null 2>&1; then xz -c; else echo 'cfake: xz not found, cannot create .tar.xz' >&2; exit 1; fi; } > " .. shq(arch)
       elseif mode:sub(1,1) == "x" then
         if arch:sub(-4) == ".zip" then
           if #files == 0 then
-            return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. "; else python3 -c \"import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall()\" " .. shq(arch) .. "; fi"
+            return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. "; else echo 'cfake: unzip not found, cannot extract .zip' >&2; exit 1; fi"
           end
-          return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. " " .. fl .. "; else python3 -c \"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n) for n in sys.argv[2:] if n in z.namelist()]\" " .. shq(arch) .. " " .. fl .. "; fi"
+          return "if command -v unzip >/dev/null 2>&1; then unzip -o -q " .. shq(arch) .. " " .. fl .. "; else echo 'cfake: unzip not found, cannot extract .zip' >&2; exit 1; fi"
         end
         local _flags = "x"
         if mode:find("z", 1, true) then _flags = _flags .. "z" end
@@ -12362,193 +12352,9 @@ script_mode_command = function(cmd)
   if not script or not file_exists(script) then return nil end
   local data = read_all(script)
   if not data then return nil end
-  -- ppsspp git-version.cmake shape: git describe + conditional file WRITE.
-  -- Dollar handling: emit sites apply esc_dollars (each $ becomes $$ in
-  -- the file, one literal $ to the shell). So return plain shell text.
-  -- The earlier double escape here made the shell see $$ before (...
-  -- and $(...) failed to parse as command substitution.
-  if data:find("PPSSPP_GIT_VERSION", 1, true) and defs.SOURCE_DIR and defs.OUTPUT_DIR then
-    local _srcdir = expand_all(tostring(defs.SOURCE_DIR), nil)
-    local _outdir = expand_all(tostring(defs.OUTPUT_DIR), nil)
-    local _defver = data:match('set%(GIT_VERSION%s+"([^"]+)"') or "unknown"
-    local function _dq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    local _out = _outdir .. "/git-version.cpp"
-    local _sh = ""
-      .. "ver=" .. _dq(_defver) .. "; "
-      .. "if [ -d " .. _dq(_srcdir .. "/.git") .. " ] && command -v git >/dev/null 2>&1; then v=$(git -C " .. _dq(_srcdir) .. " describe --always 2>/dev/null) && [ -n \"$v\" ] && ver=$v; fi; "
-      .. "upd=1; "
-      .. "if [ -f " .. _dq(_out) .. " ]; then grep -q " .. _dq("PPSSPP_GIT_VERSION_NO_UPDATE 1") .. " " .. _dq(_out) .. " && upd=0; grep -q " .. _dq("PPSSPP_GIT_VERSION = \"$ver\";") .. " " .. _dq(_out) .. " && upd=0; fi; "
-      .. "if [ \"$upd\" = 1 ]; then printf " .. _dq("// This is a generated file." .. string.char(92) .. "n" .. string.char(92) .. "nconst char *PPSSPP_GIT_VERSION = \"%s\";" .. string.char(92) .. "n" .. string.char(92) .. "n// If you do not want this file to update/recompile, change to 1." .. string.char(92) .. "n#define PPSSPP_GIT_VERSION_NO_UPDATE 0" .. string.char(92) .. "n") .. " \"$ver\" > " .. _dq(_out .. ".repltmp") .. " && mv " .. _dq(_out .. ".repltmp") .. " " .. _dq(_out) .. "; fi; "
-      .. "touch " .. _dq(_outdir .. "/something_that_never_exists")
-    -- Plain shell text. The emit sites apply esc_dollars themselves.
-    -- Doubling here made $$ reach the shell, which broke $() grouping.
-    return _sh
-  end
-  -- llama.cpp download-models.cmake shape: file(DOWNLOAD ...) with EXPECTED_HASH.
-  -- cfake never downloads during build: emit a clear failure shell command.
-  if data:find("file%(DOWNLOAD", 1) and defs.DEST and defs.NAME then
-    local _dest = expand_all(tostring(defs.DEST), nil)
-    local _name = expand_all(tostring(defs.NAME), nil)
-    local _dir = dirname(_dest)
-    local function _dq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    local _repo = expand_all(tostring(defs.REPO or ""), nil)
-    local _hash = expand_all(tostring(defs.HASH or ""), nil)
-    local _url = expand_all(tostring(defs.URL or ""), nil)
-    if _url == "" and _repo ~= "" then _url = "https://huggingface.co/" .. _repo .. "/resolve/main/" .. _name .. "?download=true" end
-    local _allow = "0"
-    do local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; if truthy(_v) then _allow = "1" end end
-    if _allow == "1" and _url ~= "" then
-      local _dl = "mkdir -p " .. _dq(_dir) .. " && if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else curl -fsSL --connect-timeout 60 -o " .. _dq(_dest) .. " " .. _dq(_url) .. "; fi"
-      if _hash ~= "" then
-        _dl = _dl .. " && echo " .. _dq(_hash .. "  " .. _dest) .. " | sha256sum -c - >/dev/null"
-      end
-      return _dl
-    end
-    return "mkdir -p " .. _dq(_dir) .. " && { if [ -e " .. _dq(_dest) .. " ]; then echo " .. _dq("model present: " .. _name) .. "; else echo " .. _dq("cfake: test model " .. _name .. " missing and downloads are disabled during build; place file at " .. _dest .. " or set CFAKE_ALLOW_NETWORK=ON to allow networking") .. " >&2; exit 1; fi; }"
-  end
-  -- llama.cpp ui-assets.cmake shape: provision dist (prebuilt in source dir, npm, or HF download)
-  -- and emit ui.cpp/ui.h embedding assets. cfake never downloads: HF and npm paths fail with
-  -- a clear message. Prebuilt source dist and the empty-UI fallback are fully supported.
-  if data:find("function%(emit_files", 1) and defs.UI_SOURCE_DIR and defs.UI_BINARY_DIR then
-    local _uibin = expand_all(tostring(defs.UI_BINARY_DIR), nil)
-    local _helper = _uibin .. "/cfake-ui-assets.py"
-    local _py = [=[
-import os, sys, hashlib, gzip, re, shutil
-def truthy(v):
-    return str(v).upper() in ("ON","TRUE","YES","1")
-def main():
-    src_dir = os.environ["UI_SOURCE_DIR"]; bin_dir = os.environ["UI_BINARY_DIR"]
-    llama_src = os.environ.get("LLAMA_SOURCE_DIR","")
-    build_ui = truthy(os.environ.get("BUILD_UI","OFF"))
-    hf_enabled = truthy(os.environ.get("HF_ENABLED","OFF"))
-    use_gzip = truthy(os.environ.get("LLAMA_UI_GZIP","OFF"))
-    dist_dir = os.path.join(bin_dir, "dist")
-    src_dist = os.path.join(src_dir, "dist")
-    def mime(name):
-        ext = name.rsplit(".",1)[-1].lower() if "." in name else ""
-        return {"html":"text/html; charset=utf-8","css":"text/css","js":"application/javascript","mjs":"application/javascript","json":"application/json","webmanifest":"application/manifest+json","svg":"image/svg+xml","png":"image/png","jpg":"image/jpeg","jpeg":"image/jpeg","ico":"image/x-icon","woff":"font/woff","woff2":"font/woff2"}.get(ext,"application/octet-stream")
-    def collect(root):
-        out=[]
-        if os.path.exists(os.path.join(root,"index.html")):
-            for dp, dns, fns in os.walk(root):
-                dns.sort()
-                for fn in sorted(fns):
-                    rel=os.path.relpath(os.path.join(dp,fn), root).replace(os.sep,"/")
-                    if rel.startswith("_gzip/"): continue
-                    out.append(rel)
-            out.sort()
-        return out
-    def validate(files):
-        bases=[os.path.basename(f) for f in files]
-        def has(pat):
-            return any(re.search(pat, b) or re.search(pat, f) for b,f in zip(bases,files))
-        missing=[]
-        if "index.html" not in bases: missing.append("index.html")
-        if "manifest.webmanifest" not in bases: missing.append("manifest.webmanifest")
-        if "sw.js" not in bases: missing.append("sw.js")
-        if not has(r"^service-worker\.js$") and not has(r"^workbox.*\.js$"): missing.append("service-worker.js")
-        if "build.json" not in bases: missing.append("build.json")
-        if "version.json" not in bases: missing.append("version.json")
-        if not has(r"^bundle.*\.js$") and not has(r"(^|/)_app/immutable/entry/start\.[^/]*\.js$"): missing.append("entry js")
-        if not has(r"^bundle.*\.css$") and not has(r"(^|/)_app/immutable/assets/[^/]*\.css$"): missing.append("entry css")
-        if missing:
-            sys.stderr.write("UI: missing required asset(s): "+", ".join(missing)+"\n"); sys.exit(1)
-    def emit(root):
-        assets=collect(root)
-        if assets: validate(assets)
-        embed_root=root; ug=False
-        if assets and use_gzip:
-            gzroot=os.path.join(bin_dir,"ui-gzip","_gzip")
-            if os.path.exists(os.path.join(bin_dir,"ui-gzip")): shutil.rmtree(os.path.join(bin_dir,"ui-gzip"))
-            for rel in assets:
-                dst=os.path.join(gzroot,rel); os.makedirs(os.path.dirname(dst),exist_ok=True)
-                data=open(os.path.join(root,rel),"rb").read()
-                open(dst,"wb").write(gzip.compress(data, mtime=0))
-            embed_root=gzroot; ug=True
-        arrays=""; table=""
-        for idx,rel in enumerate(assets):
-            raw=open(os.path.join(embed_root,rel),"rb").read()
-            if not raw: sys.stderr.write("UI: empty file: "+rel+"\n"); sys.exit(1)
-            etag=hashlib.sha256(raw).hexdigest()
-            byts="".join("0x%02x,"%b for b in raw)
-            arrays+=f"static const unsigned char asset_{idx}[] = {{{byts}}};\n"
-            table+=f'    {{ "{rel}", asset_{idx}, sizeof(asset_{idx}), "\\"{etag}\\"", "{mime(rel)}" }},\n'
-        has=1 if assets else 0
-        def subst(tmpl, outpath):
-            txt=open(tmpl).read()
-            txt=txt.replace("@ASSET_ARRAYS@",arrays).replace("@ASSET_TABLE@",table)
-            txt=txt.replace("@N_ASSETS@",str(len(assets))).replace("@USE_GZIP@","true" if ug else "false")
-            txt=re.sub(r"#cmakedefine LLAMA_UI_HAS_ASSETS 1", ("#define LLAMA_UI_HAS_ASSETS 1" if has else "/* #undef LLAMA_UI_HAS_ASSETS */"), txt)
-            tmp=outpath+".repltmp"; open(tmp,"w").write(txt)
-            if os.path.exists(outpath) and open(outpath).read()==txt: os.remove(tmp)
-            else: os.replace(tmp,outpath)
-        tdir=os.path.join(llama_src,"ui","apps","chat")
-        os.makedirs(bin_dir,exist_ok=True)
-        subst(os.path.join(tdir,"ui.h.in"), os.path.join(bin_dir,"ui.h"))
-        subst(os.path.join(tdir,"ui.cpp.in"), os.path.join(bin_dir,"ui.cpp"))
-        print(f"UI: embedded {len(assets)} assets")
-    if os.path.exists(os.path.join(src_dist,"index.html")):
-        print("UI: using pre-built assets from "+src_dist); emit(src_dist); return
-    if build_ui:
-        sys.stderr.write("UI: BUILD_UI=ON needs npm which cfake does not run at build time; supply a prebuilt dist in ui/apps/chat/dist or set LLAMA_BUILD_UI=OFF\n"); sys.exit(1)
-    if hf_enabled and not os.path.exists(os.path.join(dist_dir,"index.html")):
-        if truthy(os.environ.get("CFAKE_ALLOW_NETWORK","OFF")):
-            import subprocess
-            version = os.environ.get("HF_VERSION","") or os.environ.get("LLAMA_BUILD_NUMBER","")
-            bucket = os.environ.get("HF_BUCKET","ggml-org/llama-ui")
-            base = "https://huggingface.co/buckets/"+bucket+"/resolve/"+(version if version else "latest")
-            archive = os.path.join(bin_dir,"dist.tar.gz")
-            ok=False
-            for cand in [version, "latest"] if version else ["latest"]:
-                if not cand: continue
-                b = "https://huggingface.co/buckets/"+bucket+"/resolve/"+cand
-                try:
-                    subprocess.run(["curl","-fsSL","--connect-timeout","30","-o",archive+".sha256",b+"/dist.tar.gz.sha256?download=true"],check=True)
-                    expected=open(archive+".sha256").read().strip().split()[0].lower() if os.path.exists(archive+".sha256") else ""
-                    if len(expected)!=64: continue
-                    need=True
-                    if os.path.exists(archive):
-                        actual=hashlib.sha256(open(archive,"rb").read()).hexdigest()
-                        if actual==expected: need=False
-                    if need:
-                        subprocess.run(["curl","-fsSL","--connect-timeout","300","-o",archive,b+"/dist.tar.gz?download=true"],check=True)
-                        if hashlib.sha256(open(archive,"rb").read()).hexdigest()!=expected: continue
-                    import tarfile
-                    if os.path.exists(dist_dir): shutil.rmtree(dist_dir)
-                    os.makedirs(dist_dir,exist_ok=True)
-                    with tarfile.open(archive) as tf: tf.extractall(dist_dir)
-                    if os.path.exists(os.path.join(dist_dir,"index.html")):
-                        print("UI: HF download succeeded"); ok=True; break
-                except Exception as e:
-                    sys.stderr.write("UI: HF download from "+cand+" failed: "+str(e)+"\n"); continue
-            if not ok:
-                sys.stderr.write("UI: HF prebuilt download failed; set LLAMA_USE_PREBUILT_UI=OFF for an empty UI or supply ui/apps/chat/dist\n"); sys.exit(1)
-            print("UI: using downloaded assets from "+dist_dir); emit(dist_dir); return
-        sys.stderr.write("UI: HF prebuilt download is disabled in cfake (no network during build); set LLAMA_USE_PREBUILT_UI=OFF for an empty UI, supply ui/apps/chat/dist, or set CFAKE_ALLOW_NETWORK=ON to allow networking\n"); sys.exit(1)
-    if not os.path.exists(os.path.join(dist_dir,"index.html")):
-        print("UI: no assets available - building without embedded UI")
-    emit(dist_dir)
-main()
-]=]
-    do
-      local _hd = dirname(_helper)
-      local _mh = io.popen("mkdir -p -- '" .. _hd:gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end
-      local _hf = io.open(_helper, "w")
-      if _hf then _hf:write(_py); _hf:close() else return nil end
-    end
-    local function _shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    local _env = "UI_SOURCE_DIR=" .. _shq(expand_all(tostring(defs.UI_SOURCE_DIR), nil))
-      .. " UI_BINARY_DIR=" .. _shq(_uibin)
-      .. " LLAMA_SOURCE_DIR=" .. _shq(expand_all(tostring(defs.LLAMA_SOURCE_DIR or ""), nil))
-      .. " BUILD_UI=" .. _shq(expand_all(tostring(defs.BUILD_UI or "OFF"), nil))
-      .. " HF_ENABLED=" .. _shq(expand_all(tostring(defs.HF_ENABLED or "OFF"), nil))
-      .. " LLAMA_UI_GZIP=" .. _shq(expand_all(tostring(defs.LLAMA_UI_GZIP or "OFF"), nil))
-      .. " HF_BUCKET=" .. _shq(expand_all(tostring(defs.HF_BUCKET or "ggml-org/llama-ui"), nil))
-      .. " HF_VERSION=" .. _shq(expand_all(tostring(defs.HF_VERSION or ""), nil))
-      .. " LLAMA_BUILD_NUMBER=" .. _shq(expand_all(tostring(defs.LLAMA_BUILD_NUMBER or ""), nil))
-      .. " CFAKE_ALLOW_NETWORK=" .. _shq((function() local _v = get_var("CFAKE_ALLOW_NETWORK"); if _v == nil then _v = os.getenv("CFAKE_ALLOW_NETWORK") end; return tostring(_v or "OFF") end)())
-    return "env " .. _env .. " python3 " .. _shq(_helper)
-  end
+  -- Unrecognised -P scripts fall through to the plain command
+  -- emit (cfake runs them via its own -P at build time). No
+  -- project-shaped special cases here.
   -- only handle the READ -> REPLACE* -> WRITE pattern (copy_csocket_cmd shape)
   local srcvar = data:match('file%(READ%s+"?%${?(%w+)}"?%s+(%w+)')
   local _ = srcvar
@@ -12587,13 +12393,13 @@ main()
     local wv, wf = stmt:match('file%(WRITE%s+"?%${?(%w+)}"?%s+"?%${(%w+)}"?')
     if wv then writevar, writefile = wv, wf end
   end
-  -- gen_version.cmake shape: trailing configure_file("${srcfile}" "${destfile}")
+  -- Trailing configure_file("${srcfile}" "${destfile}") script shape:
+  -- translate to a sed pipeline over all -D definitions. git_info
+  -- stays a plain substituted variable like every other -D.
   local cf_src, cf_dst = data:match('configure_file%(%s*"?%${(%w+)}"?%s+"?%${(%w+)}"?%s*%)')
   if cf_src and cf_dst and defs[cf_src] and defs[cf_dst] then
     if data:find("file%(READ", 1) then return nil end
-    local git_info = ""
-    if truthy(defs.nightly) then git_info = tostring(defs.nightly)
-    elseif truthy(defs.append_git_version) then git_info = "-git-unknown" end
+
     local function shq2(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
     local function esc2(s) return tostring(s):gsub("[#&]", function(c) return "\\" .. c end) end
     local tmp = defs[cf_dst] .. ".repltmp"
@@ -12601,8 +12407,6 @@ main()
     local function add_sed(pat, repl)
       seds[#seds+1] = "-e " .. shq2("s#" .. pat .. "#" .. esc2(repl) .. "#g")
     end
-    add_sed("@git_info@", git_info)
-    add_sed("$" .. "{git_info}", git_info)
     for _k, _v in pairs(defs) do
       add_sed("@" .. _k .. "@", _v)
       add_sed("$" .. "{" .. _k .. "}", _v)
