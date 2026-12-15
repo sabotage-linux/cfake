@@ -464,10 +464,18 @@ S._th_maybe = function(v)
   if type(v) ~= "string" then return v end
   if not repl.th_new then return v end
   if v == "" then return v end
-  local _, n = v:gsub(";", "")
-  local cnt = n + 1
-  if cnt < _thr then return v end
-  if _thr == 1 and cnt < 2 then return v end
+  -- capped count: promotion needs _thr-1 separators; stop early
+  local _need = _thr - 1
+  if _thr == 1 then _need = 1 end
+  local _cnt = 0
+  local _pos = 1
+  while _cnt < _need do
+    local _hit = v:find(";", _pos, true)
+    if not _hit then break end
+    _cnt = _cnt + 1
+    _pos = _hit + 1
+  end
+  if _cnt < _need then return v end
   local ud = repl.th_new(v)
   if ud == nil then return v end
   if S._th_fresh then S._th_fresh[ud] = true end

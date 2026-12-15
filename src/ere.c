@@ -101,6 +101,57 @@ static int l_ere_find(lua_State *L) {
   return 13;
 }
 
+
+/* Literal fast path for REGEX REPLACE. A one-byte pattern that is
+   not regex syntax and a replacement with no backslash escapes
+   substitute by plain search. Escaper patterns (& " ' < >) hit
+   this path. Replacement semantics stay identical to the generic
+   loop for these inputs: global, non-overlapping, left to right. */
+static int ere_lit_char_ok(unsigned char c) {
+  return c != '.' && c != '[' && c != ']' && c != '(' && c != ')' &&
+         c != '{' && c != '}' && c != '^' && c != '$' && c != '*' &&
+         c != '+' && c != '?' && c != '|' && c != '\\';
+}
+static int ere_repl_plain_ok(const char *r) {
+  for (; *r; r++) if (*r == '\\') return 0;
+  return 1;
+}
+static int l_ere_replace_literal(lua_State *L, const char *subject, size_t slen,
+                                 char need, const char *repl, size_t rlen) {
+  size_t cap = slen + 64, len = 0;
+  char *out = (char *)malloc(cap);
+  if (!out) { lua_pushstring(L, subject); return 1; }
+  const char *p = subject;
+  const char *end = subject + slen;
+  while (p < end) {
+    const char *hit = memchr(p, need, (size_t)(end - p));
+    if (!hit) break;
+    size_t pre = (size_t)(hit - p);
+    if (len + pre + rlen + 1 > cap) {
+      while (len + pre + rlen + 1 > cap) cap *= 2;
+      char *nb = (char *)realloc(out, cap);
+      if (!nb) { free(out); lua_pushstring(L, subject); return 1; }
+      out = nb;
+    }
+    memcpy(out + len, p, pre); len += pre;
+    if (rlen) memcpy(out + len, repl, rlen);
+    len += rlen;
+    p = hit + 1;
+  }
+  size_t tail = (size_t)(end - p);
+  if (len + tail + 1 > cap) {
+    while (len + tail + 1 > cap) cap *= 2;
+    char *nb = (char *)realloc(out, cap);
+    if (!nb) { free(out); lua_pushstring(L, subject); return 1; }
+    out = nb;
+  }
+  memcpy(out + len, p, tail); len += tail;
+  out[len] = 0;
+  lua_pushstring(L, out);
+  free(out);
+  return 1;
+}
+
 /* repl.sync_ere_replace(subject, pattern, replacement)
    -> result string. Replacement handles \1..\9 and \0. POSIX
    global substitution with empty-match advance. */
@@ -109,6 +160,10 @@ static int l_ere_replace(lua_State *L) {
   const char *pattern = luaL_optstring(L, 2, "");
   const char *repl = luaL_optstring(L, 3, "");
   size_t slen = strlen(subject);
+  if (pattern[0] && !pattern[1] && ere_lit_char_ok((unsigned char)pattern[0]) &&
+      ere_repl_plain_ok(repl)) {
+    return l_ere_replace_literal(L, subject, slen, pattern[0], repl, strlen(repl));
+  }
   int compiled_r = 0;
   regex_t *re = ere_get_compiled(pattern, &compiled_r);
   if (!compiled_r) { lua_pushstring(L, subject); return 1; }
