@@ -8,7 +8,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/b"
 export CC="ccache gcc" CXX="ccache g++"
 "$REPL" -S "$(dirname "$0")/src" -B "$T/b" > "$T/conf.log" 2>&1 || { cat "$T/conf.log"; exit 1; }
-grep -a "PRE=\|CXXFULL=" "$T/conf.log" | head -4
+grep -a "CXXFULL=" "$T/conf.log" | head -4
 make -C "$T/b" -j2 > "$T/make.log" 2>&1 || { echo "make failed"; tail -n 20 "$T/make.log" | cut -c1-600; exit 1; }
 grep -a -q "gen_value = 42" "$T/b/probe.pp" || { echo "probe.pp lacks expanded GEN_OK"; cat "$T/b/probe.pp" | tail -5 | cut -c1-400; exit 1; }
 "$T/b/ccpreproc" || { echo "app rc nonzero"; exit 1; }
