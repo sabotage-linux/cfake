@@ -5975,21 +5975,22 @@ classify_source = function(path)
 end
 S.classify_source = classify_source
 local function parse_lib_type_and_srcs(args, start)
-  -- add_library(name [STATIC|SHARED|MODULE|OBJECT|INTERFACE|UNKNOWN] [IMPORTED|ALIAS] srcs...)
-  local ttype = nil; local imported = false; local alias = false; local srcs = {}
+  -- add_library(name [STATIC|SHARED|MODULE|OBJECT|INTERFACE|UNKNOWN] [IMPORTED|ALIAS] [EXCLUDE_FROM_ALL] srcs...)
+  local ttype = nil; local imported = false; local alias = false; local exclude = false; local srcs = {}
   for i = start, #args do
     local a = args[i]
     if a == "STATIC" or a == "SHARED" or a == "MODULE" or a == "OBJECT" or a == "INTERFACE" or a == "UNKNOWN" then ttype = a
     elseif a == "IMPORTED" then imported = true
     elseif a == "ALIAS" then alias = true
+    elseif a == "EXCLUDE_FROM_ALL" then exclude = true
     elseif a == "GLOBAL" then
     else srcs[#srcs+1] = a end
   end
-  return ttype, imported, alias, srcs
+  return ttype, imported, alias, srcs, exclude
 end
 reg("add_library", function(args)
   local name = args[1]
-  local ttype, imported, alias, srcs = parse_lib_type_and_srcs(args, 2)
+  local ttype, imported, alias, srcs, exclude = parse_lib_type_and_srcs(args, 2)
   if alias then
     alias_map[tostring(name)] = tostring(srcs[1] or "")
     return
@@ -6005,32 +6006,36 @@ reg("add_library", function(args)
   end
   if ttype == "UNKNOWN" then ttype = "STATIC" end
   local t = add_target(name, ttype, srcs)
+  if exclude then t.props.EXCLUDE_FROM_ALL = "TRUE" end
   -- language guess
   for _, s in ipairs(srcs) do if classify_source(s) == "CXX" then t.lang = "CXX" end end
   if ttype == "INTERFACE" then t.lang = "INTERFACE" end
 end)
 reg("add_executable", function(args)
   local name = args[1]
-  local ttype = nil; local srcs = {}; local imported = false
+  local ttype = nil; local srcs = {}; local imported = false; local exclude = false
   for i = 2, #args do
     local a = args[i]
     if a == "WIN32" or a == "MACOSX_BUNDLE" then
     elseif a == "IMPORTED" then imported = true
+    elseif a == "EXCLUDE_FROM_ALL" then exclude = true
     elseif a == "ALIAS" then alias_map[tostring(name)] = tostring(args[i+1]); return
     else srcs[#srcs+1] = a end
   end
   local t = add_target(name, "EXECUTABLE", srcs)
+  if exclude then t.props.EXCLUDE_FROM_ALL = "TRUE" end
   if imported then t.imported = true end
   for _, s in ipairs(srcs) do if classify_source(s) == "CXX" then t.lang = "CXX" end end
 end)
 reg("add_custom_target", function(args)
   local name = args[1]
-  local command = {}; local depends = {}; local all = false; local byproducts = {}; local workdir = nil
+  local command = {}; local depends = {}; local all = false; local exclude = false; local byproducts = {}; local workdir = nil
   local i = 2
   local mode = nil
   while i <= #args do
     local a = args[i]
-    if a == "COMMAND" then mode = "COMMAND"; i = i + 1
+    if a == "EXCLUDE_FROM_ALL" then exclude = true; i = i + 1
+    elseif a == "COMMAND" then mode = "COMMAND"; i = i + 1
     elseif a == "DEPENDS" then mode = "DEPENDS"; i = i + 1
     elseif a == "BYPRODUCTS" then mode = "BYPRODUCTS"; i = i + 1
     elseif a == "ALL" then all = true; i = i + 1
@@ -6056,7 +6061,7 @@ reg("add_custom_target", function(args)
         if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _cur = {} end
         _in_cmd = true
       elseif _in_cmd then
-        if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" or _a == "DEPFILE" or _a == "JOB_POOL" or _a == "JOB_SERVER_AWARE" then
+        if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "EXCLUDE_FROM_ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" or _a == "DEPFILE" or _a == "JOB_POOL" or _a == "JOB_SERVER_AWARE" then
           _in_cmd = false
         else
           _cur[#_cur+1] = _a
@@ -6066,7 +6071,7 @@ reg("add_custom_target", function(args)
     if #_cur > 0 then _segments[#_segments+1] = _cur end
     if #_segments == 0 and #command > 0 then _segments = {command} end
   end
-  customs[#customs+1] = {kind = "target", name = tostring(name), all = all, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir}
+  customs[#customs+1] = {kind = "target", name = tostring(name), all = all and not exclude, exclude = exclude, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir}
   custom_targets[tostring(name)] = true
 end)
 reg("add_custom_command", function(args)
