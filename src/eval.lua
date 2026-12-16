@@ -11666,6 +11666,32 @@ local function init_state(tc, defines)
   cache_vars = {}
   cache_meta = {}
   cache_order = {}
+  -- Reconfigure: reload prior cache from config.mak. Oracle keeps
+  -- cache entries across runs; option() defaults must not override
+  -- a prior -D. Neovim third-party relies on this (pass1
+  -- -DUSE_BUNDLED=OFF, pass2 no -D must still read OFF). Command
+  -- line -D wins over the file. Lines are KEY=value, sorted,
+  -- written by the emitter below. Skip non-cache lines: CC/CXX/
+  -- CFLAGS and friends are toolchain/env, not cache entries.
+  do
+    local _cmf = io.open(REPL_BUILDDIR .. "/config.mak", "r")
+    if _cmf then
+      local _skip = {CC=1, CXX=1, HOSTCC=1, HOSTCXX=1, CPPFLAGS=1, CFLAGS=1,
+        CXXFLAGS=1, ASMFLAGS=1, LDFLAGS=1, AR=1, RANLIB=1, STRIP=1,
+        CROSS_COMPILE=1, PKG_CONFIG=1, PKG_CONFIG_LIBDIR=1,
+        PKG_CONFIG_SYSROOT_DIR=1, CFAKE_SRCDIR=1, CFAKE_BUILDDIR=1,
+        prefix=1, VERBOSE=1, CMAKE_SYSTEM_TRIPLET=1,
+        CMAKE_HOST_SYSTEM_TRIPLET=1}
+      for _line in _cmf:lines() do
+        local _k, _v = _line:match("^([A-Za-z0-9_]+)=(.*)$")
+        if _k and not _skip[_k] and not _line:match("^export ") then
+          cache_vars[_k] = _v
+          _scope_set(scopes[1], _k, _v)
+        end
+      end
+      _cmf:close()
+    end
+  end
   -- predefine from -D
   for k, v in pairs(defines or {}) do
     cache_vars[k] = tostring(v)
