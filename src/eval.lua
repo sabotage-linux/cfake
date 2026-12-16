@@ -5330,6 +5330,12 @@ reg("set_property", function(args)
           elseif k == "COMPILE_DEFINITIONS" then
             t.defs_priv = {}
             for _, part in ipairs(split_top(t.props[k], ";")) do if not tostring(part):find("$<", 1, true) then t.defs_priv[#t.defs_priv+1] = part end end
+          elseif k == "INCLUDE_DIRECTORIES" then
+            t.includes_priv = {}
+            for _, part in ipairs(list_of(t.props[k])) do t.includes_priv[#t.includes_priv+1] = part end
+          elseif k == "INTERFACE_INCLUDE_DIRECTORIES" then
+            t.includes_pub = {}
+            for _, part in ipairs(list_of(t.props[k])) do t.includes_pub[#t.includes_pub+1] = part end
           end
           append = false; append_string = false
           i = j
@@ -5663,7 +5669,10 @@ reg("set_target_properties", function(args)
         else
           local k = tostring(args[i]); local v = tostring(args[i+1] or "")
           if k == "OUTPUT_NAME" and v == "" then t.props[k] = nil else t.props[k] = v end
-          if k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
+          if k == "INCLUDE_DIRECTORIES" then
+            t.includes_priv = {}
+            for _, part in ipairs(list_of(v)) do t.includes_priv[#t.includes_priv+1] = part end
+          elseif k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then
             t.opts_priv = {}
             for _part in v:gmatch("[^; \t]+") do t.opts_priv[#t.opts_priv+1] = _part end
           elseif k == "LINK_FLAGS" then
