@@ -5890,6 +5890,10 @@ local function add_target(name, ttype, srcs, ctx)
     end
   end end
   targets[name] = t; target_order[#target_order+1] = name
+  if S._pending_deps and S._pending_deps[name] then
+    t.props.DEPENDS_ON = ((t.props.DEPENDS_ON and (t.props.DEPENDS_ON .. ";") or "") .. S._pending_deps[name])
+    S._pending_deps[name] = nil
+  end
   return t
 end
 function target_output_path(t)
@@ -6297,9 +6301,22 @@ reg("add_dependencies", function(args)
     t.props.DEPENDS_ON = ((t.props.DEPENDS_ON and (t.props.DEPENDS_ON .. ";") or "") .. table.concat(args, ";", 2, #args))
   else
     -- custom target depends: find it
+    local _found_ct = false
     for _, c in ipairs(customs) do if c.kind == "target" and c.name == tname then
+      _found_ct = true
       for i = 2, #args do c.depends[#c.depends+1] = tostring(args[i]) end
     end end
+    if not _found_ct then
+      -- Forward reference: the library target does not exist yet
+      -- (WebKit WEBKIT_MAKE_FORWARDING_HEADERS calls
+      -- add_dependencies(PAL PALForwardingHeaders) before
+      -- WEBKIT_FRAMEWORK_DECLARE creates PAL in PAL order, and
+      -- likewise for JavaScriptCore). Queue the edge and apply it
+      -- when add_library/add_executable creates the target.
+      S._pending_deps = S._pending_deps or {}
+      local _rn = tostring(tname)
+      S._pending_deps[_rn] = ((S._pending_deps[_rn] and (S._pending_deps[_rn] .. ";") or "") .. table.concat(args, ";", 2, #args))
+    end
   end
 end)
 local function scope_items(args, from)
@@ -11776,14 +11793,23 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_SIZEOF_VOID_P", (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4"))
   if tc.TARGET_PROCESSOR == "unknown" then _scope_set(root, "CMAKE_SIZEOF_VOID_P", "8") end
   _scope_set(root, "CMAKE_CXX_COMPILER_FRONTEND_VARIANT", (root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU")
-  -- per-config flag variables carry upstream defaults for script visibility (Q1 refined:
-  -- emit injects nothing unless the project explicitly sets CMAKE_<LANG>_FLAGS_<CONFIG>).
+  -- per-config flag variables carry upstream defaults for script visibility.
+  -- Emit injects the upstream default only for the active build type, and
+  -- only when no one set the variable. The user -O and -g tokens in
+  -- CFLAGS/CXXFLAGS stay in config.mak and come last at emit time, so
+  -- they override the default -O. -DNDEBUG must reach the compile line
+  -- for Release-like types: without it, ASSERT_DISABLED stays 0 and
+  -- code inside #if !ASSERT_DISABLED fails to parse (WebKit Timer.cpp
+  -- Optional under TESTBUILD=1 with -DCMAKE_BUILD_TYPE=Release).
   S._cfg_defaults = {}
   local _cfg_def = {DEBUG="-g", RELEASE="-O3 -DNDEBUG", RELWITHDEBINFO="-O2 -g -DNDEBUG", MINSIZEREL="-Os -DNDEBUG"}
   for _, lang in ipairs({"C", "CXX", "ASM"}) do
     for _, cfg in ipairs({"DEBUG", "RELEASE", "RELWITHDEBINFO", "MINSIZEREL"}) do
       local _k = "CMAKE_" .. lang .. "_FLAGS_" .. cfg
-      root[_k] = cache_vars[_k] or _cfg_def[cfg] or ""
+      -- _scope_set, not root[]: reads go through __cfake_hist, so a
+      -- raw table write stays invisible (CMAKE_C_FLAGS_RELEASE read
+      -- back empty and -DNDEBUG never reached the compile line).
+      _scope_set(root, _k, cache_vars[_k] or _cfg_def[cfg] or "")
       S._cfg_defaults[_k] = _cfg_def[cfg] or ""
     end
   end
@@ -14307,7 +14333,9 @@ function repl_emit_files(srcdir, builddir)
               local _lang = (cls == "CXX") and "CXX" or "C"
               local _cfk = "CMAKE_" .. _lang .. "_FLAGS_" .. _cfg
               local _cf = R.get_var(_cfk) or ""
-              if S._cfg_defaults and _cf == (S._cfg_defaults[_cfk] or "") and cache_vars[_cfk] == nil then _cf = "" end
+              -- Upstream default applies when the variable reads empty.
+              -- A script-set value replaces the default whole. The seed
+              -- write above uses _scope_set so this read sees it.
               if _cf ~= "" then
                 for _, _tok in ipairs(expand_tokens_for_target(list_of(_cf), t.name)) do
                   for _part in tostring(_tok):gmatch("%S+") do optflags = optflags .. " " .. _part end
@@ -14537,19 +14565,34 @@ function repl_emit_files(srcdir, builddir)
                 end
               end
               _c = {}
+              -- Stack entries carry the including file so quoted
+              -- includes resolve next to it first (compiler rule).
+              -- Without this, a unity .cpp in sub/ that includes
+              -- "Local.h" never resolves when sub/ is not itself an
+              -- -I dir (WebKit URLParser.cpp -> Logging.h works only
+              -- because platform/ is an -I dir; the general quoted
+              -- rule needs the file dir). Angle includes keep the
+              -- -I search via _resolve_inc fallback.
               local _stack = {}
-              for _, _i2 in ipairs(_direct_of(hpath, hp)) do _stack[#_stack+1] = _i2 end
+              for _, _i2 in ipairs(_direct_of(hpath, hp)) do _stack[#_stack+1] = {_i2, hpath} end
               while #_stack > 0 do
-                local _n = table.remove(_stack)
+                local _ent = table.remove(_stack)
+                local _n, _from = _ent[1], _ent[2]
                 if not _c[_n] then
                   _c[_n] = true; _c[basename(_n)] = true
-                  local _p2 = _resolve(_n)
+                  local _p2 = nil
+                  if _from then
+                    local _cand = dirname(_from) .. "/" .. _n
+                    if read_all(_cand) ~= nil then _p2 = _cand end
+                    if not _p2 then _p2 = _gen_by_suffix[_n] and ((_gen_by_suffix[_n]:sub(1,1) == "/") and _gen_by_suffix[_n] or (builddir .. "/" .. _gen_by_suffix[_n])) or nil end
+                  end
+                  if not _p2 then _p2 = _resolve(_n) end
                   if _p2 then
                     local _sub = _tcache[_p2]
                     if _sub then
                       for _k in pairs(_sub) do _c[_k] = true end
                     else
-                      for _, _i3 in ipairs(_direct_of(_p2, read_all(_p2))) do _stack[#_stack+1] = _i3 end
+                      for _, _i3 in ipairs(_direct_of(_p2, read_all(_p2))) do _stack[#_stack+1] = {_i3, _p2} end
                     end
                   end
                 end
