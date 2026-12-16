@@ -6649,6 +6649,17 @@ reg("configure_file", function(args)
   local at_only = false; local copyonly = false; local nocolon = false
   for i = 3, #args do if args[i] == "@ONLY" then at_only = true elseif args[i] == "COPYONLY" then copyonly = true elseif args[i] == "NO_SOURCE_PERMISSIONS" then end end
   local data = read_all(input)
+  if data == nil and input then
+    -- ${CMAKE_ROOT}/Modules/... spellings (FindQt4 vendored files
+    -- use capital Modules; cfake share is lowercase modules).
+    local _alt = tostring(input):gsub("/Modules/", "/modules/")
+    if _alt ~= input then data = read_all(_alt) end
+    if data == nil then
+      local _base = basename(tostring(input))
+      local _cand = REPL_SHARE .. "/modules/" .. _base
+      if file_exists(_cand) then data = read_all(_cand) end
+    end
+  end
   if data == nil then fatal("configure_file: cannot read input file: " .. tostring(input)) end
   local out_text = copyonly and data or substitute_config(data, at_only)
   -- ensure parent dir
@@ -11082,6 +11093,35 @@ local function find_kind(args, kind)
     _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
     return
   elseif kind == "library" then
+    -- Script-named HINTS/PATHS dirs first: a module that passes a
+    -- lib dir expects a path back (FindQt4 derives QT_LIBRARY_DIR
+    -- from it; a bare -l probe result breaks that derivation).
+    -- PATH_SUFFIXES append below each hint dir. Existence-checked
+    -- fixed candidates only, no scan.
+    for _, d in ipairs(paths) do
+      for _, _pd2 in ipairs(list_of(tostring(d))) do
+        for _, n in ipairs(names) do
+          local _nm2 = tostring(n)
+          if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
+          for _, _base in ipairs({_pd2}) do
+            for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
+              local p = _base .. "/" .. cand
+              if file_exists(p) then _find_set(var, p); return end
+            end
+          end
+          for _, _suf in ipairs(suffixes) do
+            for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
+              local p = _pd2 .. "/" .. tostring(_suf) .. "/" .. cand
+              if file_exists(p) then _find_set(var, p); return end
+            end
+          end
+        end
+      end
+    end
+    if _no_default then
+      _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
+      return
+    end
     -- Submit one link job per candidate name up front, then reap
     -- in order. The first hit wins, like the sequential probe.
     local _ljobs = nil
@@ -11119,19 +11159,6 @@ local function find_kind(args, kind)
         if ok2 then _find_set(var, tostring(n)); return end
       end
       end
-    end
-    -- PATHS dirs: if script gave explicit dirs, test file existence there (script-named, not scan)
-    for _, d in ipairs(paths) do
-     for _, _pd2 in ipairs(list_of(tostring(d))) do
-      for _, n in ipairs(names) do
-        local _nm2 = tostring(n)
-        if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
-        for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
-          local p = _pd2 .. "/" .. cand
-          if file_exists(p) then _find_set(var, p); return end
-        end
-      end
-     end
     end
     _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "path" then
@@ -13415,12 +13442,36 @@ function repl_emit_files(srcdir, builddir)
       end
     end
   end
+  -- HEADER_FILE_ONLY sources never compile (WebKit unity: originals
+  -- are header-only, unified copies are the compile units). Honour
+  -- the property in both the object list and the per-source rules;
+  -- compiling the original standalone breaks files that only parse
+  -- after earlier unity inputs (APIUtils.h VM via JSGlobalObject).
+  local function _header_only(t, s)
+    local _spmap = R.source_props or {}
+    local _sp = src_abs(t, s)
+    local _cands = {tostring(s), basename(tostring(s)), _sp, _norm_path_key(_sp), _norm_path_key(tostring(s))}
+    if _sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _cands[#_cands+1] = _sp:sub(#t.dir_src + 2) end
+    if _sp:sub(1, #builddir + 1) == builddir .. "/" then _cands[#_cands+1] = _sp:sub(#builddir + 2) end
+    for _, _c in ipairs(_cands) do
+      local _p = _spmap[_c]
+      if _p and _p.HEADER_FILE_ONLY ~= nil then return truthy(_p.HEADER_FILE_ONLY) end
+    end
+    -- basename fallback: property set with a bare file name must
+    -- apply in nested dirs too (WebKit sets HEADER_FILE_ONLY on
+    -- listed sources by full path, but scripts vary). Only when the
+    -- basename entry is unambiguous would be ideal; basename match
+    -- is what get_source_file_property already does, so mirror it.
+    local _bp = _spmap[basename(tostring(s))]
+    if _bp and _bp.HEADER_FILE_ONLY ~= nil then return truthy(_bp.HEADER_FILE_ONLY) end
+    return false
+  end
   -- target vars
   for _, t in ipairs(real_targets) do
     local objs = {}
     local _seen_obj = {}
     local _seen_src = {}
-    for _, s in ipairs(t.sources or {}) do if classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM" then
+    for _, s in ipairs(t.sources or {}) do if (classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM") and not _header_only(t, s) then
       -- Same physical source via two spellings (agnostic/../media_driver_next
       -- vs media_driver_next, media_driver//media_interface double slash)
       -- must compile once. Intel-media-driver lists both spellings;
@@ -13709,7 +13760,7 @@ function repl_emit_files(srcdir, builddir)
             segcmds[#segcmds+1] = sc
           else
             local parts = {}
-            if tostring(seg[2] or "") == "ARGS" and (tostring(seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(seg[1] or ""):match("/cfake$") or tostring(seg[1] or "") == "cfake" or tostring(seg[1] or "") == "cmake") then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
+            if tostring(seg[2] or "") == "ARGS" then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
             local _first = true
             local _segq = nil
             for _ai, a in ipairs(seg) do
@@ -13781,7 +13832,7 @@ function repl_emit_files(srcdir, builddir)
               mw("\t$(Q)" .. _twd .. recipe_escape(esc_dollars(_sc)) .. "\n")
             else
               local _parts = {}
-              if tostring(_seg[2] or "") == "ARGS" and (tostring(_seg[1] or ""):find("CMAKE_COMMAND", 1, true) or tostring(_seg[1] or ""):match("/cfake$") or tostring(_seg[1] or "") == "cfake" or tostring(_seg[1] or "") == "cmake") then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
+              if tostring(_seg[2] or "") == "ARGS" then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
               local _first2 = true
               for _, _a in ipairs(_seg) do
                 local _e = expand_all(tostring(_a), nil)
@@ -13839,6 +13890,7 @@ function repl_emit_files(srcdir, builddir)
         local _segs4 = c.segments
         if not _segs4 or #_segs4 == 0 then _segs4 = {c.command} end
         for _, _seg4 in ipairs(_segs4) do
+          if _seg4 and tostring(_seg4[2] or "") == "ARGS" then local _ns = {_seg4[1]}; for _i = 3, #_seg4 do _ns[#_ns+1] = _seg4[_i] end; _seg4 = _ns end
           _seg4 = _fix_install_seg(_seg4)
           local _sc = script_mode_command(_seg4)
           if _sc then
@@ -14154,7 +14206,7 @@ function repl_emit_files(srcdir, builddir)
           end
         end
       end
-      if (cls == "C" or cls == "CXX" or cls == "ASM") and not (t._from_obj and t._from_obj[tostring(s)]) and not (t._emitted_obj and t._emitted_obj[obj_rel(t, s)]) then
+      if (cls == "C" or cls == "CXX" or cls == "ASM") and not _header_only(t, s) and not (t._from_obj and t._from_obj[tostring(s)]) and not (t._emitted_obj and t._emitted_obj[obj_rel(t, s)]) then
         t._emitted_obj = t._emitted_obj or {}; t._emitted_obj[obj_rel(t, s)] = true
         local obj = obj_rel(t, s)
         local sp = src_abs(t, s)
@@ -14409,8 +14461,66 @@ function repl_emit_files(srcdir, builddir)
               _tmemo[inc] = _r or false
               return _r
             end
+            local _fwd_src_cache = nil
             local function _direct_of(hpath, hp)
-              return _direct_of_t(hp or read_all(hpath) or "")
+              local _txt = hp or read_all(hpath)
+              if _txt == nil or _txt == "" then
+                -- Generated forwarding headers do not exist at
+                -- configure time. Their include closure is the
+                -- closure of the source original (WebKit copies
+                -- headers verbatim). Ask the producing custom
+                -- command for the copy source: OUTPUT dst with
+                -- COMMAND ... copy SRC dst (CMAKE_COMMAND -E copy
+                -- or plain cp). Without this, transitive deps past
+                -- a forwarding header vanish (wtf/ExportMacros.h
+                -- via JSExportMacros.h) and objects race the copy.
+                if not _fwd_src_cache then
+                  _fwd_src_cache = {}
+                  for _, _c in ipairs(R.customs or {}) do
+                    if _c.kind == "output" then
+                      local _segs = _c.segments
+                      if not _segs or #_segs == 0 then _segs = _c.command and {_c.command} or {} end
+                      for _, _sg in ipairs(_segs) do
+                        if _sg then
+                          for _ai = 1, #_sg - 1 do
+                            local _a = tostring(_sg[_ai] or "")
+                            local _b = tostring(_sg[_ai + 1] or "")
+                            if _a == "copy" or _a == "copy_if_different" then
+                              local _src = expand_all(_b, nil)
+                              local _dst = expand_all(tostring(_sg[_ai + 2] or ""), nil)
+                              if _src ~= "" and _dst ~= "" then
+                                local _d = _dst
+                                if _d:sub(1,1) ~= "/" then _d = ((_c.dir and _c.dir.bin) or builddir) .. "/" .. _d end
+                                local _s = _src
+                                if _s:sub(1,1) ~= "/" then _s = ((_c.dir and _c.dir.src) or t.dir_src) .. "/" .. _s end
+                                _fwd_src_cache[_norm_path_key(_d)] = _s
+                                _fwd_src_cache[rel_or_abs(builddir, _d)] = _s
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+                local _osrc = _fwd_src_cache[_norm_path_key(hpath)] or _fwd_src_cache[rel_or_abs(builddir, hpath)]
+                if _osrc then _txt = read_all(_osrc) end
+                if (_txt == nil or _txt == "") then
+                  -- Fallback: strip ForwardingHeaders and probe
+                  -- candidate dirs (verbatim copies without a
+                  -- recorded copy command).
+                  local _rel = hpath
+                  if _rel:sub(1, #builddir + 1) == builddir .. "/" then _rel = _rel:sub(#builddir + 2) end
+                  local _stripped = _rel:match("^.-/ForwardingHeaders/(.+)$") or _rel:match("^ForwardingHeaders/(.+)$")
+                  if _stripped then
+                    for _, _cd in ipairs(_canddirs) do
+                      local _ot = read_all(_cd .. "/" .. _stripped)
+                      if _ot ~= nil and _ot ~= "" then _txt = _ot; break end
+                    end
+                  end
+                end
+              end
+              return _direct_of_t(_txt or "")
             end
             local function _closure_names(hpath, hp)
               local _c = _tcache[hpath]

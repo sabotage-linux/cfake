@@ -89,6 +89,8 @@ install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules
 	install -m 755 cfake $(DESTDIR)$(PREFIX)/bin/cfake
 	install -m 644 modules/*.cmake $(DESTDIR)$(PREFIX)/share/cfake/modules/
+	install -m 644 modules/CMakeConfigurableFile.in $(DESTDIR)$(PREFIX)/share/cfake/modules/
+	ln -sfn modules $(DESTDIR)$(PREFIX)/share/cfake/Modules
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cmake
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cpack
 

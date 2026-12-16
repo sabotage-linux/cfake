@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(header_only_unity CXX)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+set_source_files_properties(main.cpp PROPERTIES HEADER_FILE_ONLY ON)
+file(WRITE ${CMAKE_BINARY_DIR}/unified_main.cpp "#include \"main.cpp\"\nint main(){return incfn()==7?0:1;}\n")
+add_executable(app main.cpp ${CMAKE_BINARY_DIR}/unified_main.cpp)
