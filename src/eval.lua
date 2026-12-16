@@ -1009,6 +1009,9 @@ local function dirname(p)
   local d = p:match("^(.*)/[^/]*$"); if not d or d == "" then return "." end; return d
 end
 local function ext_of(p) return p:match("(%.[^/]*)$") or "" end
+-- Oracle EXT/NAME_WE split at the FIRST dot (x.tar.gz -> x);
+-- stem_of below keeps last-dot semantics for AUTOMOC stems.
+-- No new local here: the main chunk sits at the Lua limit.
 local function stem_of(p)
   local b = basename(p)
   -- Strip only the final extension: properties-view.moc.hpp keeps
@@ -1843,8 +1846,8 @@ local function _ts_inline_gfc(outvar, pathv, mode)
   local r = nil
   if mode == "NAME" then r = basename(path)
   elseif mode == "DIRECTORY" or mode == "PATH" then r = dirname(path)
-  elseif mode == "EXT" then r = ext_of(path)
-  elseif mode == "NAME_WE" then r = stem_of(path)
+  elseif mode == "EXT" then local _fd = basename(path):find(".", 1, true); r = _fd and basename(path):sub(_fd) or ""
+  elseif mode == "NAME_WE" then local _fd = basename(path):find(".", 1, true); r = _fd and basename(path):sub(1, _fd - 1) or basename(path)
   elseif mode == "REALPATH" then
     local abs = path
     if abs:sub(1, 1) ~= "/" then abs = (cur_dir().src or "") .. "/" .. abs end
@@ -4948,8 +4951,8 @@ end)
 local function get_path_component(path, mode)
   if mode == "DIRECTORY" then return dirname(path)
   elseif mode == "NAME" then return basename(path)
-  elseif mode == "EXT" then return ext_of(path)
-  elseif mode == "NAME_WE" then return stem_of(path)
+  elseif mode == "EXT" then local _fd = basename(path):find(".", 1, true); return _fd and basename(path):sub(_fd) or ""
+  elseif mode == "NAME_WE" then local _fd = basename(path):find(".", 1, true); return _fd and basename(path):sub(1, _fd - 1) or basename(path)
   elseif mode == "PATH" then return dirname(path)
   elseif mode == "ABSOLUTE" then
     if path:sub(1,1) == "/" then return path end
@@ -14404,6 +14407,24 @@ function repl_emit_files(srcdir, builddir)
         local _own_genouts = t._own_genouts
         if not _own_genouts then
           _own_genouts = {}
+          -- Co-output map: generated file -> other files from the
+          -- same custom command. A generated .cpp does not exist
+          -- at configure time, so the header scan below cannot see
+          -- its #include lines. Its sibling header (same OUTPUT
+          -- rule) must still gate the object, or the compile races
+          -- the generator (WebKit messages receiver/header pair).
+          local _co_map = {}
+          local function _co_add(_c, _outs)
+            local _rels = {}
+            for _, _oo in ipairs(_outs) do _rels[#_rels+1] = rel_or_abs(builddir, _oo) end
+            for _, _r1 in ipairs(_rels) do
+              local _lst = _co_map[_r1]
+              if not _lst then _lst = {}; _co_map[_r1] = _lst end
+              for _, _r2 in ipairs(_rels) do
+                if _r2 ~= _r1 then _lst[#_lst+1] = _r2 end
+              end
+            end
+          end
           for _, _c in ipairs(R.customs or {}) do
             if _c.kind == "output" then
               local _segs3 = _c.segments
@@ -14417,9 +14438,30 @@ function repl_emit_files(srcdir, builddir)
                   end
                 end
               end
+              local _all = {}
+              for _, _o in ipairs(_c.outputs or {}) do
+                local _oo = tostring(_o)
+                if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end
+                _all[#_all+1] = _oo
+              end
+              for _, _o in ipairs(_c.byproducts or {}) do
+                local _oo = tostring(_o)
+                if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end
+                _all[#_all+1] = _oo
+              end
+              if #_all > 1 then _co_add(_c, _all) end
+            elseif _c.kind == "target" then
+              local _all = {}
+              for _, _o in ipairs(_c.byproducts or {}) do
+                local _oo = tostring(_o)
+                if _oo:sub(1,1) ~= "/" then _oo = (_c.dir and _c.dir.bin or builddir) .. "/" .. _oo end
+                _all[#_all+1] = _oo
+              end
+              if #_all > 1 then _co_add(_c, _all) end
             end
           end
           t._own_genouts = _own_genouts
+          t._co_genouts = _co_map
         end
         if _ep_on then _ep_own = _ep_own + (_now() - _ep_o0) end
         local gdeps = ""
@@ -14635,6 +14677,15 @@ function repl_emit_files(srcdir, builddir)
             end
             for _g in pairs(_tsrc_gen) do
               if generated[_g] and not _own_genouts[_g] and not _gseen[_g] then _gseen[_g] = true; _gparts[#_gparts+1] = _g end
+            end
+            -- Co-outputs of this source file itself: sibling files
+            -- from the same custom command gate this object.
+            local _sp_rel_co = rel_or_abs(builddir, sp)
+            local _co_lst = (t._co_genouts and t._co_genouts[_sp_rel_co]) or nil
+            if _co_lst then
+              for _, _g in ipairs(_co_lst) do
+                if not _gseen[_g] then _gseen[_g] = true; _gparts[#_gparts+1] = _g end
+              end
             end
             if #_gparts > 0 then gdeps = " " .. table.concat(_gparts, " ") end
           end
