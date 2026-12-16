@@ -6027,7 +6027,7 @@ reg("add_executable", function(args)
   if imported then t.imported = true end
   for _, s in ipairs(srcs) do if classify_source(s) == "CXX" then t.lang = "CXX" end end
 end)
-reg("add_custom_target", function(args)
+reg("add_custom_target", function(args, ctx)
   local name = args[1]
   local command = {}; local depends = {}; local all = false; local exclude = false; local byproducts = {}; local workdir = nil
   local i = 2
@@ -6071,7 +6071,7 @@ reg("add_custom_target", function(args)
     if #_cur > 0 then _segments[#_segments+1] = _cur end
     if #_segments == 0 and #command > 0 then _segments = {command} end
   end
-  customs[#customs+1] = {kind = "target", name = tostring(name), all = all and not exclude, exclude = exclude, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir}
+  customs[#customs+1] = {kind = "target", name = tostring(name), all = all and not exclude, exclude = exclude, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir, _qflags = (ctx and (ctx._qflags or ctx.qflags)) or nil}
   custom_targets[tostring(name)] = true
 end)
 reg("add_custom_command", function(args)
@@ -12693,6 +12693,20 @@ end
 -- Supported script subset: file(READ/WRITE), string(REPLACE), set().
 script_mode_command = function(cmd)
   if not cmd or #cmd == 0 then return nil end
+  -- List-valued tokens: expand each arg; a token that expands to a
+  -- ';' list (LUA_CPATH=/lib/lua/5.1/?.so\;\; from an unquoted
+  -- \001-joined pair) has already been split at eval time into
+  -- separate args, empties included. Drop empty args here so the
+  -- trailing ';;' cannot inject a stray empty command word ('').
+  do
+    local _nc = {}
+    for _i = 1, #cmd do
+      local _raw = tostring(cmd[_i])
+      if _raw ~= "" and _raw ~= "\001EMPTY\001" then _nc[#_nc+1] = cmd[_i] end
+    end
+    cmd = _nc
+    if #cmd == 0 then return nil end
+  end
   -- legacy custom-command form: COMMAND ${CMAKE_COMMAND} ARGS -E ...
   if tostring(cmd[2] or "") == "ARGS" then
     local _nc = {}
@@ -12768,6 +12782,10 @@ script_mode_command = function(cmd)
       end
       return "rm -f -- " .. table.concat(_parts, " ")
     elseif sub == "env" then
+      -- cmake -E env [NAME=val ...] cmd...  ->  NAME=val ... cmd...
+      -- Literal assignment tokens (FOO=bar, LUA_CPATH=...;;) reach the
+      -- shell verbatim. Never quote the assignment word: a quoted first
+      -- token shifts the command name and the shell finds no command.
       local _parts = {}
       local _i = 1
       while _i <= #rest do
@@ -12778,7 +12796,21 @@ script_mode_command = function(cmd)
       end
       for _j = _i, #rest do
         local _e2 = expand_all(tostring(rest[_j]), nil)
-        if _e2 == ">" or _e2 == ">>" or _e2 == "<" or _e2 == "&&" or _e2 == "||" or _e2 == "|" or _e2 == ";" then _parts[#_parts+1] = _e2
+        if _j == _i then
+          -- Nested cmake -E ... : flatten inner via recursion so the
+          -- inner subcommand becomes shell (echo, copy, touch...).
+          -- A bare cfake/cmake binary name here is opaque: quoting it
+          -- runs cfake as a configure tool, wrong. Only -E forms flatten.
+          local _inner = nil
+          if tostring(rest[_j+1] or "") == "-E" then
+            local _sub2 = {}
+            for _k = _j, #rest do _sub2[#_sub2+1] = tostring(rest[_k]) end
+            _inner = script_mode_command(_sub2)
+          end
+          if _inner then _parts[#_parts+1] = _inner
+          elseif _e2 == ">" or _e2 == ">>" or _e2 == "<" or _e2 == "&&" or _e2 == "||" or _e2 == "|" or _e2 == ";" then _parts[#_parts+1] = _e2
+          else _parts[#_parts+1] = shq(_e2) end
+        elseif _e2 == ">" or _e2 == ">>" or _e2 == "<" or _e2 == "&&" or _e2 == "||" or _e2 == "|" or _e2 == ";" then _parts[#_parts+1] = _e2
         else _parts[#_parts+1] = shq(_e2) end
       end
       return table.concat(_parts, " ")
@@ -13846,7 +13878,7 @@ function repl_emit_files(srcdir, builddir)
             local parts = {}
             if tostring(seg[2] or "") == "ARGS" then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
             local _first = true
-            local _segq = nil
+            local _segq = c._qflags
             for _ai, a in ipairs(seg) do
               local _e = expand_all(tostring(a), nil)
               if _first then _e = map_command_first(_e); _first = false end
@@ -13855,6 +13887,16 @@ function repl_emit_files(srcdir, builddir)
               -- means a quoted empty token; _cqf is the fallback for
               -- computed empties. BoringSSL perlasm flavor arg.
               if _e == "" and (tostring(a) == "" or (_segq and _segq[_ai])) then _e = "\001QEMPTY\001" end
+              -- List expansion without COMMAND_EXPAND_LISTS: an
+              -- unquoted arg expanding to a;b becomes two words
+              -- (empty pieces drop). Quoted args stay one word.
+              if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not (_segq and _segq[_ai]) and _ai > 1 then
+                for _p in (_e .. ";"):gmatch("(.-);") do
+                  if _p ~= "" then parts[#parts+1] = shell_quote_recipe(_p) end
+                end
+                _first = false
+                goto _continue_seg
+              end
               if _e == "\001QEMPTY\001" then
                 -- Oracle drops empty expansions in COMMAND (empty
                 -- PERLASM_FLAGS vanishes; perl sees elf sha512).
@@ -13869,6 +13911,8 @@ function repl_emit_files(srcdir, builddir)
               else
                 parts[#parts+1] = shell_quote_recipe(_e)
               end
+              ::_continue_seg::
+              _first = false
             end
             segcmds[#segcmds+1] = table.concat(parts, " ")
           end
@@ -13918,12 +13962,18 @@ function repl_emit_files(srcdir, builddir)
               local _parts = {}
               if tostring(_seg[2] or "") == "ARGS" then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
               local _first2 = true
-              for _, _a in ipairs(_seg) do
+              local _segq2 = c._qflags
+              for _ai2, _a in ipairs(_seg) do
                 local _e = expand_all(tostring(_a), nil)
                 if _first2 then _e = map_command_first(_e); _first2 = false end
-                if _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then _parts[#_parts+1] = _e
+                if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not (_segq2 and _segq2[_ai2]) and _ai2 > 1 then
+                  for _p in (_e .. ";"):gmatch("(.-);") do
+                    if _p ~= "" then _parts[#_parts+1] = shell_quote_recipe(_p) end
+                  end
+                elseif _e == ">" or _e == ">>" or _e == "<" or _e == "&&" or _e == "||" or _e == "|" or _e == ";" or _e:sub(1,1) == ">" or _e:sub(1,1) == "<" then _parts[#_parts+1] = _e
                 elseif _e:sub(1,1) == "\003" then _parts[#_parts+1] = _e:sub(2)
                 else _parts[#_parts+1] = shell_quote_recipe(_e) end
+                _first2 = false
               end
               mw("\t$(Q)" .. _twd .. recipe_escape(table.concat(_parts, " ")) .. "\n")
             end
