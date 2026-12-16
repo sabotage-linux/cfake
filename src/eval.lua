@@ -4517,6 +4517,14 @@ end)
 reg("make_directory", function(args)
   for i = 1, #args do mkdir_p2(tostring(args[i])) end
 end)
+-- write_file(path content...): undocumented alias that oracle
+-- accepts as file(WRITE ...). Neovim generates *.test-include.c
+-- units with it. Delegate to the file handler.
+reg("write_file", function(args)
+  local _a = {"WRITE"}
+  for i = 1, #args do _a[#_a+1] = args[i] end
+  commands["file"](_a, nil)
+end)
 reg("file", function(args)
   local sub = tostring(args[1] or ""):upper()
   local _fsub_t0 = _ep2_on and _now() or 0
