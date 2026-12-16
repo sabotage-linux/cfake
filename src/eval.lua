@@ -1828,9 +1828,9 @@ local function _cond_bin_inline(uop, ltok, lq, rtok, rq)
   if uop == "STRGREATER" then return lt > rt end
   if uop == "STRLESS_EQUAL" then return lt <= rt end
   if uop == "STRGREATER_EQUAL" then return lt >= rt end
-  if uop == "EQUAL" then return tonumber(lt) == tonumber(rt) end
-  if uop == "LESS" then return (tonumber(lt) or 0) < (tonumber(rt) or 0) end
-  if uop == "GREATER" then return (tonumber(lt) or 0) > (tonumber(rt) or 0) end
+  if uop == "EQUAL" then local _a, _b = tonumber(lt), tonumber(rt); return _a ~= nil and _b ~= nil and _a == _b end
+  if uop == "LESS" then local _a, _b = tonumber(lt), tonumber(rt); if _a == nil or _b == nil then return false end; return _a < _b end
+  if uop == "GREATER" then local _a, _b = tonumber(lt), tonumber(rt); if _a == nil or _b == nil then return false end; return _a > _b end
   if uop == "LESS_EQUAL" then
     if tostring(lt):find(".", 1, true) or tostring(rt):find(".", 1, true) then return version_cmp(lt, rt) <= 0 end
     return (tonumber(lt) or 0) <= (tonumber(rt) or 0)
@@ -2905,9 +2905,9 @@ eval_condition = function(args, qflags)
           if _lvar and not _rvar then knob_note_compare(_ln, _rtok)
           elseif _rvar and not _lvar then knob_note_compare(_rn, _ltok) end
         end
-        if uop == "EQUAL" then return tonumber(_ltok) == tonumber(_rtok)
-        elseif uop == "LESS" then return (tonumber(_ltok) or 0) < (tonumber(_rtok) or 0)
-        elseif uop == "GREATER" then return (tonumber(_ltok) or 0) > (tonumber(_rtok) or 0)
+        if uop == "EQUAL" then local _na, _nb = tonumber(_ltok), tonumber(_rtok); return _na ~= nil and _nb ~= nil and _na == _nb
+        elseif uop == "LESS" then local _na, _nb = tonumber(_ltok), tonumber(_rtok); if _na == nil or _nb == nil then return false end; return _na < _nb
+        elseif uop == "GREATER" then local _na, _nb = tonumber(_ltok), tonumber(_rtok); if _na == nil or _nb == nil then return false end; return _na > _nb
         elseif uop == "STREQUAL" then return _ltok == _rtok
         elseif uop == "MATCHES" then
           return ere_find(_ltok, tostring(rhs))
