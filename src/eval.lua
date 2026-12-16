@@ -11680,13 +11680,12 @@ local function init_state(tc, defines)
   -- compiler / flags from env (blog5): required first, user last at emit time.
   _scope_set(root, "CMAKE_AR", tc.AR or "ar")
   _scope_set(root, "CMAKE_RANLIB", tc.RANLIB or "ranlib")
-  -- Multi-word compilers ("ccache gcc"): oracle stores the first
-  -- word in CMAKE_<LANG>_COMPILER and the rest (leading space
-  -- included) in CMAKE_<LANG>_COMPILER_ARG1. Scripts embed the
-  -- compiler quoted ("${CMAKE_CXX_COMPILER}" -E ...) for perl
-  -- code generators (WebKit); the unsplit string breaks those.
-  -- Split on first space for the scope vars only; tc.CC/tc.CXX keep
-  -- the full string for emit (config.mak CC/CXX stay multi-word).
+  -- Multi-word compilers ("ccache gcc"): CMAKE_<LANG>_COMPILER
+  -- holds the FULL string, ARG1 holds the rest after the first
+  -- word (leading space included). Scripts embed the compiler
+  -- quoted ("${CMAKE_CXX_COMPILER}" -E ...) for perl generators
+  -- (WebKit); first-word-only leaves the launcher alone with -E
+  -- and ccache rejects it. Emit uses tc.CC/tc.CXX (full string).
   local function _split_compiler(_full, _def)
     local _s = tostring(_full or _def)
     local _sp = _s:find(" ", 1, true)
@@ -11695,9 +11694,9 @@ local function init_state(tc, defines)
   end
   local _cc_c, _cc_a = _split_compiler(tc.CC, "cc")
   local _cxx_c, _cxx_a = _split_compiler(tc.CXX, "c++")
-  _scope_set(root, "CMAKE_C_COMPILER", _cc_c)
+  _scope_set(root, "CMAKE_C_COMPILER", tostring(tc.CC or "cc"))
   _scope_set(root, "CMAKE_C_COMPILER_ARG1", _cc_a)
-  _scope_set(root, "CMAKE_CXX_COMPILER", _cxx_c)
+  _scope_set(root, "CMAKE_CXX_COMPILER", tostring(tc.CXX or "c++"))
   _scope_set(root, "CMAKE_CXX_COMPILER_ARG1", _cxx_a)
   _scope_set(root, "CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or tc.CMAKE_C_COMPILER_ID or "Unknown")
   _scope_set(root, "CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or tc.CMAKE_CXX_COMPILER_ID or "Unknown")
