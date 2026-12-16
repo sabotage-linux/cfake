@@ -10896,6 +10896,7 @@ reg("find_package", function(args)
   if prefix ~= "" then
     search_dirs[#search_dirs+1] = prefix .. "/lib/cmake/" .. pkg
     search_dirs[#search_dirs+1] = prefix .. "/share/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = prefix .. "/share/" .. pkg .. "/cmake"
     search_dirs[#search_dirs+1] = prefix .. "/CMake"
   end
   -- Default system prefixes (CMakeFindPackageOrder semantics):
@@ -10907,11 +10908,14 @@ reg("find_package", function(args)
   if prefix ~= "/usr/local" then
     search_dirs[#search_dirs+1] = "/usr/local/lib/cmake/" .. pkg
     search_dirs[#search_dirs+1] = "/usr/local/share/cmake/" .. pkg
+    search_dirs[#search_dirs+1] = "/usr/local/share/" .. pkg .. "/cmake"
   end
   search_dirs[#search_dirs+1] = "/usr/lib/cmake/" .. pkg
   search_dirs[#search_dirs+1] = "/usr/share/cmake/" .. pkg
+  search_dirs[#search_dirs+1] = "/usr/share/" .. pkg .. "/cmake"
   search_dirs[#search_dirs+1] = "/lib/cmake/" .. pkg
   search_dirs[#search_dirs+1] = "/share/cmake/" .. pkg
+  search_dirs[#search_dirs+1] = "/share/" .. pkg .. "/cmake"
   for _, d in ipairs(search_paths) do
     search_dirs[#search_dirs+1] = d
     search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
