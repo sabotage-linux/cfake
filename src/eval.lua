@@ -13040,6 +13040,17 @@ function repl_emit_files(srcdir, builddir)
     local _nf = (R.cache or {})["CFAKE_FIND_BASIC"]
     if _nf == nil then _nf = os.getenv("CFAKE_FIND_BASIC") end
     if _nf ~= nil and _nf ~= "" then cm:write("export CFAKE_FIND_BASIC=" .. tostring(_nf) .. "\nCFAKE_FIND_BASIC=" .. tostring(_nf) .. "\n") end
+    -- LUA_CPATH / LUA_PATH set at configure time must reach generator
+    -- rules in nested sub-makes. GNU make does not propagate an env
+    -- prefix variable (VAR=val make) into a sub-make recipe unless
+    -- the variable is exported. config.mak is included by every
+    -- generated Makefile, so an export line here carries the value
+    -- into luajit generator invocations. Neovim recipe passes
+    -- LUA_CPATH=/lib/lua/5.1/?.so;; to the top make only.
+    local _lc = os.getenv("LUA_CPATH")
+    if _lc ~= nil and _lc ~= "" then cm:write("export LUA_CPATH=" .. tostring(_lc) .. "\nLUA_CPATH=" .. tostring(_lc) .. "\n") end
+    local _lp = os.getenv("LUA_PATH")
+    if _lp ~= nil and _lp ~= "" then cm:write("export LUA_PATH=" .. tostring(_lp) .. "\nLUA_PATH=" .. tostring(_lp) .. "\n") end
   end
   if truthy((R.cache or {})["CMAKE_VERBOSE_MAKEFILE"]) then cm:write("VERBOSE=1\n") end
   cm:close()
