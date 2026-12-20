@@ -4529,6 +4529,16 @@ reg("file", function(args)
   local sub = tostring(args[1] or ""):upper()
   local _fsub_t0 = _ep2_on and _now() or 0
   local _fkey = (_ep2_on and sub ~= "") and sub or nil
+  -- Mutating file subcommands must not race pending check probes:
+  -- oracle runs check_c_source_compiles inline, so a later
+  -- file(REMOVE conftest.map) must not delete the map before the
+  -- deferred probe link reads it (libjpeg-turbo version-script check).
+  -- Drain queued probe jobs before touching the filesystem.
+  if sub == "WRITE" or sub == "APPEND" or sub == "REMOVE" or sub == "REMOVE_RECURSE"
+     or sub == "RENAME" or sub == "TOUCH" or sub == "COPY" or sub == "COPY_IF_DIFFERENT"
+     or sub == "COPY_DIRECTORY" or sub == "DELETE" or sub == "MAKE_DIRECTORY" then
+    if repl.job_pending and repl.job_pending() > 0 then repl.job_drain() end
+  end
   if sub == "MAKE_DIRECTORY" then
     for i = 2, #args do mkdir_p2(tostring(args[i])) end
   elseif sub == "GLOB" then
