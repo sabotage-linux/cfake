@@ -6030,6 +6030,8 @@ end)
 reg("add_custom_target", function(args, ctx)
   local name = args[1]
   local command = {}; local depends = {}; local all = false; local exclude = false; local byproducts = {}; local workdir = nil
+  local verbatim = false
+  local argq = (ctx and (ctx._qflags or ctx.qflags)) or nil
   local i = 2
   local mode = nil
   while i <= #args do
@@ -6043,7 +6045,7 @@ reg("add_custom_target", function(args, ctx)
       if a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 1 end
       i = i + 1
     elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then i = i + 2
-    elseif a == "VERBATIM" then i = i + 1
+    elseif a == "VERBATIM" then verbatim = true; i = i + 1
     else
       if mode == "COMMAND" then command[#command+1] = tostring(a)
       elseif mode == "DEPENDS" then depends[#depends+1] = tostring(a)
@@ -6053,31 +6055,38 @@ reg("add_custom_target", function(args, ctx)
     end
   end
   local _segments = {}
+  local _segq = {}
   do
     local _in_cmd = false
     local _cur = {}
+    local _curq = {}
+    local _ai2 = 0
     for _, _a in ipairs(args) do
       if _a == "COMMAND" then
-        if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _cur = {} end
+        if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _segq[#_segq+1] = _curq; _cur = {}; _curq = {} end
         _in_cmd = true
       elseif _in_cmd then
         if _a == "DEPENDS" or _a == "BYPRODUCTS" or _a == "ALL" or _a == "EXCLUDE_FROM_ALL" or _a == "COMMENT" or _a == "WORKING_DIRECTORY" or _a == "VERBATIM" or _a == "USES_TERMINAL" or _a == "COMMAND_EXPAND_LISTS" or _a == "DEPFILE" or _a == "JOB_POOL" or _a == "JOB_SERVER_AWARE" then
           _in_cmd = false
         else
           _cur[#_cur+1] = _a
+          _curq[#_curq+1] = (argq and argq[_ai2]) or false
         end
       end
+      _ai2 = _ai2 + 1
     end
-    if #_cur > 0 then _segments[#_segments+1] = _cur end
-    if #_segments == 0 and #command > 0 then _segments = {command} end
+    if #_cur > 0 then _segments[#_segments+1] = _cur; _segq[#_segq+1] = _curq end
+    if #_segments == 0 and #command > 0 then _segments = {command}; _segq = {{}} for _k=1,#command do _segq[1][_k] = (argq and argq[_k]) or false end end
   end
-  customs[#customs+1] = {kind = "target", name = tostring(name), all = all and not exclude, exclude = exclude, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir, _qflags = (ctx and (ctx._qflags or ctx.qflags)) or nil}
+  customs[#customs+1] = {kind = "target", name = tostring(name), all = all and not exclude, exclude = exclude, command = command, segments = _segments, depends = depends, byproducts = byproducts, dir = cur_dir(), workdir = workdir, _qflags = (ctx and (ctx._qflags or ctx.qflags)) or nil, verbatim = verbatim, segq = _segq}
   custom_targets[tostring(name)] = true
 end)
-reg("add_custom_command", function(args)
+reg("add_custom_command", function(args, ctx)
   local outputs = {}; local depends = {}; local command = {}; local comment = nil
   local main_dep = nil; local byproducts = {}; local workdir = nil; local target_mode = nil
+  local verbatim = false
   local i = 1; local mode = nil
+  local argq = (ctx and (ctx._qflags or ctx.qflags)) or nil
   while i <= #args do
     local a = args[i]
     if a == "OUTPUT" then mode = "OUTPUT"; i = i + 1
@@ -6090,7 +6099,8 @@ reg("add_custom_command", function(args)
     elseif a == "COMMENT" then comment = args[i+1]; i = i + 2
     elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 2
     elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then i = i + 2
-    elseif a == "VERBATIM" or a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" then i = i + 1
+    elseif a == "VERBATIM" then verbatim = true; i = i + 1
+    elseif a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" then i = i + 1
     else
       if mode == "OUTPUT" then outputs[#outputs+1] = tostring(a)
       elseif mode == "BYPRODUCTS" then byproducts[#byproducts+1] = tostring(a)
@@ -6103,14 +6113,17 @@ reg("add_custom_command", function(args)
   end
   -- multiple COMMAND segments preserved as segments list for emission joined by &&
   local segments = {}
+  local segq = {}
   do
     local curseg = {}
+    local curq = {}
+    local _ai = 0
     -- command[] currently has COMMAND keywords stripped; re-split not possible here.
     -- Instead handled below by re-scanning args for COMMAND boundaries.
     local in_cmd = false
     for _, a in ipairs(args) do
       if a == "COMMAND" then
-        if in_cmd and #curseg > 0 then segments[#segments+1] = curseg; curseg = {} end
+        if in_cmd and #curseg > 0 then segments[#segments+1] = curseg; segq[#segq+1] = curq; curseg = {}; curq = {} end
         in_cmd = true
       elseif in_cmd then
         -- stop collecting at mode keywords that end the command list
@@ -6118,11 +6131,13 @@ reg("add_custom_command", function(args)
           in_cmd = false
         else
           curseg[#curseg+1] = a
+          curq[#curq+1] = (argq and argq[_ai]) or false
         end
       end
+      _ai = _ai + 1
     end
-    if #curseg > 0 then segments[#segments+1] = curseg end
-    if #segments == 0 then segments = {command} end
+    if #curseg > 0 then segments[#segments+1] = curseg; segq[#segq+1] = curq end
+    if #segments == 0 then segments = {command}; segq = {{}} for _k=1,#command do segq[1][_k] = (argq and argq[_k]) or false end end
   end
   -- Preserve per-arg quoted flags for quoted-empty emission
   -- (boringssl perlasm '' flavor arg). Handler ctx is the dispatch
@@ -6133,10 +6148,10 @@ reg("add_custom_command", function(args)
   if ctx and ctx._qflags then _cqf = ctx._qflags
   elseif ctx and ctx.qflags then _cqf = ctx.qflags end
   if target_mode then
-    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir, _qflags = _cqf}
+    customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir, _qflags = _cqf, verbatim = verbatim, segq = segq}
   else
     if main_dep then depends[#depends+1] = main_dep end
-    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment, _qflags = _cqf}
+    customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment, _qflags = _cqf, verbatim = verbatim, segq = segq}
   end
 end)
 
@@ -13889,7 +13904,7 @@ function repl_emit_files(srcdir, builddir)
             local parts = {}
             if tostring(seg[2] or "") == "ARGS" then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
             local _first = true
-            local _segq = c._qflags
+            local _segq = (c.segq and c.segq[_seg_i]) or c._qflags
             for _ai, a in ipairs(seg) do
               local _e = expand_all(tostring(a), nil)
               if _first then _e = map_command_first(_e); _first = false end
@@ -13901,7 +13916,10 @@ function repl_emit_files(srcdir, builddir)
               -- List expansion without COMMAND_EXPAND_LISTS: an
               -- unquoted arg expanding to a;b becomes two words
               -- (empty pieces drop). Quoted args stay one word.
-              if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not (_segq and _segq[_ai]) and _ai > 1 then
+              -- VERBATIM keeps every argv token whole: semicolons
+              -- inside one argument stay inside it (innoextract
+              -- VersionScript -DVERSION_SOURCES=a;b;c).
+              if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not c.verbatim and not (_segq and _segq[_ai]) and _ai > 1 then
                 for _p in (_e .. ";"):gmatch("(.-);") do
                   if _p ~= "" then parts[#parts+1] = shell_quote_recipe(_p) end
                 end
@@ -13964,7 +13982,7 @@ function repl_emit_files(srcdir, builddir)
         if not _segs or #_segs == 0 then _segs = (c.command and #c.command > 0) and {c.command} or {} end
         local _twd = ""
         if c.workdir then _twd = "cd " .. shell_quote(c.workdir) .. " && " end
-        for _, _seg in ipairs(_segs) do
+        for _segi2, _seg in ipairs(_segs) do
           if #_seg > 0 then
             local _sc = script_mode_command(_seg)
             if _sc then
@@ -13973,11 +13991,11 @@ function repl_emit_files(srcdir, builddir)
               local _parts = {}
               if tostring(_seg[2] or "") == "ARGS" then local _ns = {_seg[1]}; for _i = 3, #_seg do _ns[#_ns+1] = _seg[_i] end; _seg = _ns end
               local _first2 = true
-              local _segq2 = c._qflags
+              local _segq2 = (c.segq and c.segq[_segi2]) or c._qflags
               for _ai2, _a in ipairs(_seg) do
                 local _e = expand_all(tostring(_a), nil)
                 if _first2 then _e = map_command_first(_e); _first2 = false end
-                if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not (_segq2 and _segq2[_ai2]) and _ai2 > 1 then
+                if _e ~= "\001QEMPTY\001" and _e:find(";", 1, true) and not c.verbatim and not (_segq2 and _segq2[_ai2]) and _ai2 > 1 then
                   for _p in (_e .. ";"):gmatch("(.-);") do
                     if _p ~= "" then _parts[#_parts+1] = shell_quote_recipe(_p) end
                   end
