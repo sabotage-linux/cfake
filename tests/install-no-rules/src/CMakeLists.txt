@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 2.8)
+project(inr C)
+add_library(inr src.c)
+# luv-style gate: empty CMAKE_INSTALL_PREFIX disables install()
+if (CMAKE_INSTALL_PREFIX)
+  install(TARGETS inr ARCHIVE DESTINATION "${CMAKE_INSTALL_PREFIX}/lib")
+endif()

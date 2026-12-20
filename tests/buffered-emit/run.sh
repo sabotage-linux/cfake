@@ -10,6 +10,7 @@ test -s "$T/b/Makefile" || { cat "$T/conf.log"; exit 1; }
 test -s "$T/b/config.mak" || { cat "$T/conf.log"; exit 1; }
 make -C "$T/b" -j2 > "$T/make.log" 2>&1 || { cat "$T/make.log"; exit 1; }
 test -x "$T/b/app" || { ls "$T/b" | head -20; cat "$T/make.log"; exit 1; }
-grep -q "^install:" "$T/b/Makefile" || { echo "no install rule"; exit 1; }
+grep -q "^install:" "$T/b/Makefile" && { echo "install rule present without install() rules"; exit 1; }
+make -C "$T/b" install >/dev/null 2>&1 && { echo "make install must fail without install rules"; exit 1; }
 grep -q "^clean:" "$T/b/Makefile" || { echo "no clean rule"; exit 1; }
 echo "buffered-emit OK"
