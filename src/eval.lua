@@ -10439,7 +10439,7 @@ reg("include", function(args)
     -- named Find* (LLVM FindPrefixFromConfig) must not trigger probes.
     local _txt = read_all(path) or ""
     local _is_finder = _txt:find("_FOUND", 1, true) ~= nil or _txt:find("find_package_handle_standard_args", 1, true) ~= nil or _txt:find("FPHSA", 1, true) ~= nil
-    if _is_finder and _pre_up_found == nil and not truthy(get_var(_up .. "_FOUND")) and not truthy(get_var(_pkg .. "_FOUND")) and repl_find_fallback_fwd then repl_find_fallback_fwd(_pkg, _up, nil) end
+    if _is_finder and _pre_up_found == nil and not truthy(get_var(_up .. "_FOUND")) and not truthy(get_var(_pkg .. "_FOUND")) and repl_find_fallback_fwd and not tostring(name):lower():find("packagehandlestandardargs", 1, true) then repl_find_fallback_fwd(_pkg, _up, nil) end
     if result_var then set_var(result_var, path) end
     return
   end
@@ -11109,6 +11109,7 @@ local function find_kind(args, kind)
   if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then return end
   local names = {}; local paths = {}; local suffixes = {}; local _no_default = false
   local i = 2; local mode = nil
+
   while i <= #args do
     local a = args[i]
     if a == "PATHS" or a == "HINTS" then mode = "PATHS"; i = i + 1
@@ -11118,6 +11119,9 @@ local function find_kind(args, kind)
     elseif a == "NO_PACKAGE_ROOT_PATH" or a == "NO_CMAKE_PATH" or a == "NO_CMAKE_ENVIRONMENT_PATH" or a == "NO_SYSTEM_ENVIRONMENT_PATH" or a == "NO_CMAKE_SYSTEM_PATH" or a == "CMAKE_FIND_ROOT_PATH_BOTH" or a == "ONLY_CMAKE_FIND_ROOT_PATH" or a == "NO_CMAKE_BUILDS_PATH" or a == "CMP0144" then i = i + 1
     elseif a == "PATH_SUFFIXES" then
       mode = "SUFFIXES"; i = i + 1
+    elseif mode == nil and #names > 0 and tostring(a):sub(1,1) == "/" then
+      -- positional paths after the first name (find_library(VAR name /dir...))
+      paths[#paths+1] = a; i = i + 1
     else
       if mode == "PATHS" then paths[#paths+1] = a
       elseif mode == "SUFFIXES" then suffixes[#suffixes+1] = a
