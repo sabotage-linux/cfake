@@ -308,6 +308,17 @@ void toolchain_free(Toolchain *tc) {
   free(tc->ar); free(tc->ranlib); free(tc->strip); free(tc->ld_tool); free(tc->nm_tool);
   free(tc->objcopy); free(tc->pkg_config); free(tc->target_name); free(tc->target_processor); free(tc->target_triplet); free(tc->target_macros); free(tc->host_name); free(tc->host_processor); free(tc->host_triplet); free(tc->host_macros); free(tc->build_dir); free(tc->probe_dir); free(tc);
 }
+static void probe_log_append(Toolchain *tc, const char *tag, const char *cmdline, const char *out, const char *err) {
+  if (!tc || !tc->build_dir) return;
+  char path[1400]; snprintf(path, sizeof path, "%s/config.log", tc->build_dir);
+  FILE *f = fopen(path, "a");
+  if (!f) return;
+  fprintf(f, "\n===== %s =====\n", tag ? tag : "probe");
+  if (cmdline) fprintf(f, "command: %s\n", cmdline);
+  if (out && *out) fprintf(f, "stdout:\n%s\n", out);
+  if (err && *err) fprintf(f, "stderr:\n%s\n", err);
+  fclose(f);
+}
 int is_cross(Toolchain *tc) {
   if (tc->cross_compile && tc->cross_compile[0]) return 1;
   if (tc->target_triplet && tc->target_triplet[0] &&
@@ -370,7 +381,20 @@ static int do_probe(Toolchain *tc, int is_cxx, const char *code, const char *ext
     snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0 -g0",
       compiler, tc->cppflags, flags, extra ? extra : "", src, out);
   if (tc->verbose) fprintf(stderr, "[probe] %s\n", cmd);
-  return run_shell(cmd, NULL, 0) == 0;
+  /* compile checks are muted on the console; their command line, stdout
+     and stderr go to builddir/config.log for debugging misdetections. */
+  {
+    char full[9216];
+    char lg[1400]; snprintf(lg, sizeof lg, "%s/config.log", tc->build_dir ? tc->build_dir : ".");
+    snprintf(full, sizeof full, "{ %s ; } >> %s 2>> %s", cmd, lg, lg);
+    int rc = run_shell(full, NULL, 0);
+    {
+      char hdr[9216];
+      snprintf(hdr, sizeof hdr, "\n===== probe %s =====\ncommand: %s\nrc: %d\n", link_it ? "link" : "compile", cmd, rc);
+      FILE *f = fopen(lg, "a"); if (f) { fputs(hdr, f); fclose(f); }
+    }
+    return rc == 0;
+  }
 }
 /* ---- parallel job pool ---- */
 #include <signal.h>
@@ -390,6 +414,7 @@ struct Job {
   char *workdir;   /* per-job probe dir */
   char *outpath;   /* stdout capture file */
   char *errpath;   /* stderr capture file */
+  char *logpath;   /* builddir/config.log for compile-check logging */
   Job *next;
 };
 
@@ -530,6 +555,7 @@ static Job *job_new(Toolchain *tc, int kind) {
   j->workdir = xstrdup(buf);
   j->outpath = job_capture_path(j, ".out");
   j->errpath = job_capture_path(j, ".err");
+  if (tc && tc->build_dir) { char lg[1400]; snprintf(lg, sizeof lg, "%s/config.log", tc->build_dir); j->logpath = xstrdup(lg); }
   job_enqueue(j);
   return j;
 }
@@ -624,16 +650,35 @@ char *job_wait(Job *j, int *rc_out, char **err_out) {
   }
   if (rc_out) *rc_out = j->rc;
   if (err_out) *err_out = read_capture(j->errpath);
+  {
+    char *o = read_capture(j->outpath);
+    char *e = read_capture(j->errpath);
+    if (j->logpath && (j->kind == JOB_PROBE_COMPILE || j->kind == JOB_PROBE_LINK || j->kind == JOB_PROBE_FLAG)) {
+      FILE *f = fopen(j->logpath, "a");
+      if (f) {
+        fprintf(f, "\n===== job %d kind %d rc %d =====\ncommand: %s\nstdout:\n%s\nstderr:\n%s\n",
+                j->id, j->kind, j->rc, j->cmd ? j->cmd : "", o ? o : "", e ? e : "");
+        fclose(f);
+      }
+    }
+    free(o); free(e);
+  }
   return read_capture(j->outpath);
 }
 void job_free(Job *j) {
   if (!j) return;
   job_unlink(j);
+  if (j->logpath && (j->kind == JOB_PROBE_COMPILE || j->kind == JOB_PROBE_LINK || j->kind == JOB_PROBE_FLAG)) {
+    char *o = read_capture(j->outpath); char *e = read_capture(j->errpath);
+    FILE *f = fopen(j->logpath, "a");
+    if (f) { fprintf(f, "\n===== job %d free rc %d =====\ncommand: %s\nstdout:\n%s\nstderr:\n%s\n", j->id, j->rc, j->cmd?j->cmd:"", o?o:"", e?e:""); fclose(f); }
+    free(o); free(e);
+  }
   if (j->workdir) {
     /* best-effort cleanup of capture files; probe sources stay for debug */
     unlink(j->outpath); unlink(j->errpath);
   }
-  free(j->cmd); free(j->code); free(j->extra); free(j->workdir); free(j->outpath); free(j->errpath);
+  free(j->cmd); free(j->code); free(j->extra); free(j->workdir); free(j->outpath); free(j->errpath); free(j->logpath);
   free(j);
 }
 void job_drain_all(void) {
