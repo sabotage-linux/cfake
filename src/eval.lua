@@ -1131,7 +1131,7 @@ local function expand_genex_in_string(s, ctx_target)
       if want then return (id == want) and id or "" end
       return id
     end
-    if _head == "BUILD_INTERFACE" then return expand_vars(_rest or "") end
+    if _head == "BUILD_INTERFACE" then return expand_genex_in_string(expand_vars(_rest or ""), ctx_target) end
     if _head == "INSTALL_INTERFACE" then return "" end
     if _head == "LINK_ONLY" then return expand_genex_simple(_rest or "") end
     if _head == "GENEX_EVAL" then
@@ -1197,6 +1197,7 @@ local function expand_genex_in_string(s, ctx_target)
         prop2 = inner:match("^TARGET_PROPERTY:(.+)$")
         tn2 = ctx_target
       end
+      if tn2 and tostring(tn2):find("$<", 1, true) then tn2 = expand_genex_in_string(tostring(tn2), ctx_target) end
       local tt2 = tn2 and targets[resolve_target(tn2)]
       if tt2 and prop2 then
         if prop2 == "INCLUDE_DIRECTORIES" then
@@ -14622,11 +14623,9 @@ function repl_emit_files(srcdir, builddir)
           local _incnames = {}
           for _inc in _srcdata:gmatch("#%s*include%s*\"([^\"]+)\"") do
             _incnames[_inc] = true
-            _incnames[basename(_inc)] = true
           end
           for _inc in _srcdata:gmatch("#%s*include%s*<([^>]+)>") do
             _incnames[_inc] = true
-            _incnames[basename(_inc)] = true
           end
           local _ep_g0 = _ep_on and _now() or 0
           local _tsrc_gen = t._tsrc_gen_set
@@ -14771,7 +14770,7 @@ function repl_emit_files(srcdir, builddir)
                 local _ent = table.remove(_stack)
                 local _n, _from = _ent[1], _ent[2]
                 if not _c[_n] then
-                  _c[_n] = true; _c[basename(_n)] = true
+                  _c[_n] = true
                   local _p2 = nil
                   if _from then
                     local _cand = dirname(_from) .. "/" .. _n
