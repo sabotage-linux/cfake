@@ -66,7 +66,14 @@ CMAKE_BUILD_TYPE is kept as a variable but adds no flags; optimization is
 whatever CFLAGS/CXXFLAGS say. No toolchain file exists. Probes compile or
 link test code with CC/CPPFLAGS/CFLAGS/LDFLAGS; they never run a target
 binary and never scan the host filesystem for headers or libraries.
-find_package uses our Find modules, then pkg-config, then -l<name> probes.
+find_package uses package-specific Find modules/config files. With
+CFAKE_FIND_BASIC=ON (cache variable or environment) it first checks
+pkg-config and a direct -l<name> compiler link probe derived from the
+package name, and falls back to the package files if both fail. The
+fast path probes headers/libraries with the configured compiler so
+the toolchain include and lib paths are honoured, and creates the
+usual imported targets/compile usage. PKG_CONFIG overrides the
+pkg-config executable for all probes and pkg_check_modules calls.
 
 Platform identity (target vs host), never uname:
   CMAKE_SYSTEM_NAME / CMAKE_SYSTEM_PROCESSOR / CMAKE_SYSTEM_VERSION /
@@ -139,6 +146,15 @@ Compiler identity override (for bespoke compilers such as cproc, 8cc):
   Scripts that branch on the ID then see CPROC, while GNU-surface
   checks (CMAKE_COMPILER_IS_GNUCC and friends) still pass through
   the SIMULATE_ID. Versions come from the compiler itself.
+
+CFAKE_FIND_BASIC (cache variable or environment, default OFF):
+  Prefer cheap package discovery before evaluating package-specific
+  Find<name>.cmake or <name>Config.cmake files. Probes pkg-config
+  (honouring PKG_CONFIG/PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR) and
+  a direct -l<name> compiler link probe, then falls back to package
+  files when they fail. With OFF the package files run first and the
+  probes remain the last resort. Compiler probes use CC/CPPFLAGS/
+  CFLAGS/LDFLAGS, so cross-toolchain paths stay authoritative.
 
 CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
   -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The knob
