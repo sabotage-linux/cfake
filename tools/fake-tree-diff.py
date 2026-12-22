@@ -151,9 +151,26 @@ class TreeNormalizer:
         elif token.startswith("--sysroot="):
             token = "--sysroot=" + self.path(token[len("--sysroot="):], cwd_rel)
         if self.root in token:
-            token = token.replace(self.root + "/", "<TREE>/")
-            if token == self.root:
-                token = "<TREE>"
+            root = self.root
+            out = []
+            i = 0
+            path_chars = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/")
+            while True:
+                j = token.find(root, i)
+                if j < 0:
+                    out.append(token[i:])
+                    break
+                if j > 0 and token[j - 1] in path_chars:
+                    out.append(token[i:j + len(root)])
+                    i = j + len(root)
+                    continue
+                out.append(token[i:j])
+                m = re.match(r"[A-Za-z0-9_./+\-]*", token[j + len(root):])
+                suffix = m.group(0) if m else ""
+                ap = norm_abs(root + suffix)
+                out.append(self.abs_to_display(ap))
+                i = j + len(root) + len(suffix)
+            token = "".join(out)
         return token
 
 
@@ -617,15 +634,15 @@ def compare_trees(real_root, cfake_root, mappings, include_depflags=False):
                         agg["source_missing"][x] += n
                     for x, n in ext.items():
                         agg["source_extra"][x] += n
-                ac, bc = Counter(ca["inputs"]), Counter(cb["inputs"])
-                miss, ext = counter_diff(ac, bc)
+                ia, ib = set(ca["inputs"]), set(cb["inputs"])
+                miss, ext = ia - ib, ib - ia
                 if miss or ext:
-                    d["diffs"]["input_missing"] = dict(miss)
-                    d["diffs"]["input_extra"] = dict(ext)
-                    for x, n in miss.items():
-                        agg["input_missing"][x] += n
-                    for x, n in ext.items():
-                        agg["input_extra"][x] += n
+                    d["diffs"]["input_missing"] = {x: 1 for x in miss}
+                    d["diffs"]["input_extra"] = {x: 1 for x in ext}
+                    for x in miss:
+                        agg["input_missing"][x] += 1
+                    for x in ext:
+                        agg["input_extra"][x] += 1
                 fa, fb = set(ca["flags"]), set(cb["flags"])
                 fm = {x: 1 for x in fa - fb}
                 fe = {x: 1 for x in fb - fa}
