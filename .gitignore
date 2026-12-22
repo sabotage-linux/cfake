@@ -4,3 +4,6 @@ src/eval_data.c
 cfake
 .lua-flavour
 .lua-flavour.tmp
+tools/fakecc
+tools/fake++
+__pycache__/
