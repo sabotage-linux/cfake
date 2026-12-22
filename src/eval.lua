@@ -1211,8 +1211,20 @@ local function expand_genex_in_string(s, ctx_target)
       local tt2 = tn2 and targets[resolve_target(tn2)]
       if tt2 and prop2 then
         if prop2 == "INCLUDE_DIRECTORIES" then
-          local parts = {}
-          for _, x in ipairs(tt2.includes_priv or {}) do parts[#parts+1] = tostring(x) end
+          local parts, _seenp = {}, {}
+          local function _addp(x)
+            local sx = tostring(x)
+            if sx ~= "" and sx:sub(1,1) ~= "/" and not sx:find("$<", 1, true) then
+              sx = (tt2.dir_src or ".") .. "/" .. sx
+            end
+            if sx ~= "" and not _seenp[sx] then _seenp[sx] = true; parts[#parts+1] = sx end
+          end
+          for _, x in ipairs(tt2.includes_priv or {}) do _addp(x) end
+          if S._collect_link_interface then
+            local _ci_incs = S._collect_link_interface(tt2)
+            for _, x in ipairs(_ci_incs or {}) do _addp(x) end
+          end
+          if tt2._autogen_dir then _addp(tostring(tt2._autogen_dir) .. "/include") end
           local _pv = table.concat(parts, ";")
           if _pv:find("$<", 1, true) then _pv = expand_genex_in_string(_pv, ctx_target) end
           return _pv
@@ -12749,6 +12761,7 @@ local function collect_link_interface(t)
   _collect_cache[t.name] = {incs, defs, opts, stds, linkopts}
   return incs, defs, opts, stds, linkopts
 end
+S._collect_link_interface = collect_link_interface
 local function deps_on_str(t)
   local raw = t.props.DEPENDS_ON or ""
   local autogen_raw = t.props.AUTOGEN_TARGET_DEPENDS or ""
@@ -14814,7 +14827,7 @@ function repl_emit_files(srcdir, builddir)
     if t.type == "SHARED" or t.type == "MODULE" then
       pic = " -fPIC"
     elseif _pic_on then
-      pic = " -fPIC"
+      if t.type == "EXECUTABLE" then pic = " -fPIE" else pic = " -fPIC" end
     end
     -- link closure
     local link_toks = {}
@@ -14914,6 +14927,10 @@ function repl_emit_files(srcdir, builddir)
       if moc_bin == "" then
         local _h = io.popen("command -v moc 2>/dev/null"); if _h then moc_bin = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close() end
       end
+      if t._autogen_dir then
+        local _autogen_dir2 = t._autogen_dir or (t.dir_bin .. "/" .. t.name .. "_autogen")
+        dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, _autogen_dir2 .. "/include")
+      end
       if moc_bin ~= "" then
         local _mocflags = ""
         for _, _d in ipairs(dir_incs) do if tostring(_d) ~= "" then _mocflags = _mocflags .. " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(tostring(_d)))) end end
@@ -14950,8 +14967,6 @@ function repl_emit_files(srcdir, builddir)
           mw("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(rel_or_abs(builddir, _mi.src)) .. " -o " .. _mi.out .. "\n\n")
         end
         if #automoc_out > 0 then
-          local _autogen_dir2 = t._autogen_dir or (t.dir_bin .. "/" .. t.name .. "_autogen")
-          dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, _autogen_dir2 .. "/include")
           t._automoc_out = automoc_out
         end
       end
