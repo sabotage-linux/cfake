@@ -804,6 +804,14 @@ local function set_var(name, value, parent)
 end
 local function is_defined(name)
   if name == nil or name == "" then return false end
+  local _ds = tostring(name)
+  local _dc = _ds:match("^CACHE{(.*)}$")
+  if _dc then return cache_vars[_dc] ~= nil end
+  local _de = _ds:match("^ENV{(.*)}$")
+  if _de then
+    if S._env_overrides and S._env_overrides[_de] ~= nil then return S._env_overrides[_de] ~= false end
+    return os.getenv(_de) ~= nil
+  end
   local _v, _idx, _present = _resolve_name(name)
   if _present then
     if _v ~= _UNDEF then return true end
@@ -1229,6 +1237,41 @@ local function expand_genex_in_string(s, ctx_target)
           if _pv:find("$<", 1, true) then _pv = expand_genex_in_string(_pv, ctx_target) end
           return _pv
         end
+        if prop2 == "COMPILE_DEFINITIONS" or prop2 == "COMPILE_OPTIONS" then
+          local _isdefs = (prop2 == "COMPILE_DEFINITIONS")
+          local _arr = _isdefs and tt2.defs_priv or tt2.opts_priv
+          local _raw = {}
+          for _, x in ipairs(_arr or {}) do _raw[#_raw+1] = x end
+          local _pv = tt2.props[prop2] or ""
+          if S._is_rope(_pv) then _pv = S._rope_flat(_pv) end
+          if _pv ~= "" then
+            for _, x in ipairs(split_top(tostring(_pv), ";")) do _raw[#_raw+1] = x end
+          end
+          if S._collect_link_interface then
+            local _ci_incs, _ci_defs, _ci_opts = S._collect_link_interface(tt2)
+            local _extra = _isdefs and _ci_defs or _ci_opts
+            for _, x in ipairs(_extra or {}) do _raw[#_raw+1] = x end
+          end
+          local _exp = S._expand_tokens_for_target and S._expand_tokens_for_target(_raw, tt2.name) or _raw
+          return table.concat(_exp, ";")
+        end
+        if prop2 == "INTERFACE_COMPILE_DEFINITIONS" or prop2 == "INTERFACE_COMPILE_OPTIONS" then
+          local parts, _seenp = {}, {}
+          local function _addv(x)
+            local sx = tostring(x)
+            if sx ~= "" and not _seenp[sx] then _seenp[sx] = true; parts[#parts+1] = sx end
+          end
+          local _arr = (prop2 == "INTERFACE_COMPILE_DEFINITIONS") and tt2.defs_pub or tt2.opts_pub
+          for _, x in ipairs(_arr or {}) do _addv(x) end
+          local _pv = tt2.props[prop2] or ""
+          if S._is_rope(_pv) then _pv = S._rope_flat(_pv) end
+          if _pv ~= "" then
+            for _, x in ipairs(split_top(tostring(_pv), ";")) do _addv(x) end
+          end
+          local _out = table.concat(parts, ";")
+          if _out:find("$<", 1, true) then _out = expand_genex_in_string(_out, ctx_target) end
+          return _out
+        end
         if prop2 == "SOURCES" then
           local parts = {}
           for _, x in ipairs(tt2.sources or {}) do
@@ -1250,6 +1293,10 @@ local function expand_genex_in_string(s, ctx_target)
           return _pv
         end
         local _tpv = tt2.props[prop2] or ""; if S._is_rope(_tpv) then _tpv = S._rope_flat(_tpv) end
+        if (_tpv == nil or _tpv == "") and S._std_target_prop then
+          local _spv = S._std_target_prop(tt2, prop2)
+          if _spv ~= nil then _tpv = tostring(_spv) end
+        end
         if type(_tpv) == "string" and _tpv:find("$<", 1, true) then _tpv = expand_genex_in_string(_tpv, ctx_target) end
         return _tpv
       end
@@ -5374,6 +5421,21 @@ reg("set_property", function(args)
           local vals = {}
           local j = i + 2
           while j <= #args and args[j] ~= "PROPERTY" and args[j] ~= "APPEND" and args[j] ~= "APPEND_STRING" do vals[#vals+1] = tostring(args[j]); j = j + 1 end
+          if append and (t.props[k] == nil or t.props[k] == "") then
+            local _seed = nil
+            if k == "INTERFACE_COMPILE_DEFINITIONS" then _seed = t.defs_pub
+            elseif k == "COMPILE_DEFINITIONS" then _seed = t.defs_priv
+            elseif k == "INTERFACE_COMPILE_OPTIONS" then _seed = t.opts_pub
+            elseif k == "COMPILE_OPTIONS" or k == "COMPILE_FLAGS" then _seed = t.opts_priv
+            elseif k == "INTERFACE_INCLUDE_DIRECTORIES" then _seed = t.includes_pub
+            elseif k == "INCLUDE_DIRECTORIES" then _seed = t.includes_priv
+            elseif k == "INTERFACE_LINK_LIBRARIES" then _seed = t.link_libs_pub or t.link_libs
+            elseif k == "LINK_LIBRARIES" then _seed = t.link_libs
+            elseif k == "INTERFACE_LINK_OPTIONS" then _seed = t.linkopts_pub
+            elseif k == "LINK_OPTIONS" or k == "LINK_FLAGS" then _seed = t.linkopts
+            end
+            if _seed and #_seed > 0 then t.props[k] = table.concat(_seed, ";") end
+          end
           local joined = table.concat(vals, ";")
           if not append and not append_string and #vals == 0 then t.props[k] = nil
           elseif append and append_string and t.props[k] ~= nil and t.props[k] ~= "" then t.props[k] = S._rope_append_node(t.props[k], {joined})
@@ -5405,6 +5467,16 @@ reg("set_property", function(args)
           elseif k == "INTERFACE_INCLUDE_DIRECTORIES" then
             t.includes_pub = {}
             for _, part in ipairs(list_of(t.props[k])) do t.includes_pub[#t.includes_pub+1] = part end
+          elseif k == "INTERFACE_LINK_LIBRARIES" or k == "LINK_LIBRARIES" then
+            local _lv = list_of(t.props[k])
+            if k == "INTERFACE_LINK_LIBRARIES" then
+              t.link_libs_pub = {}
+              t.link_libs = {}
+              for _, part in ipairs(_lv) do t.link_libs[#t.link_libs+1] = part; t.link_libs_pub[#t.link_libs_pub+1] = part end
+            else
+              t.link_libs = {}
+              for _, part in ipairs(_lv) do t.link_libs[#t.link_libs+1] = part end
+            end
           end
           append = false; append_string = false
           i = j
@@ -5464,15 +5536,29 @@ reg("set_property", function(args)
       else i = i + 1 end
     end
   elseif scope == "SOURCE" then
-    -- store per-source props in target ctx: keep in S.source_props[src][k]=v
+    -- store per-source props in target ctx: keep in S.source_props[abs][k]=v
     S.source_props = S.source_props or {}
-    local src = args[2]; S.source_props[src] = S.source_props[src] or {}
+    local src = S._source_prop_key(args[2]); S.source_props[src] = S.source_props[src] or {}
     local i = 3
     while i <= #args do
       if args[i] == "PROPERTY" then S.source_props[src][args[i+1]] = args[i+2] or ""; i = i + 3 else i = i + 1 end
     end
   end
 end)
+S._source_prop_key = function(p)
+  local s = tostring(p or "")
+  if s == "" then return s end
+  if s:sub(1, 1) == "/" then return S._norm_abs and S._norm_abs(s) or s end
+  local cd = cur_dir()
+  local sfull = (cd and cd.src and cd.src ~= "") and (cd.src .. "/" .. s) or nil
+  local bfull = (cd and cd.bin and cd.bin ~= "") and (cd.bin .. "/" .. s) or nil
+  local chosen = nil
+  if sfull and file_exists(sfull) then chosen = sfull
+  elseif bfull then chosen = bfull
+  elseif sfull then chosen = sfull
+  else chosen = s end
+  return S._norm_abs and S._norm_abs(chosen) or chosen
+end
 S._std_target_prop = function(t, prop)
   if prop == "BINARY_DIR" then return t.dir_bin or "" end
   if prop == "SOURCE_DIR" then return t.dir_src or "" end
@@ -5488,6 +5574,7 @@ S._std_target_prop = function(t, prop)
     else return "UNKNOWN_LIBRARY" end
   end
   if prop == "IMPORTED" then return t.imported and "TRUE" or "FALSE" end
+  if prop == "LINK_LIBRARIES" then return table.concat(t.link_libs or {}, ";") end
   if prop == "SOURCES" then
     local parts = {}
     for _, x in ipairs(t.sources or {}) do
@@ -5566,8 +5653,7 @@ reg("get_property", function(args)
     local _sp = S.source_props or {}
     local _v = nil
     local _srcs = tostring(_src or "")
-    local _cands = {_srcs, basename(_srcs)}
-    if cur_dir() and cur_dir().src and _src then _cands[#_cands+1] = cur_dir().src .. "/" .. _srcs end
+    local _cands = {S._source_prop_key(_src)}
     for _, _c in ipairs(_cands) do if _sp[_c] and prop and _sp[_c][prop] ~= nil then _v = _sp[_c][prop]; break end end
     if _want_set then
       set_var(outvar, (_v ~= nil and _v ~= "") and "TRUE" or "FALSE")
@@ -5779,10 +5865,8 @@ reg("get_source_file_property", function(args)
   local outvar, src, prop = args[1], args[2], args[3]
   local sp = S.source_props or {}
   local v = nil
-  local _srcs = tostring(src or "")
-  local cands = {_srcs, basename(_srcs)}
-  if cur_dir() and cur_dir().src then cands[#cands+1] = cur_dir().src .. "/" .. _srcs end
-  for _, c in ipairs(cands) do if sp[c] and sp[c][prop] ~= nil then v = sp[c][prop]; break end end
+  local _key = S._source_prop_key(src)
+  if sp[_key] and sp[_key][prop] ~= nil then v = sp[_key][prop] end
   if v == nil then
     set_var(outvar, "NOTFOUND")
   else
@@ -5815,8 +5899,9 @@ reg("set_source_files_properties", function(args)
     else pairs_[#pairs_+1] = a end
   end
   for _, src in ipairs(srcs) do
-    S.source_props[src] = S.source_props[src] or {}
-    for i = 1, #pairs_, 2 do S.source_props[src][pairs_[i]] = pairs_[i+1] or "" end
+    local _sk = S._source_prop_key(src)
+    S.source_props[_sk] = S.source_props[_sk] or {}
+    for i = 1, #pairs_, 2 do S.source_props[_sk][pairs_[i]] = pairs_[i+1] or "" end
   end
 end)
 
@@ -6888,6 +6973,33 @@ local function shell_quote_early(s)
   return table.concat(parts, "")
 end
 shell_quote = shell_quote_early
+S._pkg_cmake_exe = function()
+  local v = get_var("PKG_CONFIG_EXECUTABLE")
+  if v ~= nil then
+    local sv = tostring(v)
+    if sv ~= "" and not sv:match("%-NOTFOUND$") then return sv end
+  end
+  return ""
+end
+S._pkg_effective_exe = function()
+  local v = S._pkg_cmake_exe()
+  if v ~= "" then return v end
+  local env = os.getenv("PKG_CONFIG")
+  if env and env ~= "" then return env end
+  if repl.get_pkg_config then return tostring(repl.get_pkg_config() or "") end
+  return ""
+end
+S._pkg_cfg_sync = function()
+  if repl.set_pkg_config then repl.set_pkg_config(S._pkg_cmake_exe()) end
+end
+__CFK_PKG_SYNC__ = function(args)
+  S._pkg_cfg_sync()
+  return repl.pkg_config(args)
+end
+__CFK_PKG_ASYNC__ = function(args)
+  S._pkg_cfg_sync()
+  return repl.pkg_config_async(args)
+end
 local _pkg_cache = {}
 local function pkg_try(pkg)
   local key = "--cflags --libs " .. shell_quote(pkg)
@@ -6902,14 +7014,14 @@ local function pkg_try(pkg)
     return hit
   end
   if _async_enabled() then
-    local f = _queue_future(repl.pkg_config_async(key), "pkg")
+    local f = _queue_future(__CFK_PKG_ASYNC__(key), "pkg")
     _pkg_cache[key] = f
     local v = _materialize_future(f)
     _pkg_cache[key] = v or false
     return v
   end
   S._probe_stats.pkg_sync = (S._probe_stats.pkg_sync or 0) + 1
-  local out, rc = repl.pkg_config(key)
+  local out, rc = __CFK_PKG_SYNC__(key)
   if rc == 0 and out and out:match("%S") then _pkg_cache[key] = out; return out end
   _pkg_cache[key] = false
   return nil
@@ -6926,7 +7038,7 @@ local function pkg_try_all(names)
     local key = "--cflags --libs " .. shell_quote(n)
     local hit = _pkg_cache[key]
     if hit ~= nil and not _is_future(hit) then jobs[i] = hit
-    else jobs[i] = repl.pkg_config_async(key) end
+    else jobs[i] = __CFK_PKG_ASYNC__(key) end
   end
   for i, n in ipairs(names) do
     local v = jobs[i]
@@ -6953,7 +7065,7 @@ S._pkg_version = function(pkg)
     end
     return hit
   end
-  local out, rc = repl.pkg_config(key)
+  local out, rc = __CFK_PKG_SYNC__(key)
   if rc == 0 and out and out:match("%S") then
     local v = tostring(out):gsub("%s+$", ""):gsub("[\r\n]+", ";")
     _pkg_cache[key] = v
@@ -6964,7 +7076,7 @@ S._pkg_version = function(pkg)
 end
 local function pkg_try_version(pkg, op, ver)
   S._probe_stats.pkg_sync = (S._probe_stats.pkg_sync or 0) + 1
-  local out, rc = repl.pkg_config("--cflags --libs '" .. pkg .. " " .. op .. " " .. ver .. "'")
+  local out, rc = __CFK_PKG_SYNC__("--cflags --libs '" .. pkg .. " " .. op .. " " .. ver .. "'")
   if rc == 0 and out and out:match("%S") then return out end
   return nil
 end
@@ -6980,7 +7092,7 @@ S._pc_stem = function(name)
 end
 S._pc_index = function()
   if S._pc_index_cache then return S._pc_index_cache end
-  local out, rc = repl.pkg_config("--list-all")
+  local out, rc = __CFK_PKG_SYNC__("--list-all")
   local names = {}
   if out then
     for line in out:gmatch("[^\n]+") do
@@ -7260,10 +7372,18 @@ local function _req_expand_target(_name, _parts, _seen)
   if _seen[_rt] then return true end
   _seen[_rt] = true
   local _loc = _rt.props.IMPORTED_LOCATION or ""
-  if _loc ~= "" then _parts[#_parts+1] = '"' .. _loc .. '"' end
+  if _loc ~= "" then _parts[#_parts+1] = '"' .. _loc .. '"'
+  else
+    local _iln = _rt.props.IMPORTED_LIBNAME or ""
+    if _iln ~= "" then _parts[#_parts+1] = _iln end
+  end
   local _iid = _rt.props.INTERFACE_INCLUDE_DIRECTORIES or ""
   if _iid ~= "" then for _, _x in ipairs(list_of(_iid)) do if tostring(_x) ~= "" then _parts[#_parts+1] = "-I" .. tostring(_x) end end end
   for _, _x in ipairs(_rt.includes_pub or {}) do _parts[#_parts+1] = "-I" .. tostring(_x) end
+  local _iop = _rt.props.INTERFACE_COMPILE_OPTIONS or ""
+  if _iop ~= "" then for _, _x in ipairs(list_of(_iop)) do if tostring(_x) ~= "" then _parts[#_parts+1] = tostring(_x) end end end
+  local _icd = _rt.props.INTERFACE_COMPILE_DEFINITIONS or ""
+  if _icd ~= "" then for _, _x in ipairs(list_of(_icd)) do if tostring(_x) ~= "" then _parts[#_parts+1] = tostring(_x) end end end
   local _ill = _rt.props.INTERFACE_LINK_LIBRARIES or ""
   local _libs = {}
   for _, _x in ipairs(_rt.link_libs or {}) do _libs[#_libs+1] = tostring(_x) end
@@ -7277,7 +7397,6 @@ local function _req_expand_target(_name, _parts, _seen)
       else _parts[#_parts+1] = _xs end
     end
   end
-  if _loc == "" and _ill == "" then _parts[#_parts+1] = "-l" .. tostring(_name):gsub("^.*::", ""):gsub("^lib", "") end
   return true
 end
 local function req_extra()
@@ -8010,6 +8129,10 @@ local function parse_file(path)
               elseif e == "r" then parts[#parts+1] = "\r"
               elseif e == ";" then parts[#parts+1] = "\\;"
               elseif e == "$" then parts[#parts+1] = "\002"
+              elseif e == "{" and #parts > 0 and parts[#parts]:sub(-1) == "$" then
+                -- CMake's "$\{" idiom protects a literal "${" from expansion.
+                parts[#parts] = parts[#parts]:sub(1, -2) .. "\002"
+                parts[#parts+1] = "{"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             else parts[#parts+1] = qc; p2 = p2 + 1 end
@@ -8046,6 +8169,10 @@ local function parse_file(path)
               elseif e == "(" then parts[#parts+1] = "("
               elseif e == ")" then parts[#parts+1] = ")"
               elseif e == "$" then parts[#parts+1] = "\002"
+              elseif e == "{" and #parts > 0 and parts[#parts]:sub(-1) == "$" then
+                -- CMake's "$\{" idiom protects a literal "${" from expansion.
+                parts[#parts] = parts[#parts]:sub(1, -2) .. "\002"
+                parts[#parts+1] = "{"
               else parts[#parts+1] = e end
               p2 = p2 + 1
             elseif cc == '"' then
@@ -10757,26 +10884,9 @@ end
 
 local function repl_find_fallback(pkg, up, version)
   if pkg == "Threads" then
-    local _code = "#include <pthread.h>\nint main(void){return pthread_create(0,0,0,0);}\n"
-    local _libc_ok = false
-    if _async_enabled() then
-      local _o, _rc = repl.job_wait(repl.probe_link_async(false, _code, "")); _libc_ok = (_rc == 0)
-    else
-      _libc_ok = repl.probe_link(false, _code, "")
-    end
-    local _tlib = ""
-    if not _libc_ok then
-      local _flag_ok = false
-      if _async_enabled() then
-        local _o, _rc = repl.job_wait(repl.probe_link_async(false, _code, "-pthread")); _flag_ok = (_rc == 0)
-      else
-        _flag_ok = repl.probe_link(false, _code, "-pthread")
-      end
-      _tlib = _flag_ok and "-pthread" or "-lpthread"
-    end
-    set_var("CMAKE_THREAD_LIBS_INIT", _tlib)
+    set_var("CMAKE_THREAD_LIBS_INIT", "-pthread")
     set_var("CMAKE_HAVE_THREADS_LIBRARY", "TRUE")
-    set_var("CMAKE_HAVE_LIBC_PTHREAD", _libc_ok and "TRUE" or "FALSE")
+    set_var("CMAKE_HAVE_LIBC_PTHREAD", "FALSE")
     set_var("CMAKE_USE_PTHREADS_INIT", "TRUE")
     set_var("CMAKE_USE_PTHREADS", "TRUE")
     set_var("THREADS_PREFER_PTHREAD_FLAG", "TRUE")
@@ -10785,8 +10895,8 @@ local function repl_find_fallback(pkg, up, version)
     if not targets["Threads::Threads"] and not alias_map["Threads::Threads"] then
       local _tt = add_target("Threads::Threads", "INTERFACE_LIBRARY", {})
       _tt.imported = true
-      if _tlib ~= "" then _tt.props.INTERFACE_LINK_LIBRARIES = _tlib end
-      if _tlib == "-pthread" then _tt.props.INTERFACE_COMPILE_OPTIONS = "-pthread" end
+      _tt.props.INTERFACE_LINK_LIBRARIES = "-pthread"
+      _tt.props.INTERFACE_COMPILE_OPTIONS = "-pthread"
     end
     return true
   end
@@ -11067,19 +11177,21 @@ reg("find_package", function(args)
   -- include dirs; probing with the configured compiler honours its
   -- sysroot/include/lib paths.
   if _basic and pkg == "PkgConfig" then
-    local _pcexe = get_var("PKG_CONFIG_EXECUTABLE") or ""
-    if _pcexe == "" or _pcexe:match("%-NOTFOUND$") then
-      _pcexe = (repl and repl.PKG_CONFIG) or get_var("PKG_CONFIG") or os.getenv("PKG_CONFIG") or "pkg-config"
-    end
-    local _pcver = ""
-    local _h = io.popen(shell_quote_early(_pcexe) .. " --version 2>/dev/null")
-    if _h then _pcver = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close() end
-    set_var("PKG_CONFIG_FOUND", "TRUE"); _scope_set(cur_scope(), "PKG_CONFIG_FOUND", "TRUE")
-    set_var("PkgConfig_FOUND", "TRUE"); _scope_set(cur_scope(), "PkgConfig_FOUND", "TRUE")
-    set_var("PKG_CONFIG_EXECUTABLE", _pcexe); _scope_set(cur_scope(), "PKG_CONFIG_EXECUTABLE", _pcexe)
-    if _pcver ~= "" then
-      set_var("PKG_CONFIG_VERSION", _pcver); _scope_set(cur_scope(), "PKG_CONFIG_VERSION", _pcver)
-      set_var("PKG_CONFIG_VERSION_STRING", _pcver); _scope_set(cur_scope(), "PKG_CONFIG_VERSION_STRING", _pcver)
+    local _pcexe = S._pkg_effective_exe()
+    if _pcexe ~= "" then
+      local _pcver = ""
+      local _h = io.popen(shell_quote_early(_pcexe) .. " --version 2>/dev/null")
+      if _h then _pcver = (_h:read("*l") or ""):gsub("%s+$", ""); _h:close() end
+      set_var("PKG_CONFIG_FOUND", "TRUE"); _scope_set(cur_scope(), "PKG_CONFIG_FOUND", "TRUE")
+      set_var("PkgConfig_FOUND", "TRUE"); _scope_set(cur_scope(), "PkgConfig_FOUND", "TRUE")
+      set_var("PKG_CONFIG_EXECUTABLE", _pcexe); _scope_set(cur_scope(), "PKG_CONFIG_EXECUTABLE", _pcexe)
+      if _pcver ~= "" then
+        set_var("PKG_CONFIG_VERSION", _pcver); _scope_set(cur_scope(), "PKG_CONFIG_VERSION", _pcver)
+        set_var("PKG_CONFIG_VERSION_STRING", _pcver); _scope_set(cur_scope(), "PKG_CONFIG_VERSION_STRING", _pcver)
+      end
+    else
+      set_var("PKG_CONFIG_FOUND", "FALSE"); _scope_set(cur_scope(), "PKG_CONFIG_FOUND", "FALSE")
+      set_var("PkgConfig_FOUND", "FALSE"); _scope_set(cur_scope(), "PkgConfig_FOUND", "FALSE")
     end
     return
   end
@@ -11358,6 +11470,36 @@ reg("find_package", function(args)
   if required then fatal("find_package(" .. pkg .. ") REQUIRED but not found (no Find module, no config, pkg-config failed)") end
 end)
 
+S._hdr_dir_cache = S._hdr_dir_cache or {}
+S._header_dir_for = function(header)
+  local key = tostring(header)
+  local cached = S._hdr_dir_cache[key]
+  if cached ~= nil then return cached ~= false and cached or nil end
+  local ccmd = (S.tc and (S.tc.CC or S.tc.CXX)) or ""
+  if ccmd == "" then S._hdr_dir_cache[key] = false; return nil end
+  local qcc = tostring(ccmd):gsub("'", "'\\''")
+  local qh = tostring(header):gsub("'", "'\\''")
+  local cmd = "printf '#include <" .. qh .. ">\n' | '" .. qcc .. "' -E -H -x c - 2>&1 >/dev/null"
+  local out = repl.execute({"sh", "-c", cmd}) or ""
+  local hp = tostring(out):match("^%.%s*([^%s]+)")
+  local dir = nil
+  if hp and hp:sub(1, 1) == "/" then
+    local hnorm = tostring(header):gsub("^/+", "")
+    local suffix = "/" .. hnorm
+    if hnorm ~= "" and #hp > #suffix and hp:sub(-#suffix) == suffix then
+      dir = hp:sub(1, #hp - #suffix)
+    else
+      dir = dirname(hp)
+    end
+  end
+  if dir and dir ~= "" then
+    S._hdr_dir_cache[key] = dir
+    return dir
+  end
+  S._hdr_dir_cache[key] = false
+  return nil
+end
+
 S._lib_abs_cache = S._lib_abs_cache or {}
 S._resolve_lib_abs = function(name)
   local cached = S._lib_abs_cache[name]
@@ -11494,6 +11636,21 @@ local function find_kind(args, kind)
       _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
       return
     end
+    -- Compiler library search path first: CMake find_library locates
+    -- the file even when linking it would fail on broken transitive
+    -- dependencies. Ask the compiler instead of hardcoding dirs.
+    for _, n in ipairs(names) do
+      local _nm0 = tostring(n)
+      if _nm0:sub(1, 2) == "-l" then _nm0 = _nm0:sub(3) end
+      if _nm0 ~= "" and _nm0 ~= "-" and _nm0:sub(1, 1) ~= "-" then
+        local _abs0 = S._resolve_lib_abs(_nm0)
+        if _abs0 then
+          _find_set(var, _abs0)
+          _scope_set(cur_scope(), var, _abs0)
+          return
+        end
+      end
+    end
     -- Submit one link job per candidate name up front, then reap
     -- in order. The first hit wins, like the sequential probe.
     local _ljobs = nil
@@ -11569,6 +11726,10 @@ local function find_kind(args, kind)
       local code = "#include <" .. tostring(n) .. ">\nint main(void){return 0;}\n"
       S._probe_stats.sync = S._probe_stats.sync + 1
       if repl.probe_compile(false, code, "") then
+        local _hdir = S._header_dir_for and S._header_dir_for(n)
+        if _hdir then
+          _find_set(var, _hdir); _scope_set(cur_scope(), var, _hdir); return
+        end
         local _stem = tostring(n):gsub("%.h$", "")
         local _found_dir = nil
         for _, _pkg in ipairs({_stem, "lib" .. _stem, tostring(var):lower():gsub("_include.*$", ""):gsub("_path$", ""), tostring(var):lower()}) do
@@ -11641,6 +11802,14 @@ reg("find_package_handle_standard_args", function(args)
       elseif mode == "skip" then mode = "req" end
     end
   end
+  local function _fphsa_ok(_el)
+    if _el == nil then return false end
+    local _s = tostring(_el)
+    if _s == "" or _s:find("NOTFOUND", 1, true) then return false end
+    local _u = _s:upper()
+    if _u == "OFF" or _u == "FALSE" or _u == "0" or _u == "NO" or _u == "N" or _u == "IGNORE" then return false end
+    return true
+  end
   local allfound = true
   for _, v in ipairs(reqvars) do
     if v ~= nil and tostring(v) ~= "" and tostring(v) ~= "\001EMPTY\001" then
@@ -11652,9 +11821,9 @@ reg("find_package_handle_standard_args", function(args)
     local _okv = false
     if val ~= nil and tostring(val) ~= "" then
       for _, _el in ipairs(list_of(tostring(val))) do
-        if _el ~= "" and not _el:find("NOTFOUND", 1, true) then _okv = true; break end
+        if _fphsa_ok(_el) then _okv = true; break end
       end
-      if not _okv and not tostring(val):find("NOTFOUND", 1, true) and tostring(val) ~= "" then _okv = true end
+      if not _okv and _fphsa_ok(val) then _okv = true end
     end
     if not _okv then allfound = false end
     end
@@ -11707,12 +11876,12 @@ local function _pkg_run(args_str)
   local _o, _r = _pkg_cached(args_str)
   if _o ~= nil then return _o, _r end
   if _async_enabled() then
-    local _j = repl.pkg_config_async(args_str)
+    local _j = __CFK_PKG_ASYNC__(args_str)
     local _out2, _rc2 = repl.job_wait(_j)
     _pkg_store(args_str, _out2, _rc2)
     return _out2, _rc2
   end
-  local _out3, _rc3 = repl.pkg_config(args_str)
+  local _out3, _rc3 = __CFK_PKG_SYNC__(args_str)
   _pkg_store(args_str, _out3, _rc3)
   return _out3, _rc3
 end
@@ -11768,9 +11937,9 @@ reg("pkg_check_modules", function(args)
       local _co, _crc = _pkg_cached(_pc_all_args)
       if _co ~= nil then out, rc = _co, _crc
       elseif _async_enabled() then
-        out, rc = repl.job_wait(repl.pkg_config_async(_pc_all_args)); _pkg_store(_pc_all_args, out, rc)
+        out, rc = repl.job_wait(__CFK_PKG_ASYNC__(_pc_all_args)); _pkg_store(_pc_all_args, out, rc)
       else
-        out, rc = repl.pkg_config(_pc_all_args); _pkg_store(_pc_all_args, out, rc)
+        out, rc = __CFK_PKG_SYNC__(_pc_all_args); _pkg_store(_pc_all_args, out, rc)
       end
     else out, rc = "", 0 end
     if rc ~= 0 or not out then allfound = false
@@ -11788,9 +11957,31 @@ reg("pkg_check_modules", function(args)
       end
     end
   end
+  -- Resolve -l tokens to absolute paths for *_LINK_LIBRARIES and imported targets,
+  -- matching FindPkgConfig (modules such as FindVAAPI inspect filenames).
+  local _resolved_libs = {}
+  for _, _lb in ipairs(libs) do
+    local _ls = tostring(_lb)
+    if _ls:sub(1, 2) == "-l" then
+      local _nm = _ls:sub(3)
+      local _abs = nil
+      for _, _d in ipairs(libdirs) do
+        local _dd = tostring(_d):gsub("^//", "/")
+        for _, _ext in ipairs({".so", ".a"}) do
+          local _cand = _dd .. "/lib" .. _nm .. _ext
+          if file_exists(_cand) then _abs = _cand; break end
+        end
+        if _abs then break end
+      end
+      if not _abs then _abs = S._resolve_lib_abs(_nm) end
+      _resolved_libs[#_resolved_libs+1] = _abs or _ls
+    else
+      _resolved_libs[#_resolved_libs+1] = _ls
+    end
+  end
   set_var(prefix .. "_INCLUDE_DIRS", join_list(incs))
   set_var(prefix .. "_LIBRARIES", join_list(libs))
-  set_var(prefix .. "_LINK_LIBRARIES", join_list(libs))
+  set_var(prefix .. "_LINK_LIBRARIES", join_list(_resolved_libs))
   set_var(prefix .. "_LIBRARY_DIRS", join_list(libdirs))
   set_var(prefix .. "_LDFLAGS", join_list(libs))
   set_var(prefix .. "_CFLAGS", join_list(incs))
@@ -11872,26 +12063,7 @@ reg("pkg_check_modules", function(args)
     if not targets[resolve_target(_tname)] then
       local _it = add_target(_tname, "UNKNOWN", {})
       _it.imported = true
-      local _alibs = {}
-      for _, _lb in ipairs(libs) do
-        local _ls = tostring(_lb)
-        if _ls:sub(1, 2) == "-l" then
-          local _nm = _ls:sub(3)
-          local _abs = nil
-          for _, _d in ipairs(libdirs) do
-            local _dd = tostring(_d):gsub("^//", "/")
-            for _, _ext in ipairs({".so", ".a"}) do
-              local _cand = _dd .. "/lib" .. _nm .. _ext
-              if file_exists(_cand) then _abs = _cand; break end
-            end
-            if _abs then break end
-          end
-          if not _abs then _abs = S._resolve_lib_abs(_nm) end
-          _alibs[#_alibs+1] = _abs or _ls
-        else
-          _alibs[#_alibs+1] = _ls
-        end
-      end
+      local _alibs = _resolved_libs
       _it.props.INTERFACE_LINK_LIBRARIES = join_list(_alibs)
       _it.props.INTERFACE_INCLUDE_DIRECTORIES = join_list(incs)
       if #defs > 0 then _it.props.INTERFACE_COMPILE_OPTIONS = join_list(defs) end
@@ -12681,8 +12853,114 @@ S._propagated_link_libs = function(lt)
   if lt.type == "SHARED" or lt.type == "MODULE" then return lt.link_libs_pub or {} end
   return lt.link_libs or {}
 end
-local function collect_link_interface(t)
-  if _collect_cache[t.name] then local _c = _collect_cache[t.name]; return _c[1], _c[2], _c[3], _c[4], _c[5] end
+function S._target_prop_refs(t, prop)
+  local refs = {}
+  local function scan(v)
+    local s = tostring(v)
+    local pat = "%$<TARGET_PROPERTY:([^,<>]+)," .. prop .. ">"
+    for tn in s:gmatch(pat) do
+      tn = tn:match("^%s*(.-)%s*$")
+      if tn ~= "" and not tn:find("$<", 1, true) then refs[tn] = true end
+    end
+  end
+  local arr = (prop == "COMPILE_OPTIONS") and t.opts_priv or t.defs_priv
+  for _, x in ipairs(arr or {}) do scan(x) end
+  local pv = t.props[prop] or ""
+  if type(pv) == "table" and S._is_rope and S._is_rope(pv) then pv = S._rope_flat(pv) end
+  if pv ~= "" then for _, x in ipairs(list_of(pv)) do scan(x) end end
+  return refs
+end
+function S._target_closure_names(root)
+  local seen = {}
+  local function visit(lt)
+    if not lt or seen[lt.name] then return end
+    seen[lt.name] = true
+    local function _visit_lib(raw)
+      local s = tostring(raw)
+      if s:match("^%$<LINK_ONLY:") then return end
+      if s:find("$<", 1, true) then
+        local _exp = expand_all(s, lt.name)
+        if _exp == "" then return end
+        for _piece in _exp:gmatch("[^;%s]+") do
+          if not _piece:match("^%$<LINK_ONLY:") then
+            local rt = targets[resolve_target(_piece)]
+            if rt and rt ~= lt then visit(rt) end
+          end
+        end
+        return
+      end
+      local rt = targets[resolve_target(s)]
+      if rt and rt ~= lt then visit(rt) end
+    end
+    for _, lib in ipairs(lt.link_libs_pub or {}) do _visit_lib(lib) end
+    if lt.imported then
+      local ill = lt.props.INTERFACE_LINK_LIBRARIES or ""
+      if ill ~= "" then for _, x in ipairs(list_of(ill)) do _visit_lib(x) end end
+    end
+  end
+  local function rootlib(raw)
+    local s = tostring(raw)
+    if s:match("^%$<LINK_ONLY:") then return end
+    if s:find("$<", 1, true) then
+      local _exp = expand_all(s, root.name)
+      if _exp == "" then return end
+      for _piece in _exp:gmatch("[^;%s]+") do
+        if not _piece:match("^%$<LINK_ONLY:") then
+          local rt = targets[resolve_target(_piece)]
+          if rt then visit(rt) end
+        end
+      end
+      return
+    end
+    local rt = targets[resolve_target(s)]
+    if rt then visit(rt) end
+  end
+  local function add_refs(tt, prop, seenrefs)
+    if not tt or seenrefs[tt.name] then return end
+    seenrefs[tt.name] = true
+    for _, lib in ipairs(tt.link_libs or {}) do rootlib(lib) end
+    if tt.imported then
+      local ill = tt.props.INTERFACE_LINK_LIBRARIES or ""
+      if ill ~= "" then for _, x in ipairs(list_of(ill)) do rootlib(x) end end
+    end
+    for tn in pairs(S._target_prop_refs(tt, prop)) do
+      local rt = targets[resolve_target(tn)]
+      if rt then add_refs(rt, prop, seenrefs) end
+    end
+  end
+  -- Closure of the target passed in (root): its own link interface deps.
+  root = root or {}
+  for _, lib in ipairs(root.link_libs or {}) do rootlib(lib) end
+  if root.imported then
+    local ill = root.props.INTERFACE_LINK_LIBRARIES or ""
+    if ill ~= "" then for _, x in ipairs(list_of(ill)) do rootlib(x) end end
+  end
+  return seen
+end
+function S._target_skip_set(t, prop)
+  local refs = S._target_prop_refs(t, prop)
+  if not next(refs) then return nil end
+  local skip = {}
+  local seenrefs = {}
+  local function add_refs(tt)
+    if not tt or seenrefs[tt.name] then return end
+    seenrefs[tt.name] = true
+    local names = S._target_closure_names(tt)
+    for n in pairs(names) do skip[n] = true end
+    for tn in pairs(S._target_prop_refs(tt, prop)) do
+      local rt = targets[resolve_target(tn)]
+      if rt then add_refs(rt) end
+    end
+  end
+  for tn in pairs(refs) do
+    local rt = targets[resolve_target(tn)]
+    if rt then add_refs(rt) end
+  end
+  return skip
+end
+local function collect_link_interface(t, skip_defs, skip_opts)
+  local _has_skip = (skip_defs and next(skip_defs)) or (skip_opts and next(skip_opts))
+  if not _has_skip and _collect_cache[t.name] then local _c = _collect_cache[t.name]; return _c[1], _c[2], _c[3], _c[4], _c[5] end
   local incs, defs, opts, stds, linkopts = {}, {}, {}, {}, {}
   local seen = {}
   local function visit(lt)
@@ -12694,8 +12972,12 @@ local function collect_link_interface(t)
       incs[#incs+1] = lt.dir_src
       incs[#incs+1] = lt.dir_bin
     end
-    for _, x in ipairs(lt.defs_pub or {}) do defs[#defs+1] = tostring(x) end
-    for _, x in ipairs(lt.opts_pub or {}) do opts[#opts+1] = tostring(x) end
+    if not (skip_defs and skip_defs[lt.name]) then
+      for _, x in ipairs(lt.defs_pub or {}) do defs[#defs+1] = tostring(x) end
+    end
+    if not (skip_opts and skip_opts[lt.name]) then
+      for _, x in ipairs(lt.opts_pub or {}) do opts[#opts+1] = tostring(x) end
+    end
     for _, x in ipairs(lt.iface_compile_features or {}) do stds[#stds+1] = tostring(x) end
     if lt.props.INTERFACE_CXX_STANDARD then stds[#stds+1] = "cxx_std_" .. tostring(lt.props.INTERFACE_CXX_STANDARD) end
     if lt.props.INTERFACE_C_STANDARD then stds[#stds+1] = "c_std_" .. tostring(lt.props.INTERFACE_C_STANDARD) end
@@ -12704,11 +12986,11 @@ local function collect_link_interface(t)
         local iid = lt.props.INTERFACE_INCLUDE_DIRECTORIES or ""
         if iid ~= "" then for _, x in ipairs(list_of(iid)) do incs[#incs+1] = tostring(x) end end
       end
-      if #(lt.defs_pub or {}) == 0 then
+      if #(lt.defs_pub or {}) == 0 and not (skip_defs and skip_defs[lt.name]) then
         local icd = lt.props.INTERFACE_COMPILE_DEFINITIONS or ""
         if icd ~= "" then for _, x in ipairs(list_of(icd)) do defs[#defs+1] = tostring(x) end end
       end
-      if #(lt.opts_pub or {}) == 0 then
+      if #(lt.opts_pub or {}) == 0 and not (skip_opts and skip_opts[lt.name]) then
         local ico = lt.props.INTERFACE_COMPILE_OPTIONS or ""
         if ico ~= "" then for _, x in ipairs(list_of(ico)) do opts[#opts+1] = tostring(x) end end
       end
@@ -12758,7 +13040,7 @@ local function collect_link_interface(t)
     if rt then visit(rt) end
   end
   for _, lib in ipairs(t.link_libs or {}) do _root_lib(lib) end
-  _collect_cache[t.name] = {incs, defs, opts, stds, linkopts}
+  if not _has_skip then _collect_cache[t.name] = {incs, defs, opts, stds, linkopts} end
   return incs, defs, opts, stds, linkopts
 end
 S._collect_link_interface = collect_link_interface
@@ -12844,6 +13126,7 @@ local function expand_tokens_for_target(tokens, tname)
   if _ckey ~= nil then S._xtok_cache[_ckey] = out end
   return out
 end
+S._expand_tokens_for_target = expand_tokens_for_target
 -- transitive link closure (plain tokens + $(X_OUT) refs), cycle-safe, order-preserving
 local function emit_imported_links(lt, lo, out, seen)
   local lname = lt.name
@@ -13560,7 +13843,11 @@ function repl_emit_files(srcdir, builddir)
     cm:write("# host compiler predefined macros (HOSTCC):\n")
     for _ln in tc.HOST_MACROS:gmatch("[^\n]+") do cm:write("# " .. _ln .. "\n") end
   end
-  cm:write("PKG_CONFIG=" .. (tc.PKG_CONFIG or "pkg-config") .. "\n")
+  do
+    local _pceff = S._pkg_effective_exe()
+    if _pceff == "" then _pceff = tostring(tc.PKG_CONFIG or "") end
+    cm:write("PKG_CONFIG=" .. _pceff .. "\n")
+  end
   local pcd = os.getenv("PKG_CONFIG_LIBDIR"); if pcd then cm:write("PKG_CONFIG_LIBDIR=" .. pcd .. "\n") end
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
   cm:write("CFAKE_SRCDIR=" .. rel_or_abs(builddir, srcdir) .. "\nCFAKE_BUILDDIR=.\n")
@@ -13807,7 +14094,7 @@ function repl_emit_files(srcdir, builddir)
   -- all: line
   mw("all:")
   for _, t in ipairs(real_targets) do
-    if not truthy(t.props.EXCLUDE_FROM_ALL) then mw(" " .. shell_quote(target_out_rel(t))) end
+    if t.type ~= "OBJECT" and not truthy(t.props.EXCLUDE_FROM_ALL) then mw(" " .. shell_quote(target_out_rel(t))) end
   end
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mw(" " .. c.name) end end
   if #_post_all > 0 then mw(" " .. table.concat(_post_all, " ")) end
@@ -14142,20 +14429,11 @@ function repl_emit_files(srcdir, builddir)
   local function _header_only(t, s)
     local _spmap = R.source_props or {}
     local _sp = src_abs(t, s)
-    local _cands = {tostring(s), basename(tostring(s)), _sp, _norm_path_key(_sp), _norm_path_key(tostring(s))}
-    if _sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _cands[#_cands+1] = _sp:sub(#t.dir_src + 2) end
-    if _sp:sub(1, #builddir + 1) == builddir .. "/" then _cands[#_cands+1] = _sp:sub(#builddir + 2) end
+    local _cands = {_norm_path_key(_sp), _sp, _norm_path_key(tostring(s))}
     for _, _c in ipairs(_cands) do
       local _p = _spmap[_c]
       if _p and _p.HEADER_FILE_ONLY ~= nil then return truthy(_p.HEADER_FILE_ONLY) end
     end
-    -- basename fallback: property set with a bare file name must
-    -- apply in nested dirs too (WebKit sets HEADER_FILE_ONLY on
-    -- listed sources by full path, but scripts vary). Only when the
-    -- basename entry is unambiguous would be ideal; basename match
-    -- is what get_source_file_property already does, so mirror it.
-    local _bp = _spmap[basename(tostring(s))]
-    if _bp and _bp.HEADER_FILE_ONLY ~= nil then return truthy(_bp.HEADER_FILE_ONLY) end
     return false
   end
   -- target vars
@@ -14178,8 +14456,15 @@ function repl_emit_files(srcdir, builddir)
     end end
     t._objs = objs
     mw(t.name .. "_OBJS := " .. table.concat(objs, " ") .. "\n")
-    mw(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
-    mw(t.name .. "_OUT_ABS := $(CURDIR)/" .. target_out_rel(t) .. "\n")
+    if t.type == "OBJECT" then
+      mw(t.name .. "_OUT := $(" .. t.name .. "_OBJS)\n")
+      local _oabs = {}
+      for _, _ob in ipairs(objs) do _oabs[#_oabs+1] = "$(CURDIR)/" .. _ob end
+      mw(t.name .. "_OUT_ABS := " .. table.concat(_oabs, " ") .. "\n")
+    else
+      mw(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
+      mw(t.name .. "_OUT_ABS := $(CURDIR)/" .. target_out_rel(t) .. "\n")
+    end
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
       mw(t.name .. "_SONAME := " .. (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
@@ -14774,7 +15059,9 @@ function repl_emit_files(srcdir, builddir)
         else for _, _e in ipairs(expand_tokens_for_target({x}, t.name)) do dir_opts[#dir_opts+1] = _e end end
       end
     end
-    local _iface_incs, _iface_defs, _iface_opts, _iface_stds, _iface_linkopts = collect_link_interface(t)
+    local _skip_defs = S._target_skip_set and S._target_skip_set(t, "COMPILE_DEFINITIONS") or nil
+    local _skip_opts = S._target_skip_set and S._target_skip_set(t, "COMPILE_OPTIONS") or nil
+    local _iface_incs, _iface_defs, _iface_opts, _iface_stds, _iface_linkopts = collect_link_interface(t, _skip_defs, _skip_opts)
     for _, x in ipairs(expand_tokens_for_target(_iface_incs, t.name)) do incs[#incs+1] = x end
     local defs = {}
     for _, x in ipairs(expand_tokens_for_target(t.defs_priv or {}, t.name)) do defs[#defs+1] = x end
@@ -15026,22 +15313,11 @@ function repl_emit_files(srcdir, builddir)
       local cls = classify_source(s)
       do
         local _spmap0 = R.source_props or {}
-        for _, _cand0 in ipairs({tostring(s), basename(tostring(s))}) do
-          local _pr0 = _spmap0[_cand0]
-          if _pr0 and _pr0.LANGUAGE then
-            local _lg = tostring(_pr0.LANGUAGE):upper()
-            if _lg == "CXX" then cls = "CXX" elseif _lg == "C" then cls = "C" end
-            break
-          end
-        end
-        -- absolute source path candidate
-        if cls == "C" or cls == "CXX" then
-          local _sp0 = src_abs(t, s)
-          local _pr0 = _spmap0[_sp0]
-          if _pr0 and _pr0.LANGUAGE then
-            local _lg = tostring(_pr0.LANGUAGE):upper()
-            if _lg == "CXX" then cls = "CXX" elseif _lg == "C" then cls = "C" end
-          end
+        local _sp0 = _norm_path_key(src_abs(t, s))
+        local _pr0 = _spmap0[_sp0] or _spmap0[src_abs(t, s)]
+        if _pr0 and _pr0.LANGUAGE then
+          local _lg = tostring(_pr0.LANGUAGE):upper()
+          if _lg == "CXX" then cls = "CXX" elseif _lg == "C" then cls = "C" end
         end
       end
       if (cls == "C" or cls == "CXX" or cls == "ASM") and not _header_only(t, s) and not (t._from_obj and t._from_obj[tostring(s)]) and not (t._emitted_obj and t._emitted_obj[obj_rel(t, s)]) then
@@ -15212,9 +15488,7 @@ function repl_emit_files(srcdir, builddir)
           local _skip_pch = false
           do
             local _spm_p = R.source_props or {}
-            local _cands_p = {tostring(s), basename(tostring(s)), sp}
-            if sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _cands_p[#_cands_p+1] = sp:sub(#t.dir_src + 2) end
-            if sp:sub(1, #builddir + 1) == builddir .. "/" then _cands_p[#_cands_p+1] = sp:sub(#builddir + 2) end
+            local _cands_p = {_norm_path_key(sp), sp, tostring(s), _norm_path_key(tostring(s))}
             local _seen_p = {}
             for _, _cp in ipairs(_cands_p) do
               local _pp = _spm_p[_cp]
@@ -15224,15 +15498,29 @@ function repl_emit_files(srcdir, builddir)
               end
             end
           end
+          if not _skip_pch and tostring(s):match("_autogen/mocs_compilation%.cpp$") then
+            local _has_real_cxx = false
+            for _, _sx in ipairs(t.sources or {}) do
+              local _cx = classify_source(_sx)
+              if (_cx == "C" or _cx == "CXX") and not tostring(_sx):match("_autogen/mocs_compilation%.cpp$") then
+                local _ax = src_abs(t, _sx)
+                local _rx = rel_or_abs(builddir, _ax)
+                local _px = (R.source_props or {})[_norm_path_key(_ax)] or (R.source_props or {})[_ax]
+                if not generated[_rx] and not (_px and truthy(_px.GENERATED)) then
+                  _has_real_cxx = true
+                  break
+                end
+              end
+            end
+            if not _has_real_cxx then _skip_pch = true end
+          end
           if not _skip_pch then
             optflags = optflags .. " -Winvalid-pch -include " .. make_escape(_pch_rel)
           end
         end
         do
           local _spmap = R.source_props or {}
-          local _cands = {tostring(s), basename(tostring(s)), sp}
-          if sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _cands[#_cands+1] = sp:sub(#t.dir_src + 2) end
-          if sp:sub(1, #builddir + 1) == builddir .. "/" then _cands[#_cands+1] = sp:sub(#builddir + 2) end
+          local _cands = {_norm_path_key(sp), sp, tostring(s), _norm_path_key(tostring(s))}
           local _seen_sp = {}
           for _, _cand in ipairs(_cands) do
             local _props = _spmap[_cand]
@@ -15560,10 +15848,7 @@ function repl_emit_files(srcdir, builddir)
           local _spmap_od = R.source_props or {}
           local _od_parts = {}
           local _od_seen = {}
-          local _od_cands = {tostring(s), basename(tostring(s)), sp, rel_or_abs(builddir, sp)}
-          if sp:sub(1, #t.dir_src + 1) == t.dir_src .. "/" then _od_cands[#_od_cands+1] = sp:sub(#t.dir_src + 2) end
-          if sp:sub(1, #builddir + 1) == builddir .. "/" then _od_cands[#_od_cands+1] = sp:sub(#builddir + 2) end
-          if _od_cands[1]:sub(1,1) ~= "/" then _od_cands[#_od_cands+1] = t.dir_bin .. "/" .. _od_cands[1]; _od_cands[#_od_cands+1] = t.dir_src .. "/" .. _od_cands[1] end
+          local _od_cands = {_norm_path_key(sp), sp, tostring(s), _norm_path_key(tostring(s))}
           for _, _cand_od in ipairs(_od_cands) do
             local _pr_od = _spmap_od[_cand_od]
             if _pr_od and _pr_od.OBJECT_DEPENDS and not _od_seen[_cand_od] then
@@ -15722,19 +16007,75 @@ function repl_emit_files(srcdir, builddir)
       local function add_r(d) if d and d ~= "" and not seen_r[d] then seen_r[d] = true; dirs[#dirs+1] = d end end
       local _brp = R.get_var("CMAKE_BUILD_RPATH") or ""
       for _, part in ipairs(list_of(_brp)) do add_r(tostring(part)) end
+      for _, part in ipairs(list_of(t.props.BUILD_RPATH or "")) do add_r(tostring(part)) end
+      if truthy(t.props.BUILD_WITH_INSTALL_RPATH) or truthy(R.get_var("CMAKE_BUILD_WITH_INSTALL_RPATH")) then
+        for _, part in ipairs(list_of(t.props.INSTALL_RPATH or R.get_var("CMAKE_INSTALL_RPATH") or "")) do add_r(tostring(part)) end
+      end
+      local _implicit = {}
+      for _, d in ipairs({"/lib", "/usr/lib", "/lib64", "/usr/lib64", "/usr/local/lib"}) do _implicit[d] = true end
       for _, tok in ipairs(link_toks) do
-        local pn = tostring(tok):match("^%$%((.*)_OUT%)$")
+        local s = tostring(tok)
+        local pn = s:match("^%$%((.*)_OUT%)$")
         if pn then
           local lt2 = targets[resolve_target(pn)]
           if lt2 and (lt2.type == "SHARED" or lt2.type == "MODULE") then
             add_r(S._target_out_dir_abs(lt2))
           end
+        elseif s:sub(1, 1) == "/" and (s:match("%.so$") or s:match("%.so%.") or s:find("%.so[%./]")) then
+          local d = dirname(s)
+          if d ~= "" and not _implicit[d] and not d:match("^/opt/gcc") then add_r(d) end
         end
       end
       if #dirs == 0 then return "" end
       local parts = {}
       for _, d in ipairs(dirs) do parts[#parts+1] = tostring(d) end
       return " -Wl,-rpath," .. table.concat(parts, ":") .. ":"
+    end
+    local function build_rpath_link_flag()
+      if truthy(R.get_var("CMAKE_SKIP_RPATH")) then return "" end
+      local direct = {}
+      local roots = {}
+      for _, tok in ipairs(link_toks) do
+        local pn = tostring(tok):match("^%$%((.*)_OUT%)$")
+        if pn then
+          local rn = resolve_target(pn)
+          local rt = targets[rn]
+          if rt and not rt.imported then
+            direct[rn] = true
+            if rt.type == "SHARED" then roots[#roots+1] = rt end
+          end
+        end
+      end
+      local dirs = {}
+      local seen = {}
+      local visited = {}
+      local function add_dir(d)
+        if not d or d == "" then return end
+        if d == "/lib" or d == "/usr/lib" or d == "/lib64" or d == "/usr/lib64" or d:match("^/opt/gcc") then return end
+        if not seen[d] then seen[d] = true; dirs[#dirs+1] = d end
+      end
+      local function walk(tt, depth)
+        if not tt or depth > 64 then return end
+        if visited[tt.name] then return end
+        visited[tt.name] = true
+        for _, lib in ipairs(tt.link_libs or {}) do
+          local s = tostring(lib)
+          if s ~= "-Wl,--whole-archive" and s ~= "-Wl,--no-whole-archive" then
+            local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
+            local rn = resolve_target(lo)
+            local lt = targets[rn]
+            if lt and not lt.imported then
+              if lt.type == "SHARED" and not direct[rn] and lt ~= t then
+                add_dir(S._target_out_dir_abs(lt))
+              end
+              walk(lt, depth + 1)
+            end
+          end
+        end
+      end
+      for _, rt in ipairs(roots) do walk(rt, 0) end
+      if #dirs == 0 then return "" end
+      return " -Wl,-rpath-link," .. table.concat(dirs, ":")
     end
     if _ep_on then _ep_t2 = _now(); _ep_src = _ep_src + (_ep_t2 - _ep_t1) end
     -- link/archive rule
@@ -15756,7 +16097,7 @@ function repl_emit_files(srcdir, builddir)
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
-      mw("\t$(Q)" .. comp .. " -shared" .. soname_flag .. _link_shared_flag .. _link_cxxflags .. _link_cfg_flags .. build_rpath_flag() .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
+      mw("\t$(Q)" .. comp .. " -shared" .. soname_flag .. _link_shared_flag .. _link_cxxflags .. _link_cfg_flags .. build_rpath_flag() .. " $(LDFLAGS) " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
       if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
         local base = (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t)
@@ -15780,14 +16121,7 @@ function repl_emit_files(srcdir, builddir)
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
-      mw("\t$(Q)" .. comp .. _expflags .. _link_cxxflags .. _link_cfg_flags .. " $(LDFLAGS) " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. "\n")
-    elseif t.type == "OBJECT" then
-      local _ocomp = is_cxx_t and "$(CXX)" or "$(CC)"
-      if host then _ocomp = is_cxx_t and "$(HOSTCXX)" or "$(HOSTCC)" end
-      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. deps_on_str(t) .. "\n")
-      mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
-      mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
-      mw("\t$(Q)" .. _ocomp .. " -r -o " .. out_rel .. " $(" .. t.name .. "_OBJS)\n")
+      mw("\t$(Q)" .. comp .. _expflags .. _link_cxxflags .. _link_cfg_flags .. " $(LDFLAGS) " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
     end
     if _ep_on then _ep_link = _ep_link + (_now() - _ep_t2) end
     mw("\n")
@@ -16257,6 +16591,10 @@ function repl_emit_files(srcdir, builddir)
       f:close()
     end
     ::continue_export::
+  end
+  do
+    local _pdir = builddir .. "/CMakeFiles/probes"
+    os.execute("rm -rf -- '" .. _pdir:gsub("'", "'\\''") .. "' 2>/dev/null")
   end
   io.stdout:write("-- cfake: configured " .. (R.project_name or "project") .. " in " .. builddir .. "\n")
   io.stdout:write("-- cfake: build with: make -C " .. builddir .. "\n")
