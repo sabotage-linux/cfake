@@ -11970,6 +11970,7 @@ end
 
 -- ============ main entry called from C via dofile return? C calls repl_main(src,bin,defines,tc) ============
 function repl_main(srcdir, builddir, tc)
+  srcdir = S._norm_abs(srcdir); builddir = S._norm_abs(builddir)
   REPL_SRCDIR = srcdir; REPL_BUILDDIR = builddir
   S.tc = tc or {}
   -- Compiler identity: probe macros per language. User -D wins.
@@ -12163,35 +12164,91 @@ local function make_escape(s)
   return tostring(s):gsub("%$", "$$")
 end
 S._rel_cache = S._rel_cache or {}
+S._rel_join = function(base, tail)
+  if base == "." or base == "" then return tail end
+  if tail == nil or tail == "" then return base end
+  return base .. "/" .. tail
+end
+S._lex_parts = function(p)
+  local parts = {}
+  for c in tostring(p):gmatch("[^/]+") do
+    if c == ".." then if #parts > 0 then parts[#parts] = nil end
+    elseif c ~= "." then parts[#parts+1] = c end
+  end
+  return parts
+end
+S._norm_abs = function(p)
+  local s = tostring(p or "")
+  if s == "" then return s end
+  local abs = s:sub(1, 1) == "/"
+  return (abs and "/" or "") .. table.concat(S._lex_parts(s), "/")
+end
+S._rewrite_abs_paths = function(s, builddir, srcdir)
+  local roots = {}
+  if builddir and builddir ~= "" then roots[#roots+1] = {root=builddir, rel="."} end
+  if srcdir and srcdir ~= "" and srcdir ~= builddir then
+    roots[#roots+1] = {root=srcdir, rel=S._rel_between(builddir, srcdir)}
+  end
+  table.sort(roots, function(a, b) return #a.root > #b.root end)
+  local out = tostring(s)
+  for _, r in ipairs(roots) do
+    local repl = "$(CURDIR)"
+    if r.rel ~= "." and r.rel ~= "" then repl = repl .. "/" .. r.rel end
+    local res = {}
+    local i = 1
+    while true do
+      local a, b = out:find(r.root, i, true)
+      if not a then res[#res+1] = out:sub(i); break end
+      local prev = a > 1 and out:sub(a-1, a-1) or ""
+      local after = b < #out and out:sub(b+1, b+1) or ""
+      local bad_prev = prev ~= "" and prev:match("[%w_./%-]") ~= nil
+      local bad_after = after ~= "" and after:match("[%w_.%-]") ~= nil
+      if not bad_prev and not bad_after then
+        res[#res+1] = out:sub(i, a-1) .. repl
+      else
+        res[#res+1] = out:sub(i, b)
+      end
+      i = b + 1
+    end
+    out = table.concat(res)
+  end
+  return out
+end
+S._rel_between = function(from_abs, to_abs)
+  local f = S._lex_parts(from_abs); local t = S._lex_parts(to_abs)
+  local i = 1
+  while i <= #f and i <= #t and f[i] == t[i] do i = i + 1 end
+  local out = {}
+  for j = i, #f do out[#out+1] = ".." end
+  for j = i, #t do out[#out+1] = t[j] end
+  if #out == 0 then return "." end
+  return table.concat(out, "/")
+end
 local function rel_or_abs(builddir, path)
+  path = tostring(path)
   local _ck = builddir .. "\0" .. path
   local _cv = S._rel_cache[_ck]
   if _cv ~= nil then return _cv end
-  if path:sub(1, 1) == "/" and path:sub(1, #builddir + 1) == builddir .. "/" then
-    local _rem = path:sub(#builddir + 2)
-    if not _rem:find("/./", 1, true) and not _rem:find("/../", 1, true) and _rem:sub(-2) ~= "/."
-      and _rem:sub(1, 2) ~= "./" and _rem ~= "." and _rem:sub(1, 3) ~= "../" then
-      _cv = _rem
-      S._rel_cache[_ck] = _cv
-      return _cv
+  if path:sub(1, 1) ~= "/" then
+    if not path:find("/../", 1, true) and not path:find("/./", 1, true) and path:sub(1, 3) ~= "../" and path:sub(-2) ~= "/." then
+      S._rel_cache[_ck] = path
+      return path
     end
+    local _norm = table.concat(S._lex_parts(path), "/")
+    if _norm == "" then _norm = "." end
+    S._rel_cache[_ck] = _norm
+    return _norm
   end
-  if not path:find("/../", 1, true) and not path:find("/./", 1, true) and path:sub(-2) ~= "/." then
-    if path:sub(1, 1) == "/" then S._rel_cache[_ck] = path; return path end
-    S._rel_cache[_ck] = path
-    return path
+  local _norm = S._norm_abs(path)
+  local _bd = S._norm_abs(builddir)
+  local _sd = (REPL_SRCDIR and REPL_SRCDIR ~= "") and S._norm_abs(REPL_SRCDIR) or nil
+  if _norm == _bd then _cv = "."
+  elseif _norm:sub(1, #_bd + 1) == _bd .. "/" then _cv = _norm:sub(#_bd + 2)
+  elseif _sd and (_norm == _sd or _norm:sub(1, #_sd + 1) == _sd .. "/") then
+    _cv = S._rel_between(_bd, _norm)
+  else
+    _cv = _norm
   end
-  local _parts = {}
-  local _abs = path:sub(1, 1) == "/"
-  for _c in path:gmatch("[^/]+") do
-    if _c == ".." then table.remove(_parts)
-    elseif _c ~= "." and _c ~= "" then _parts[#_parts+1] = _c end
-  end
-  local _norm = (_abs and "/" or "") .. table.concat(_parts, "/")
-  if _norm == "" then _norm = "." end
-  if _norm:sub(1, #builddir + 1) == builddir .. "/" then _cv = _norm:sub(#builddir + 2)
-  elseif _norm:sub(1, 1) == "/" then _cv = _norm
-  else _cv = path end
   S._rel_cache[_ck] = _cv
   return _cv
 end
@@ -12243,7 +12300,7 @@ S._target_out_dir_abs = function(t)
   return t.dir_bin
 end
 local function target_out_rel(t)
-  return rel_or_abs(REPL_BUILDDIR, S._target_out_dir_abs(t)) .. "/" .. target_filename(t)
+  return S._rel_join(rel_or_abs(REPL_BUILDDIR, S._target_out_dir_abs(t)), target_filename(t))
 end
 local function target_out_abs(t) return S._target_out_dir_abs(t) .. "/" .. target_filename(t) end
 local function dedupe_list(t)
@@ -12972,6 +13029,8 @@ script_mode_command = function(cmd)
   return "sed " .. table.concat(sedargs, " ") .. " " .. shq(srcfile) .. " > " .. shq(dstfile)
 end
 function repl_emit_files(srcdir, builddir)
+  srcdir = S._norm_abs(srcdir); builddir = S._norm_abs(builddir)
+  REPL_SRCDIR = srcdir; REPL_BUILDDIR = builddir
   prof("emit-start")
   local R = REPL_RESULT
   local tc = R.tc or repl.toolchain()
@@ -13062,7 +13121,7 @@ function repl_emit_files(srcdir, builddir)
   cm:write("PKG_CONFIG=" .. (tc.PKG_CONFIG or "pkg-config") .. "\n")
   local pcd = os.getenv("PKG_CONFIG_LIBDIR"); if pcd then cm:write("PKG_CONFIG_LIBDIR=" .. pcd .. "\n") end
   local pcs = os.getenv("PKG_CONFIG_SYSROOT_DIR"); if pcs then cm:write("PKG_CONFIG_SYSROOT_DIR=" .. pcs .. "\n") end
-  cm:write("CFAKE_SRCDIR=" .. srcdir .. "\nCFAKE_BUILDDIR=" .. builddir .. "\n")
+  cm:write("CFAKE_SRCDIR=" .. rel_or_abs(builddir, srcdir) .. "\nCFAKE_BUILDDIR=.\n")
   do
     local _dl = (R.cache or {})["CFAKE_ALLOW_NETWORK"]
     if _dl == nil then _dl = os.getenv("CFAKE_ALLOW_NETWORK") end
@@ -13093,6 +13152,7 @@ function repl_emit_files(srcdir, builddir)
   local _mk_total = 0
   local _mk_writes = 0
   local function mw(_s)
+    if _s:sub(1, 1) == "\t" then _s = S._rewrite_abs_paths(_s, builddir, REPL_SRCDIR) end
     _mk_writes = _mk_writes + 1
     _mk_total = _mk_total + #_s
     _mk_parts[#_mk_parts+1] = _s
@@ -13306,7 +13366,7 @@ function repl_emit_files(srcdir, builddir)
       local _adir = t.props.AUTOGEN_BUILD_DIR
       if _adir == nil or _adir == "" then _adir = t.dir_bin .. "/" .. t.name .. "_autogen" end
       if _adir:sub(1,1) ~= "/" then _adir = REPL_BUILDDIR .. "/" .. _adir end
-      local _ts = rel_or_abs(REPL_BUILDDIR, _adir) .. "/timestamp"
+      local _ts = S._rel_join(rel_or_abs(REPL_BUILDDIR, _adir), "timestamp")
       mw(_ts .. ":\n")
       mw("\t$(Q)mkdir -p " .. dirname(_ts) .. " && touch -- '" .. _ts:gsub("'", "'\\''") .. "'\n\n")
     end
@@ -13473,7 +13533,7 @@ function repl_emit_files(srcdir, builddir)
           if data then
             local base = stem_of(basename(sp))
             if data:find(base .. ".moc", 1, true) then
-              local _mocout = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/" .. base .. ".moc"
+              local _mocout = S._rel_join(rel_or_abs(REPL_BUILDDIR, t.dir_bin), "CMakeFiles/" .. t.name .. ".dir/" .. base .. ".moc")
               _mocincs[#_mocincs+1] = {out = _mocout, src = sp}
             end
           end
@@ -13646,7 +13706,7 @@ function repl_emit_files(srcdir, builddir)
     t._objs = objs
     mw(t.name .. "_OBJS := " .. table.concat(objs, " ") .. "\n")
     mw(t.name .. "_OUT := " .. target_out_rel(t) .. "\n")
-    mw(t.name .. "_OUT_ABS := " .. target_out_abs(t) .. "\n")
+    mw(t.name .. "_OUT_ABS := $(CURDIR)/" .. target_out_rel(t) .. "\n")
     if t.props.VERSION or t.props.SOVERSION then
       local sv = t.props.SOVERSION or t.props.VERSION
       mw(t.name .. "_SONAME := " .. (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t) .. ".so." .. tostring(sv) .. "\n")
@@ -13863,7 +13923,7 @@ function repl_emit_files(srcdir, builddir)
           elseif generated[dd] then deps[#deps+1] = dd
           elseif generated[(c.dir and c.dir.bin or builddir) .. "/" .. dd] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
           elseif generated[rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)] then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.bin or builddir) .. "/" .. dd)
-          elseif file_exists((c.dir and c.dir.src or builddir) .. "/" .. dd) then deps[#deps+1] = (c.dir and c.dir.src or builddir) .. "/" .. dd
+          elseif file_exists((c.dir and c.dir.src or builddir) .. "/" .. dd) then deps[#deps+1] = rel_or_abs(builddir, (c.dir and c.dir.src or builddir) .. "/" .. dd)
           else deps[#deps+1] = dd end
         end
         end
@@ -13879,6 +13939,7 @@ function repl_emit_files(srcdir, builddir)
         _wdraw = _wdraw:gsub("/+$", "")
         if _wdraw == "." then _wdraw = (c.dir and c.dir.bin) or builddir
         elseif _wdraw:sub(1,1) ~= "/" then _wdraw = ((c.dir and c.dir.bin) or builddir) .. "/" .. _wdraw end
+        _wdraw = rel_or_abs(builddir, _wdraw)
       end
       local wd = _wdraw and ("cd " .. shell_quote(_wdraw) .. " && ") or ""
       if not _wdraw and outs[1] then
@@ -13895,7 +13956,7 @@ function repl_emit_files(srcdir, builddir)
           local _od2 = dirname(_o)
           if _od2 ~= "." and _od2 ~= "" and not _seen_od[_od2] then _seen_od[_od2] = true; _mk[#_mk+1] = _od2 end
         end
-        local _cbd = (c.dir and c.dir.bin) or builddir
+        local _cbd = rel_or_abs(builddir, (c.dir and c.dir.bin) or builddir)
         local _prefix = ""
         if #_mk > 0 then _prefix = "mkdir -p " .. table.concat(_mk, " ") .. " && " end
         wd = _prefix .. "cd " .. shell_quote(_cbd) .. " && "
@@ -14045,7 +14106,7 @@ function repl_emit_files(srcdir, builddir)
         -- Rewrite a leading ".." segment of --install args to the
         -- absolute top build dir; deeper ".." forms resolve by
         -- walking up _wdbase first, then the top dir.
-        local _wd = "cd " .. shell_quote(_wdbase) .. " && "
+        local _wd = "cd " .. shell_quote(rel_or_abs(builddir, _wdbase)) .. " && "
         local function _fix_install_seg(_sg)
           local _out = {}
           local _i = 1
@@ -14287,8 +14348,8 @@ function repl_emit_files(srcdir, builddir)
       end
       if moc_bin ~= "" then
         local _mocflags = ""
-        for _, _d in ipairs(dir_incs) do if tostring(_d) ~= "" then _mocflags = _mocflags .. " -I" .. norm_slash_dot(tostring(_d)) end end
-        for _, _d in ipairs(incs) do if tostring(_d) ~= "" and tostring(_d) ~= "." then _mocflags = _mocflags .. " -I" .. make_escape(norm_slash_dot(tostring(_d))) end end
+        for _, _d in ipairs(dir_incs) do if tostring(_d) ~= "" then _mocflags = _mocflags .. " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(tostring(_d)))) end end
+        for _, _d in ipairs(incs) do if tostring(_d) ~= "" and tostring(_d) ~= "." then _mocflags = _mocflags .. " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(tostring(_d)))) end end
         for _, _d in ipairs(defs) do
           local _dt = tostring(_d)
           if _dt:sub(1,2) == "-D" or _dt:sub(1,2) == "-U" then _mocflags = _mocflags .. " " .. _dt
@@ -14296,12 +14357,12 @@ function repl_emit_files(srcdir, builddir)
         end
         local _unity_lines = {}
         for _, _hh in ipairs(t._automoc_headers) do
-          local _mocout = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir/moc_" .. _hh.stem .. ".cpp"
+          local _mocout = S._rel_join(rel_or_abs(REPL_BUILDDIR, t.dir_bin), "CMakeFiles/" .. t.name .. ".dir/moc_" .. _hh.stem .. ".cpp")
           _unity_lines[#_unity_lines+1] = '#include "moc_' .. _hh.stem .. '.cpp"'
           automoc_out[#automoc_out+1] = _mocout
-          mw(_mocout .. ": " .. _hh.header .. "\n")
+          mw(_mocout .. ": " .. rel_or_abs(builddir, _hh.header) .. "\n")
           mw("\t$(Q)mkdir -p " .. dirname(_mocout) .. "\n")
-          mw("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(_hh.header) .. " -o " .. _mocout .. "\n\n")
+          mw("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(rel_or_abs(builddir, _hh.header)) .. " -o " .. _mocout .. "\n\n")
         end
         if t._mocs_unity and #_unity_lines > 0 then
           local _unity_abs = t._mocs_unity
@@ -14314,12 +14375,12 @@ function repl_emit_files(srcdir, builddir)
         end
         for _, _mi in ipairs(t._automoc_includes or {}) do
           automoc_out[#automoc_out+1] = _mi.out
-          mw(_mi.out .. ": " .. _mi.src .. "\n")
+          mw(_mi.out .. ": " .. rel_or_abs(builddir, _mi.src) .. "\n")
           mw("\t$(Q)mkdir -p " .. dirname(_mi.out) .. "\n")
-          mw("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(_mi.src) .. " -o " .. _mi.out .. "\n\n")
+          mw("\t$(Q)" .. shell_quote(moc_bin) .. _mocflags .. " " .. shell_quote(rel_or_abs(builddir, _mi.src)) .. " -o " .. _mi.out .. "\n\n")
         end
         if #automoc_out > 0 then
-          dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, t.dir_bin) .. "/CMakeFiles/" .. t.name .. ".dir"
+          dir_incs[#dir_incs+1] = S._rel_join(rel_or_abs(REPL_BUILDDIR, t.dir_bin), "CMakeFiles/" .. t.name .. ".dir")
           t._automoc_out = automoc_out
         end
       end
@@ -14328,12 +14389,11 @@ function repl_emit_files(srcdir, builddir)
     local _target_incflags = t._incflags_target
     if _target_incflags == nil then
       _target_incflags = ""
-      for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then _target_incflags = _target_incflags .. " -I" .. norm_slash_dot(tostring(d)) end end
+      for _, d in ipairs(dir_incs) do if tostring(d) ~= "" then _target_incflags = _target_incflags .. " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(tostring(d)))) end end
       for _, d in ipairs(incs) do
         if d == "" then
-        elseif d == "." then _target_incflags = _target_incflags .. " -I" .. (t.dir_src)
-        elseif norm_slash_dot(d) ~= d then _target_incflags = _target_incflags .. " -I" .. make_escape(norm_slash_dot(d))
-        else _target_incflags = _target_incflags .. " -I" .. make_escape(d) end
+        elseif d == "." then _target_incflags = _target_incflags .. " -I" .. make_escape(rel_or_abs(builddir, t.dir_src))
+        else _target_incflags = _target_incflags .. " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(tostring(d)))) end
       end
       t._incflags_target = _target_incflags
     end
@@ -14886,7 +14946,7 @@ function repl_emit_files(srcdir, builddir)
         if _sp_rel ~= sp and generated[_sp_rel] then
           -- keep absolute for -c, add relative as order-only dep below via gdeps
         end
-        local _sp_first = generated[_sp_rel] and _sp_rel or sp
+        local _sp_first = _sp_rel
         -- POST_BUILD stamps of linked/DEPENDS_ON targets gate
         -- compilation too (forwarded derived headers race).
         local _pstamps = ""
@@ -14962,12 +15022,8 @@ function repl_emit_files(srcdir, builddir)
             -- dir and -I dirs. x265 asm includes x86inc.asm from its
             -- own directory; oracle passes -I<srcdir>/common/x86.
             -- Add the source file directory as an include dir.
-            local _srcdir_inc = " -I" .. shell_quote(dirname(sp))
-            -- obj may be builddir-relative; after cd it must stay
-            -- absolute so nasm writes where make expects it.
-            local _objabs = obj
-            if _objabs:sub(1,1) ~= "/" then _objabs = REPL_BUILDDIR .. "/" .. _objabs end
-            mw("\t$(Q)cd " .. shell_quote(dirname(sp)) .. " && " .. S.shell_quote_cmd(_nasm) .. _nflags .. _nasmdefs .. incflags .. _srcdir_inc .. " -o " .. shell_quote(_objabs) .. " " .. shell_quote(basename(sp)) .. "\n")
+            local _srcdir_inc = " -I" .. shell_quote(rel_or_abs(builddir, dirname(sp)))
+            mw("\t$(Q)" .. S.shell_quote_cmd(_nasm) .. _nflags .. _nasmdefs .. incflags .. _srcdir_inc .. " -o " .. obj .. " " .. shell_quote(_sp_rel) .. "\n")
           elseif _asmc ~= "" and _asmc ~= "CMAKE_ASM_COMPILER-NOTFOUND" then
             -- Plain ASM driven by the C compiler (mono/btls preset,
             -- boringssl .S): oracle uses cc with ASM_DEFINES,
@@ -14981,15 +15037,15 @@ function repl_emit_files(srcdir, builddir)
             if _is_cc then
               local _aflags = ""
               if _asmflags_live ~= "" then _aflags = " " .. _asmflags_live end
-              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. defflags .. incflags .. _aflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. defflags .. incflags .. _aflags .. " -c " .. shell_quote(_sp_rel) .. " -o " .. obj .. "\n")
             else
-              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. " $(CPPFLAGS) " .. uflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+              mw("\t$(Q)" .. S.shell_quote_cmd(_asmc) .. " $(CPPFLAGS) " .. uflags .. defflags .. incflags .. " -c " .. shell_quote(_sp_rel) .. " -o " .. obj .. "\n")
             end
           else
-            mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+            mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(_sp_rel) .. " -o " .. obj .. "\n")
           end
         else
-          mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(sp) .. " -o " .. obj .. "\n")
+          mw("\t$(Q)" .. comp .. " $(CPPFLAGS) " .. uflags .. _src_std .. pic .. optflags .. defflags .. incflags .. " -c " .. shell_quote(_sp_rel) .. " -o " .. obj .. "\n")
         end
         cc_entry(t, obj, sp)
       end
@@ -15008,7 +15064,11 @@ function repl_emit_files(srcdir, builddir)
       if #dirs == 0 then return "" end
       -- $ORIGIN-relative when possible (relocatable build tree): use absolute build dirs (simpler, always correct)
       local parts = {}
-      for _, d in ipairs(dirs) do parts[#parts+1] = "-Wl,-rpath," .. d end
+      for _, d in ipairs(dirs) do
+        local _dr = rel_or_abs(builddir, d)
+        if _dr:sub(1, 1) == "/" then parts[#parts+1] = "-Wl,-rpath," .. _dr
+        else parts[#parts+1] = "-Wl,-rpath," .. string.format("%s/%s", "$(CURDIR)", _dr == "." and "" or _dr):gsub("/$", "") end
+      end
       return " " .. table.concat(parts, " ")
     end
     if _ep_on then _ep_t2 = _now(); _ep_src = _ep_src + (_ep_t2 - _ep_t1) end

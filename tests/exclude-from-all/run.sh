@@ -17,6 +17,6 @@ make -C "$T/b" -j2 > "$T/make.log" 2>&1 || { tail -15 "$T/make.log" | cut -c1-60
 test -x "$T/b/main_app" || { echo "FAIL main_app missing"; exit 1; }
 test -x "$T/b/opt_app" && { echo "FAIL opt_app built by default"; exit 1; }
 test -e "$T/b/libopt_lib.a" && { echo "FAIL opt_lib built by default"; exit 1; }
-make -C "$T/b" "$T/b/opt_app" -j2 >> "$T/make.log" 2>&1 || { tail -15 "$T/make.log" | cut -c1-600; exit 1; }
+make -C "$T/b" opt_app -j2 >> "$T/make.log" 2>&1 || { tail -15 "$T/make.log" | cut -c1-600; exit 1; }
 test -x "$T/b/opt_app" || { echo "FAIL opt_app not built on demand"; exit 1; }
 echo "exclude-from-all OK"
