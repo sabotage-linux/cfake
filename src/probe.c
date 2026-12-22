@@ -286,18 +286,12 @@ Toolchain *toolchain_from_env(const char *build_dir) {
   set_if_null(&tc->target_processor, "unknown");
   set_if_null(&tc->host_name, "Generic");
   set_if_null(&tc->host_processor, "unknown");
+  /* pkg-config precedence: CMake PKG_CONFIG_EXECUTABLE (applied later by
+     the engine), else $PKG_CONFIG, else pkg-config from PATH if available. */
   const char *pc = getenv("PKG_CONFIG");
-  if (!pc || !*pc) {
-    const char *cand = NULL; static char buf[512];
-    if (x[0]) { char t[256]; snprintf(t, sizeof t, "%spkg-config", x); if (tool_exists(t)) cand = xstrdup(t); }
-    if (!cand) {
-      char *dm = compiler_dumpmachine(tc->cc);
-      if (dm && dm[0]) { snprintf(buf, sizeof buf, "%s-pkg-config", dm); if (tool_exists(buf)) cand = xstrdup(buf); }
-      free(dm);
-    }
-    pc = cand ? cand : "pkg-config";
-  }
+  if (!pc || !*pc) pc = tool_exists("pkg-config") ? "pkg-config" : "";
   tc->pkg_config = xstrdup(pc);
+  tc->pkg_config_override = NULL;
   tc->verbose = getenv("CFAKE_VERBOSE") != NULL;
   return tc;
 }
@@ -306,7 +300,7 @@ void toolchain_free(Toolchain *tc) {
   free(tc->cc); free(tc->cxx); free(tc->hostcc); free(tc->hostcxx); free(tc->cppflags);
   free(tc->cflags); free(tc->cxxflags); free(tc->ldflags); free(tc->cross_compile);
   free(tc->ar); free(tc->ranlib); free(tc->strip); free(tc->ld_tool); free(tc->nm_tool);
-  free(tc->objcopy); free(tc->pkg_config); free(tc->target_name); free(tc->target_processor); free(tc->target_triplet); free(tc->target_macros); free(tc->host_name); free(tc->host_processor); free(tc->host_triplet); free(tc->host_macros); free(tc->build_dir); free(tc->probe_dir); free(tc);
+  free(tc->objcopy); free(tc->pkg_config); free(tc->pkg_config_override); free(tc->target_name); free(tc->target_processor); free(tc->target_triplet); free(tc->target_macros); free(tc->host_name); free(tc->host_processor); free(tc->host_triplet); free(tc->host_macros); free(tc->build_dir); free(tc->probe_dir); free(tc);
 }
 static void probe_log_append(Toolchain *tc, const char *tag, const char *cmdline, const char *out, const char *err) {
   if (!tc || !tc->build_dir) return;
@@ -586,7 +580,9 @@ Job *job_submit_pkgconfig(Toolchain *tc, const char *args) {
   g_job_tc = tc;
   Job *j = job_new(tc, JOB_PKGCONFIG);
   char buf[8192];
-  snprintf(buf, sizeof buf, "%s %s", tc ? tc->pkg_config : "pkg-config", args ? args : "");
+  const char *exe = toolchain_get_pkg_config(tc);
+  if (!exe || !*exe) snprintf(buf, sizeof buf, "false");
+  else snprintf(buf, sizeof buf, "%s %s", exe, args ? args : "");
   j->cmd = xstrdup(buf);
   job_pump(tc);
   return j;
@@ -723,8 +719,24 @@ char *probe_run(Toolchain *tc, const char *const *argv, int *rc) {
   free(cmd);
   (void)tc; if (rc) *rc = r; return outbuf;
 }
+void toolchain_set_pkg_config(Toolchain *tc, const char *exe) {
+  if (!tc) return;
+  free(tc->pkg_config_override);
+  tc->pkg_config_override = xstrdup(exe ? exe : "");
+}
+const char *toolchain_get_pkg_config(Toolchain *tc) {
+  if (!tc) return "";
+  if (tc->pkg_config_override && tc->pkg_config_override[0]) return tc->pkg_config_override;
+  const char *e = getenv("PKG_CONFIG");
+  if (e && *e) return e;
+  if (tc->pkg_config && tc->pkg_config[0] && tool_exists(tc->pkg_config)) return tc->pkg_config;
+  if (tool_exists("pkg-config")) return "pkg-config";
+  return "";
+}
 char *pkg_config_run(Toolchain *tc, const char *args, int *rc) {
-  char cmd[8192]; snprintf(cmd, sizeof cmd, "%s %s", tc->pkg_config, args);
+  const char *exe = toolchain_get_pkg_config(tc);
+  if (!exe || !*exe) { if (rc) *rc = -1; return ""; }
+  char cmd[8192]; snprintf(cmd, sizeof cmd, "%s %s", exe, args);
   if (tc->verbose) fprintf(stderr, "[pkg-config] %s\n", cmd);
   static char outbuf[65536]; int r = run_shell(cmd, (char *[1]){outbuf}, sizeof outbuf);
   if (tc->verbose) fprintf(stderr, "[pkg-config] rc=%d out=[%s]\n", r, outbuf);

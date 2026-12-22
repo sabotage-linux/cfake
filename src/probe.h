@@ -11,7 +11,8 @@ typedef struct {
   char *ldflags;
   char *cross_compile; /* e.g. "aarch64-linux-musl-" or "" */
   char *ar, *ranlib, *strip, *ld_tool, *nm_tool, *objcopy;
-  char *pkg_config;    /* resolved program name */
+  char *pkg_config;    /* resolved program name from env/PATH */
+  char *pkg_config_override; /* CMake PKG_CONFIG_EXECUTABLE, if set */
   /* Target platform, derived only from the target compiler's own predefined macros
    * and -dumpmachine output. HOST_* describes HOSTCC/HOSTCXX the same way. */
   char *target_name;        /* CMAKE_SYSTEM_NAME spelling, e.g. Linux/FreeBSD/Darwin */
@@ -64,6 +65,8 @@ char *probe_run(Toolchain *tc, const char *const *argv, int *rc);
 char *compiler_predefined_macros(const char *compiler, const char *cppflags, const char *cflags);
 char *compiler_dumpmachine(const char *compiler);
 void derive_platform_from_macros(const char *macro_dump, char **system_name, char **processor);
+void toolchain_set_pkg_config(Toolchain *tc, const char *exe);
+const char *toolchain_get_pkg_config(Toolchain *tc);
 char *pkg_config_run(Toolchain *tc, const char *args, int *rc);
 int is_cross(Toolchain *tc);
 #endif

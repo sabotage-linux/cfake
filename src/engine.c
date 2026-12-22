@@ -1768,6 +1768,17 @@ static int l_pkg_config(lua_State *L) {
   int rc = 0; char *out = pkg_config_run(tc, args, &rc);
   lua_pushstring(L, out); lua_pushinteger(L, rc); return 2;
 }
+static int l_set_pkg_config(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  const char *exe = luaL_optstring(L, 1, "");
+  toolchain_set_pkg_config(tc, exe);
+  return 0;
+}
+static int l_get_pkg_config(lua_State *L) {
+  Toolchain *tc = tc_of(L);
+  lua_pushstring(L, toolchain_get_pkg_config(tc));
+  return 1;
+}
 static int l_toolchain(lua_State *L) {
   Toolchain *tc = tc_of(L);
   lua_newtable(L);
@@ -1784,6 +1795,7 @@ static int l_toolchain(lua_State *L) {
   lua_pushstring(L, tc->ranlib); lua_setfield(L, -2, "RANLIB");
   lua_pushstring(L, tc->strip); lua_setfield(L, -2, "STRIP");
   lua_pushstring(L, tc->pkg_config); lua_setfield(L, -2, "PKG_CONFIG");
+  lua_pushstring(L, toolchain_get_pkg_config(tc)); lua_setfield(L, -2, "PKG_CONFIG_EFFECTIVE");
   lua_pushboolean(L, is_cross(tc)); lua_setfield(L, -2, "CROSSCOMPILING");
   lua_pushstring(L, tc->target_name); lua_setfield(L, -2, "TARGET_NAME");
   lua_pushstring(L, tc->target_processor); lua_setfield(L, -2, "TARGET_PROCESSOR");
@@ -2046,6 +2058,8 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushcfunction(L, l_is_symlink); lua_setfield(L, -2, "is_symlink");
   lua_pushcfunction(L, l_access); lua_setfield(L, -2, "access");
   lua_pushcfunction(L, l_pkg_config); lua_setfield(L, -2, "pkg_config");
+  lua_pushcfunction(L, l_set_pkg_config); lua_setfield(L, -2, "set_pkg_config");
+  lua_pushcfunction(L, l_get_pkg_config); lua_setfield(L, -2, "get_pkg_config");
   lua_pushcfunction(L, l_now); lua_setfield(L, -2, "now");
   lua_pushcfunction(L, l_read_file); lua_setfield(L, -2, "read_file");
   lua_pushcfunction(L, l_write_file); lua_setfield(L, -2, "write_file");
