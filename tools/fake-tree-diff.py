@@ -626,14 +626,16 @@ def compare_trees(real_root, cfake_root, mappings, include_depflags=False):
                         agg["input_missing"][x] += n
                     for x, n in ext.items():
                         agg["input_extra"][x] += n
-                fm, fe = counter_diff(ca["flags"], cb["flags"])
+                fa, fb = set(ca["flags"]), set(cb["flags"])
+                fm = {x: 1 for x in fa - fb}
+                fe = {x: 1 for x in fb - fa}
                 if fm or fe:
-                    d["diffs"]["flag_missing"] = dict(fm)
-                    d["diffs"]["flag_extra"] = dict(fe)
-                    for x, n in fm.items():
-                        agg["flag_missing"][x] += n
-                    for x, n in fe.items():
-                        agg["flag_extra"][x] += n
+                    d["diffs"]["flag_missing"] = fm
+                    d["diffs"]["flag_extra"] = fe
+                    for x in fm:
+                        agg["flag_missing"][x] += 1
+                    for x in fe:
+                        agg["flag_extra"][x] += 1
                 if include_depflags:
                     dm, de = counter_diff(ca["depflags"], cb["depflags"])
                     if dm or de:
