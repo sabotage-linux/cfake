@@ -21,6 +21,7 @@ PREFIX ?= /usr/local
 HOSTCC ?= cc
 HOSTCXX ?= c++
 BIN2C := tools/bin2c
+FAKECC := tools/fakecc tools/fake++
 
 USE_SYSTEM_LUA ?=
 USE_LUAJIT ?=
@@ -33,7 +34,7 @@ LUA_OBJS := $(LUA_SRCS:.c=.o)
 SRCS := src/main.c src/probe.c src/engine.c src/emit.c src/ere.c src/hash.c
 OBJS := $(SRCS:.c=.o)
 
-all: cfake
+all: cfake $(FAKECC)
 
 ifeq ($(USE_LUAJIT),1)
 cfake: $(OBJS) src/eval_data.o .lua-flavour-record
@@ -85,6 +86,9 @@ src/eval_data.c: src/eval.lua $(BIN2C)
 $(BIN2C): tools/bin2c.c
 	$(HOSTCC) $(CPPFLAGS) -O2 -o $@ $<
 
+$(FAKECC): tools/fakecc.c
+	$(HOSTCC) $(CPPFLAGS) -O2 -o $@ $<
+
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules
 	install -m 755 cfake $(DESTDIR)$(PREFIX)/bin/cfake
@@ -95,6 +99,6 @@ install: all
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cpack
 
 clean:
-	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) .lua-flavour .lua-flavour.tmp
+	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) $(FAKECC) .lua-flavour .lua-flavour.tmp
 
 .PHONY: all install clean
