@@ -2160,7 +2160,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
       char *tc2 = strchr(name, ':');
       if (tc2 && tc2[1]) {
         const char *types[] = {"BOOL","STRING","PATH","FILEPATH","NUMBER","INTERNAL",0};
-        for (int t = 0; types[t]; t++) if (strcmp(tc2 + 1, types[t]) == 0) { *tc2 = 0; break; }
+        for (int t = 0; types[t]; t++) if (strcasecmp(tc2 + 1, types[t]) == 0) { *tc2 = 0; break; }
       }
     }
     /* strip :TYPE suffix from value if present: name=val:BOOL -> val */
@@ -2168,7 +2168,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     char *colon = strrchr(vbuf, ':');
     if (colon && colon[1]) {
       const char *types[] = {"BOOL","STRING","PATH","FILEPATH","NUMBER","INTERNAL",0};
-      for (int t = 0; types[t]; t++) if (strcmp(colon + 1, types[t]) == 0) { *colon = 0; break; }
+      for (int t = 0; types[t]; t++) if (strcasecmp(colon + 1, types[t]) == 0) { *colon = 0; break; }
     }
     lua_pushstring(L, vbuf); lua_setfield(L, -2, name);
   }
