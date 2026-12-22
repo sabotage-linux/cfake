@@ -1,24 +1,33 @@
-# ZLIB via pkg-config first for discovery/version, compiler probes for the
-# actual header and -lz link check.
+# ZLIB: pkg-config for version metadata, otherwise a direct -lz link probe
+# through the configured C compiler. No include/lib paths are hardcoded.
 if(DEFINED _CMAKE_REPL_FINDZLIB_INCLUDED)
   return()
 endif()
 set(_CMAKE_REPL_FINDZLIB_INCLUDED 1)
+set(ZLIB_FOUND FALSE)
 pkg_check_modules(_ZLIB_PC QUIET zlib)
 if(_ZLIB_PC_FOUND)
   set(ZLIB_VERSION_STRING "${_ZLIB_PC_VERSION}")
+  set(ZLIB_VERSION "${_ZLIB_PC_VERSION}")
+  set(ZLIB_INCLUDE_DIRS "${_ZLIB_PC_INCLUDE_DIRS}")
+  set(ZLIB_INCLUDE_DIR "${_ZLIB_PC_INCLUDE_DIRS}")
 endif()
-find_path(ZLIB_INCLUDE_DIR NAMES zlib.h)
-find_library(ZLIB_LIBRARY NAMES z)
-if(ZLIB_INCLUDE_DIR AND ZLIB_LIBRARY)
-  set(ZLIB_INCLUDE_DIRS "${ZLIB_INCLUDE_DIR}")
-  set(ZLIB_LIBRARIES "${ZLIB_LIBRARY}")
+check_library_exists(z "deflate" "" HAVE_LIBZ)
+if(HAVE_LIBZ)
   set(ZLIB_FOUND TRUE)
+  set(ZLIB_LIBRARIES "-lz")
+  set(ZLIB_LIBRARY "-lz")
+  if(NOT DEFINED ZLIB_INCLUDE_DIRS)
+    set(ZLIB_INCLUDE_DIRS "")
+  endif()
+  if(NOT DEFINED ZLIB_INCLUDE_DIR)
+    set(ZLIB_INCLUDE_DIR "")
+  endif()
 endif()
-find_package_handle_standard_args(ZLIB REQUIRED_VARS ZLIB_LIBRARY VERSION_VAR ZLIB_VERSION_STRING)
+find_package_handle_standard_args(ZLIB REQUIRED_VARS ZLIB_LIBRARIES VERSION_VAR ZLIB_VERSION_STRING)
 if(ZLIB_FOUND AND NOT TARGET ZLIB::ZLIB)
-  add_library(ZLIB::ZLIB UNKNOWN IMPORTED)
+  add_library(ZLIB::ZLIB INTERFACE IMPORTED)
   set_target_properties(ZLIB::ZLIB PROPERTIES
-    IMPORTED_LOCATION "${ZLIB_LIBRARY}"
+    INTERFACE_LINK_LIBRARIES "-lz"
     INTERFACE_INCLUDE_DIRECTORIES "${ZLIB_INCLUDE_DIRS}")
 endif()
