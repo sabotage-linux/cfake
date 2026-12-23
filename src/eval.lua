@@ -15512,6 +15512,7 @@ function repl_emit_files(srcdir, builddir)
     local _pch_rel = nil
     do
       local _dis = t.props.DISABLE_PRECOMPILE_HEADERS
+      if _dis == nil then _dis = S._get_tgt_var(R, t, "CMAKE_DISABLE_PRECOMPILE_HEADERS") end
       if not truthy(_dis) then
         local _ph = t.props.PRECOMPILE_HEADERS or ""
         if S._is_rope(_ph) then _ph = S._rope_flat(_ph) end
