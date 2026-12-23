@@ -18,7 +18,7 @@ Current state
 
 Sweep result
 ------------
-- 61 CMake packages in /tmp/sweep-cmake/cmake-pkgs.txt were swept
+- 64 CMake packages in /tmp/sweep-cmake/cmake-pkgs.txt were swept
   with real CMake and cfake using /tmp/sweep-cmake/run-one.sh.
   Logs:  /tmp/sweep-cmake/logs/<pkg>-<mode>.log
   Diffs: /tmp/sweep-cmake/logs/<pkg>-diff-new.txt (current helper)
