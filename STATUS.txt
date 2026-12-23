@@ -1,63 +1,88 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-23 (CMake package sweep complete; fixes committed)
+Updated: 2026-12-23 (LLVM6/LLVM23 CMake sweeps verified; recipe conflicts fixed)
 
 Current state
 -------------
-- Remote /cfake is canonical. All sweep fixes are committed in:
-    da71cbd makefile: build fakecc with -O3 and static linking
-    48a5db1 modules: align find modules and ASM info with CMake
-    8888472 tools: improve faked artifact tree comparison
-    fe1aede probe: reject compiler flags from failure diagnostics
-    fc93ff2 eval: align target and probe behavior with CMake
-- /cfake/cfake and /cfake/tools/fakecc/fake++ build cleanly with
-  -O3 and static linking.
-- Host suite result: only the documented baseline failures remain
-  (custom-args dl-libs find-xcb-cursor install-relative).
+- Remote /cfake is canonical. Latest fixes are committed in:
+    bb2c408 eval: cache deferred check futures globally
+    2357224 eval: enable ASM languages declared by project
+    7258849 tools: infer deep response-file cwds and normalize rpath paths
+    0763135 eval: cache check_* probe results globally
+    9e617e3 eval: parse try_run keyword arguments and output variables
+    d3dd90a eval: preserve dollar signs in emitted rpath flags
+    b7e0edf eval: honor CMAKE_DISABLE_PRECOMPILE_HEADERS when emitting PCH flags
+    (earlier sweep fixes through 918ca5d)
+- /cfake/cfake is rebuilt with -O3 and static linking; host suite
+  still has only the documented baseline failures:
+  custom-args dl-libs find-xcb-cursor install-relative.
 
 Sweep result
 ------------
 - 64 CMake packages in /tmp/sweep-cmake/cmake-pkgs.txt were swept
   with real CMake and cfake using /tmp/sweep-cmake/run-one.sh.
   Logs:  /tmp/sweep-cmake/logs/<pkg>-<mode>.log
-  Diffs: /tmp/sweep-cmake/logs/<pkg>-diff-new.txt (current helper)
-- Every unblocked package either matches exactly (0 differing/
-  missing/extra) or has only accepted intentional differences.
+  Diffs: /tmp/sweep-cmake/logs/<pkg>-diff-new.txt (older helper) and
+         /tmp/sweep-cmake/logs/<pkg>-diff-final.txt (current helper)
+- Every unblocked package either matches exactly or has only accepted
+  intentional differences.
+- Newly verified with supplied tarballs:
+    llvm-clang601  real/cfake both RC=0; 3115 artifacts, 0 missing/extra,
+                   2 differing (extra -pthread, accepted)
+    llvm23         real/cfake both RC=0; 4019 artifacts, 0 missing/extra,
+                   43 differing (extra -pthread, accepted)
+  LLVM ASM .S objects now use ASM flags instead of CFLAGS, and
+  check_linker_flag results survive helper function scope.
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
     softethervpn   57 objects differ in transient BUILD_DATE_SE
     tigervnc-viewer 130 objects differ in transient BUILD_TIMESTAMP
+    llvm-clang601  2 link commands differ only in extra -pthread
+    llvm23         43 link commands differ only in extra -pthread
 - 86box build tree is clean (461 common, 0 differing with current
-  diff helper); install is blocked by missing 86box-roms-3.11.tar.gz.
+  diff helper).
 - General fixes landed this round:
-    * compiler flag probes reject unsupported flags from compiler
-      diagnostics (CMake FAIL_REGEX patterns and C/C++ validity
-      warnings) and pass -D<testvar> like CMake.
-    * link dependency files use the target binary directory so
-      subdirectory targets link cleanly.
-    * pkg_check_modules exposes bare library names in <prefix>_LIBRARIES
-      matching real CMake; test updated accordingly.
-    * package tree fixes: config-only find_package, target/directory
-      snapshots, compile features, excluded subtrees, nested project
-      languages, FindOpenGL/FindX11/FindZLIB probes, ASM info.
+    * precompiled headers honor CMAKE_DISABLE_PRECOMPILE_HEADERS.
+    * Makefile rpath flags preserve $ORIGIN dollar signs.
+    * try_run parses keyword arguments and output variables.
+    * check_* probe results, including deferred futures, are cached
+      globally across scopes.
+    * project(LANGUAGES ... ASM) enables the ASM compiler setup.
+    * artifact diff helper handles deep response-file cwds, dependency
+      files, colon rpath lists and $ORIGIN relative artifact dirs.
+
+Recipe / packaging changes outside /cfake
+-----------------------------------------
+- Legacy LLVM packages now install versioned config tools so their
+  /bin/llvm-config symlinks cannot overwrite each other:
+      /src/pkg/llvm-clang601 -> /bin/llvm6-config
+      /src/pkg/llvm-clang36  -> /bin/llvm36-config
+      /src/pkg/llvm-clang34  -> /bin/llvm34-config
+- Users were updated accordingly: creduce passes
+  LLVM_CONFIG=/bin/llvm6-config; mesalib-standard (radeon option) passes
+  LLVM_CONFIG=/bin/llvm36-config. Regenerated /src/build/build_*.sh
+  for these packages. Newer llvm23 keeps /bin/llvm-config.
+- LLVM does not ship pkg-config .pc files in these recipes; versioned
+  config tools avoid the collision without depending on target binary
+  execution during cross builds.
 
 Blocked / environment notes
 ---------------------------
+- qt5: real configure log only; cfake not completed due workspace disk
+  quota (work trees require cleanup between modes).
+- qt6: not yet swept; same disk quota constraint.
 - webkitgtk2: cfake completes full build; real CMake aborts early at
   offlineasm because fake LLIntOffsetsExtractor emits no magic values.
-  Shared 255 object artifacts match; only 3 archive member lists differ
-  because real stopped early.
 - obs-studio: cfake RC=0; real fails at RPATH_CHANGE on fake link stub.
-  Common objects match.
-- dolphin: real configure fails in source FindLLVM.cmake (if given
-  empty version arguments); cfake configures and builds.
+- dolphin: real configure fails in source FindLLVM.cmake; stale
+  unowned /bin/llvm-config fakecc stub remains (real LLVM23 binary is
+  /opt/llvm23/bin/llvm-config).
 - libtins: real configure fails on /opt/libtins imported target name
-  collision; cfake builds.
-- Missing/incomplete tarballs: llvm-clang601 (cfe, clang-tools-extra,
-  compiler-rt), llvm23 and qt4 (truncated .wip archives), qt5/qt6
-  (archives absent), wabt (missing /src/tarballs/wasm.h).
+  collision generated by cfake; cfake builds.
+- wabt: both modes fail on missing third_party/gtest submodule.
+- qt4: bootstrapped qmake fakecc stub feature checks fail both modes.
 
 Accepted tooling notes
 ----------------------
