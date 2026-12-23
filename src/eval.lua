@@ -658,21 +658,12 @@ local function _resolve_name(name)
   return nil, nil, false
 end
 local function _scope_write_index()
-  -- PARENT_SCOPE pops exactly one scope frame: the caller of the
-  -- innermost function/macro frame. Walk from the top: skip block
-  -- scopes to the nearest function scope, then target one below
-  -- it. S._fn_dir_scope is a stack of caller indices, one per
-  -- live function frame; the top entry is the innermost caller.
-  -- (Single-value _fn_dir_scope was overwritten by each nested
-  -- call and restored wrongly on unwind, landing helper returns
-  -- in the intermediate scope. Stack discipline fixes recursion.)
-  if S._fn_dir_scope_stack and #S._fn_dir_scope_stack > 0 then
-    local idx = S._fn_dir_scope_stack[#S._fn_dir_scope_stack]
-    if idx and idx >= 1 and idx < #scopes then return idx end
-  end
-  if S._fn_dir_scope and S._fn_dir_scope >= 1 and S._fn_dir_scope < #scopes then
-    return S._fn_dir_scope
-  end
+  -- PARENT_SCOPE targets the next enclosing variable scope frame.
+  -- Directory, function and block scopes are all frames: when a
+  -- function calls add_subdirectory, the child directory scope's
+  -- parent is that function scope, so PARENT_SCOPE from the child
+  -- must land there. Macro calls push no frame and therefore target
+  -- the caller scope's parent naturally.
   local top = #scopes
   if top <= 1 then return 1 end
   return top - 1
