@@ -131,6 +131,7 @@ class TreeNormalizer:
         # replacing the tree prefix so self.path() sees the real root.
         if token.startswith("-Wl,"):
             parts = token.split(",")
+            _rpath_placeholder = token.startswith("-Wl,-rpath,")
             path_prev = False
             for i in range(1, len(parts)):
                 part = parts[i]
@@ -138,7 +139,7 @@ class TreeNormalizer:
                             "--dynamic-list", "--exclude-libs", "-h"):
                     path_prev = True
                 elif path_prev:
-                    if part and not part.startswith("-"):
+                    if part and not part.startswith("-") and not re.fullmatch(r":+", part):
                         parts[i] = self.path(part, cwd_rel)
                     path_prev = False
                 elif part.startswith("--version-script=") or part.startswith("--dynamic-list="):
@@ -148,6 +149,8 @@ class TreeNormalizer:
                     k, _, v = part.partition("=")
                     parts[i] = k + "=" + self.path(v, cwd_rel)
             token = ",".join(parts)
+            if _rpath_placeholder:
+                token = re.sub(r":+$", "", token)
         elif token.startswith("--sysroot="):
             token = "--sysroot=" + self.path(token[len("--sysroot="):], cwd_rel)
         if self.root in token:
@@ -224,6 +227,20 @@ def infer_cwd(root, artifact_rel, out_raw, argv, known_by_base):
                     if valid(d):
                         return d
 
+    # For copied artifacts (post-build copy of an object), the -o spelling
+    # may identify the original build-tree object rather than this copy.
+    if out_raw:
+        raw_o = out_raw.replace("\\", "/")
+        if not raw_o.startswith("/"):
+            ro_o = posixpath.normpath(raw_o)
+            if ro_o and not ro_o.startswith("../") and ro_o != "..":
+                base_o = posixpath.basename(ro_o)
+                for key in known_by_base.get(base_o, ()):
+                    if key == ro_o:
+                        return ""
+                    if key.endswith("/" + ro_o):
+                        return key[:-len(ro_o) - 1]
+
     for arg in raw_plain_args(argv):
         if not arg or arg.startswith("/") or arg.startswith("-"):
             continue
@@ -251,6 +268,32 @@ def infer_cwd(root, artifact_rel, out_raw, argv, known_by_base):
     for c in sorted(candidates, key=len, reverse=True):
         if raw and not raw.startswith("/") and posixpath.normpath(posixpath.join(c, raw)) == target:
             return c
+
+    # Copied link stubs (post-build copy of a linked library) carry the
+    # original link command, whose output spelling matches the original
+    # artifact rather than the copied path. Infer cwd from an input that
+    # identifies an existing build artifact.
+    best = None
+    best_len = -1
+    for arg in raw_plain_args(argv):
+        if not arg or arg.startswith("/") or arg.startswith("-"):
+            continue
+        ar = posixpath.normpath(arg.replace("\\", "/"))
+        if not ar or ar == "." or ar.startswith("../") or ar == "..":
+            continue
+        base = posixpath.basename(ar)
+        for key in known_by_base.get(base, ()):
+            if key == ar:
+                d = ""
+            elif key.endswith("/" + ar):
+                d = key[:-len(ar) - 1]
+            else:
+                continue
+            if len(key) > best_len:
+                best = d
+                best_len = len(key)
+    if best is not None:
+        return best
     return ""
 
 
@@ -266,6 +309,38 @@ def find_output_arg(argv):
     return None
 
 
+def _split_response_text(text):
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return text.split()
+
+
+def expand_response_files(argv, root, cwd_rel, depth=0):
+    """Inline @response-file arguments using paths relative to the command cwd."""
+    if depth > 4:
+        return argv
+    out = []
+    for idx, tok in enumerate(argv):
+        if idx > 0 and tok.startswith("@") and len(tok) > 1:
+            raw = tok[1:]
+            if raw.startswith("/"):
+                ap = norm_abs(raw)
+            else:
+                ap = norm_abs(posixpath.join(root, cwd_rel, raw))
+            try:
+                with open(ap, "r", encoding="utf-8", errors="replace") as f:
+                    data = f.read(16 * 1024 * 1024)
+            except OSError:
+                out.append(tok)
+                continue
+            toks = _split_response_text(data)
+            out.extend(expand_response_files(toks, root, cwd_rel, depth + 1))
+        else:
+            out.append(tok)
+    return out
+
+
 def parse_command(line, root, artifact_rel, known_by_base):
     """Parse a recorded command line into comparable structured parts."""
     try:
@@ -276,7 +351,32 @@ def parse_command(line, root, artifact_rel, known_by_base):
         return None
     out_raw = find_output_arg(argv)
     cwd_rel = infer_cwd(root, artifact_rel, out_raw, argv, known_by_base)
+    argv = expand_response_files(argv, root, cwd_rel)
     norm = TreeNormalizer(root, _ACTIVE_MAPPINGS)
+    include_dirs = []
+    for _idx, _a in enumerate(argv):
+        _v = None
+        if _a in ("-I", "-isystem", "-iquote") and _idx + 1 < len(argv):
+            _v = argv[_idx + 1]
+        elif _a.startswith("-I") and len(_a) > 2:
+            _v = _a[2:]
+        elif _a.startswith("-isystem") and len(_a) > 8:
+            _v = _a[8:]
+        if _v:
+            if _v.startswith("/"):
+                include_dirs.append(norm_abs(_v))
+            else:
+                include_dirs.append(norm_abs(posixpath.join(root, cwd_rel, _v)))
+
+    def _inc_header_path(val):
+        v = val.replace("\\", "/")
+        if v == "" or v.startswith("/"):
+            return norm.path(val, cwd_rel)
+        for _base in [norm_abs(posixpath.join(root, cwd_rel))] + include_dirs:
+            _ap = norm_abs(posixpath.join(_base, v))
+            if os.path.isfile(_ap):
+                return norm.abs_to_display(_ap)
+        return v
 
     compiler = os.path.basename(argv[0])
     kind = "compile"
@@ -302,6 +402,10 @@ def parse_command(line, root, artifact_rel, known_by_base):
         if a.startswith("-o") and len(a) > 2:
             output = norm.path(a[2:], cwd_rel)
             i += 1
+            continue
+        if a == "-z" and i + 1 < len(argv):
+            flags["-z " + argv[i + 1]] += 1
+            i += 2
             continue
 
         # Dependency bookkeeping flags (optional noise in comparisons).
@@ -337,7 +441,10 @@ def parse_command(line, root, artifact_rel, known_by_base):
                 continue
             if a == pf:
                 val = argv[i + 1] if i + 1 < len(argv) else ""
-                flags[pf + norm.path(val, cwd_rel)] += 1
+                if pf in ("-include", "-imacros"):
+                    flags[pf + " " + _inc_header_path(val)] += 1
+                else:
+                    flags[pf + norm.path(val, cwd_rel)] += 1
                 i += 2
                 handled = True
                 break
@@ -477,8 +584,13 @@ def scan_tree(root, mappings):
     root_abs = os.path.abspath(root)
     artifacts = {}
     for dirpath, dirnames, filenames in os.walk(root_abs, followlinks=False):
-        # Do not descend into symlinked directories.
-        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        # Do not descend into symlinked directories or CMake's ephemeral
+        # check_ipo_supported scratch directories (real CMake leaves the
+        # probe artifacts behind in _CMakeLTOTest-*; cfake has no such
+        # leftover because it runs probes elsewhere).
+        dirnames[:] = [d for d in dirnames
+                       if not os.path.islink(os.path.join(dirpath, d))
+                       and not d.startswith("_CMakeLTOTest-")]
         for name in filenames:
             if not (name.endswith((".o", ".a", ".elf")) or ".so" in name):
                 continue
@@ -505,6 +617,9 @@ def scan_tree(root, mappings):
             if magic == b"!<arch>\n":
                 members = ar_members(fp) or []
                 artifacts[rel] = {"kind": "archive", "members": members, "size": st.st_size}
+                continue
+            if magic.startswith(b"\x7fELF"):
+                artifacts[rel] = {"kind": "binary_or_empty", "size": st.st_size}
                 continue
             if name.endswith(".o") and not magic.startswith(b"#!/"):
                 line = read_first_line(fp)
