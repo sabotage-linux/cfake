@@ -5315,7 +5315,16 @@ reg("cmake_path", function(args)
     elseif dir == "/" then joined = "/" .. stem .. newext
     else joined = dir .. "/" .. stem .. newext end
     set_var(var, joined)
-  elseif sub == "SET" then set_var(args[2], args[3] or "")
+  elseif sub == "SET" then
+    -- cmake_path(SET <var> [NORMALIZE] <input>)
+    local _sv = args[2]
+    local _sval = ""
+    if tostring(args[3] or ""):upper() == "NORMALIZE" then
+      _sval = normalize_path(args[4] or "")
+    else
+      _sval = tostring(args[3] or "")
+    end
+    set_var(_sv, _sval)
   elseif sub == "CONVERT" then
     local input = tostring(args[2] or "")
     local mode = tostring(args[3] or ""):upper()
