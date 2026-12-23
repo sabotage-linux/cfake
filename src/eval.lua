@@ -12723,7 +12723,14 @@ local function init_state(tc, defines)
         CROSS_COMPILE=1, PKG_CONFIG=1, PKG_CONFIG_LIBDIR=1,
         PKG_CONFIG_SYSROOT_DIR=1, CFAKE_SRCDIR=1, CFAKE_BUILDDIR=1,
         prefix=1, VERBOSE=1, CMAKE_SYSTEM_TRIPLET=1,
-        CMAKE_HOST_SYSTEM_TRIPLET=1}
+        CMAKE_HOST_SYSTEM_TRIPLET=1,
+        CMAKE_SYSTEM_NAME=1, CMAKE_SYSTEM_PROCESSOR=1,
+        CMAKE_SYSTEM_VERSION=1, CMAKE_SYSTEM=1,
+        CMAKE_HOST_SYSTEM_NAME=1, CMAKE_HOST_SYSTEM_PROCESSOR=1,
+        CMAKE_HOST_SYSTEM_VERSION=1, CMAKE_HOST_SYSTEM=1,
+        CMAKE_CROSSCOMPILING=1, UNIX=1, APPLE=1, WIN32=1,
+        CYGWIN=1, MSYS=1, MINGW=1, CMAKE_DL_LIBS=1,
+        CMAKE_THREAD_LIBS_INIT=1}
       for _line in _cmf:lines() do
         local _k, _v = _line:match("^([A-Za-z0-9_]+)=(.*)$")
         if _k and not _skip[_k] and not _line:match("^export ") then
