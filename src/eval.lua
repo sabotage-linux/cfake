@@ -7522,6 +7522,7 @@ local function _defer_check(var, fut, outvar)
   if type(fut) == "table" and rawget(fut, "__future") then
     fut.var = var
     fut.outvar = outvar
+    cache_vars[var] = fut
     set_var(var, fut)
     if #scopes > 1 then _scope_set(scopes[_scope_write_index()], var, fut) end
   else
