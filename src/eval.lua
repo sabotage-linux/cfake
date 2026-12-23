@@ -8104,63 +8104,219 @@ reg("try_run", function(args)
   -- Native builds only: compile the single source file and run it.
   -- Cross builds refuse with a clear message (pass the expected result via -D).
   local run_var, compile_var = args[1], args[2]
-  local srcfile = args[4]
   local cross = truthy(get_var("CMAKE_CROSSCOMPILING"))
   if cross then
     fatal("try_run refused when crosscompiling; pass the expected result explicitly (for example -DSTACK_DIRECTION=1 for mysql)")
   end
-  if not srcfile or not file_exists(srcfile) then
+  local srcfile = nil
+  local i = 3
+  if args[i] == "SOURCE" or args[i] == "SOURCES" then
+    srcfile = args[i+1]
+    i = i + 2
+  else
+    srcfile = args[4]
+    i = 5
+  end
+  if not srcfile or not file_exists(tostring(srcfile)) then
     if compile_var then set_var(compile_var, "FALSE") end
     if run_var then set_var(run_var, "FAILED_TO_RUN") end
     return
   end
+  srcfile = tostring(srcfile)
   local tc = S.tc or {}
   local cc = tc.CC or "cc"
-  local tmpbin = REPL_BUILDDIR .. "/CMakeFiles/cfake-tryrun-bin"
-  local extra_defs = ""
+  local extra_parts = {}
+  local extra_defs_parts = {}
+  local extra_libs = {}
+  local extra_opts = {}
   local runargs = {}
+  local compile_out_var, run_out_var, run_stdout_var, run_stderr_var = nil, nil, nil, nil
+  local copy_file = nil
+  local workdir = nil
+  local std_lang = nil
+  local std_value = nil
+  local extensions = nil
+  local linker_lang = nil
+  local known_keywords = {
+    CMAKE_FLAGS=true, COMPILE_DEFINITIONS=true, LINK_LIBRARIES=true,
+    LINK_OPTIONS=true, COMPILE_OUTPUT_VARIABLE=true, RUN_OUTPUT_VARIABLE=true,
+    RUN_OUTPUT_STDOUT_VARIABLE=true, RUN_OUTPUT_STDERR_VARIABLE=true,
+    WORKING_DIRECTORY=true, ARGS=true, COPY_FILE=true,
+    C_STANDARD=true, C_STANDARD_REQUIRED=true, C_EXTENSIONS=true,
+    CXX_STANDARD=true, CXX_STANDARD_REQUIRED=true, CXX_EXTENSIONS=true,
+    LINKER_LANGUAGE=true, NO_CACHE=true, NO_LOG=true, OUTPUT_VARIABLE=true,
+    LOG_DESCRIPTION=true, COPY_FILE_ERROR=true,
+  }
   local mode = nil
-  for i = 5, #args do
+  local function add_defs_from(tok)
+    local ds = tostring(tok)
+    if ds == "" then return end
+    for part in ds:gmatch("[^;]+") do
+      for w in part:gmatch("%S+") do
+        if w:sub(1,1) == "-" then extra_defs_parts[#extra_defs_parts+1] = w
+        else extra_defs_parts[#extra_defs_parts+1] = "-D" .. w end
+      end
+    end
+  end
+  while i <= #args do
     local a = tostring(args[i])
-    if a == "COMPILE_DEFINITIONS" then mode = "defs"
-    elseif a == "LINK_LIBRARIES" or a == "LINK_OPTIONS" then mode = "libs"
-    elseif a == "RUN_ARGS" then mode = "runargs"
-    elseif mode == "defs" then extra_defs = extra_defs .. " -D" .. a:gsub("^-D", "")
-    elseif mode == "libs" then extra_defs = extra_defs .. " " .. a
-    elseif mode == "runargs" then runargs[#runargs+1] = a
-    else runargs[#runargs+1] = a end
+    if known_keywords[a] then
+      mode = nil
+      if a == "CMAKE_FLAGS" then mode = "cmakeflags"
+      elseif a == "COMPILE_DEFINITIONS" then mode = "defs"
+      elseif a == "LINK_LIBRARIES" then mode = "libs"
+      elseif a == "LINK_OPTIONS" then mode = "linkopts"
+      elseif a == "COMPILE_OUTPUT_VARIABLE" then compile_out_var = args[i+1]; i = i + 1
+      elseif a == "RUN_OUTPUT_VARIABLE" then run_out_var = args[i+1]; i = i + 1
+      elseif a == "RUN_OUTPUT_STDOUT_VARIABLE" then run_stdout_var = args[i+1]; i = i + 1
+      elseif a == "RUN_OUTPUT_STDERR_VARIABLE" then run_stderr_var = args[i+1]; i = i + 1
+      elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 1
+      elseif a == "ARGS" then mode = "runargs"
+      elseif a == "COPY_FILE" then copy_file = args[i+1]; i = i + 1
+      elseif a == "CXX_STANDARD" then std_lang = "CXX"; std_value = args[i+1]; i = i + 1
+      elseif a == "CXX_STANDARD_REQUIRED" or a == "CXX_EXTENSIONS" then
+        if a == "CXX_EXTENSIONS" then extensions = tostring(args[i+1]):upper() end
+        i = i + 1
+      elseif a == "C_STANDARD" then std_lang = "C"; std_value = args[i+1]; i = i + 1
+      elseif a == "C_STANDARD_REQUIRED" or a == "C_EXTENSIONS" then
+        if a == "C_EXTENSIONS" then extensions = tostring(args[i+1]):upper() end
+        i = i + 1
+      elseif a == "LINKER_LANGUAGE" then linker_lang = tostring(args[i+1]):upper(); i = i + 1
+      elseif a == "NO_CACHE" or a == "NO_LOG" then
+      elseif a == "OUTPUT_VARIABLE" or a == "COPY_FILE_ERROR" or a == "LOG_DESCRIPTION" then
+        i = i + 1
+      end
+    elseif mode == "cmakeflags" then
+      local av = a
+      if av:match("^%-DCOMPILE_DEFINITIONS[^=]*=") or av:match("^%-DINCLUDE_DIRECTORIES[^=]*=") or av:match("^%-DLINK_LIBRARIES[^=]*=") then
+        local val = av:match("=(.*)$") or ""
+        if av:find("COMPILE_DEFINITIONS", 1, true) then
+          add_defs_from(val)
+        elseif av:find("LINK_LIBRARIES", 1, true) then
+          for part in val:gmatch("[^;]+") do
+            if part ~= "" then extra_libs[#extra_libs+1] = part:match("^%-") and part or ("-l" .. part:gsub("^lib", "")) end
+          end
+        elseif av:find("INCLUDE_DIRECTORIES", 1, true) then
+          for part in val:gmatch("[^;]+") do if part ~= "" then extra_parts[#extra_parts+1] = "-I" .. part end end
+        end
+      elseif av:match("^%-DCMAKE_CXX_STANDARD=") then std_lang = "CXX"; std_value = av:match("=(.*)$")
+      elseif av:match("^%-DCMAKE_CXX_EXTENSIONS=") then extensions = tostring(av:match("=(.*)$")):upper()
+      elseif av:match("^%-DCMAKE_C_STANDARD=") then std_lang = "C"; std_value = av:match("=(.*)$")
+      elseif av:match("^%-DCMAKE_C_EXTENSIONS=") then extensions = tostring(av:match("=(.*)$")):upper()
+      elseif av:match("^%-DCMAKE_C_FLAGS=") or av:match("^%-DCMAKE_CXX_FLAGS=") or av:match("^%-DCMAKE_EXE_LINKER_FLAGS=") or av:match("^%-DCMAKE_SHARED_LINKER_FLAGS=") then
+        local val = av:match("=(.*)$") or ""
+        for tok in val:gmatch("%S+") do extra_parts[#extra_parts+1] = tok end
+      elseif av ~= "" then
+        if av:sub(1, 2) == "-D" then
+          local body = av:sub(3)
+          local eqpos = body:find("=", 1, true)
+          if eqpos then
+            local nm = body:sub(1, eqpos - 1):gsub(":.*$", "")
+            extra_parts[#extra_parts+1] = "-D" .. nm .. "=" .. body:sub(eqpos + 1)
+          else
+            extra_parts[#extra_parts+1] = "-D" .. body:gsub(":.*$", "")
+          end
+        else
+          extra_parts[#extra_parts+1] = av
+        end
+      end
+    elseif mode == "defs" then
+      add_defs_from(a)
+    elseif mode == "libs" then
+      if a ~= "" then
+        for part in a:gmatch("[^;]+") do
+          if part ~= "" then
+            if part:sub(1, 1) == "-" or part:sub(1, 1) == "/" then extra_libs[#extra_libs+1] = part
+            else extra_libs[#extra_libs+1] = "-l" .. part:gsub("^lib", "") end
+          end
+        end
+      end
+    elseif mode == "linkopts" then
+      if a ~= "" then extra_opts[#extra_opts+1] = a end
+    elseif mode == "runargs" then
+      if a ~= "" then runargs[#runargs+1] = a end
+    else
+      if a ~= "" then runargs[#runargs+1] = a end
+    end
+    i = i + 1
+  end
+  local _isxx = srcfile:match("%.[cC][xX][xX]$") or srcfile:match("%.cpp$") or srcfile:match("%.cc$") or srcfile:match("%.cxx$") or srcfile:match("%.C$")
+  if linker_lang == "C" then _isxx = nil elseif linker_lang == "CXX" or linker_lang == "C++" then _isxx = true end
+  local _ccbin = _isxx and (tc.CXX or cc) or cc
+  local _ccwords = {}
+  for _w in tostring(_ccbin):gmatch("%S+") do _ccwords[#_ccwords+1] = _w end
+  local _stdflag = ""
+  if std_lang == nil then std_lang = _isxx and "CXX" or "C" end
+  if std_value ~= nil and tostring(std_value):match("^%d+$") then
+    local ext_on = (extensions ~= "OFF")
+    local stdprefix
+    if std_lang == "CXX" then stdprefix = ext_on and "gnu++" or "c++"
+    else stdprefix = ext_on and "gnu" or "c" end
+    _stdflag = " -std=" .. stdprefix .. tostring(std_value)
   end
   local function shq(s) return shell_quote(tostring(s)) end
-  local _isxx = tostring(srcfile):match("%.[cC][xX][xX]$") or tostring(srcfile):match("%.cpp$") or tostring(srcfile):match("%.cc$") or tostring(srcfile):match("%.cxx$")
-  local _ccbin = _isxx and (tc.CXX or cc) or cc
-  local _stdflag = ""
-  do
-    local _rawstd = ""
-    for i = 5, #args do
-      local a = tostring(args[i])
-      if a:match("^-DCMAKE_CXX_STANDARD=") and _isxx then _rawstd = a:match("=(.*)$") or ""
-      elseif a:match("^-DCMAKE_C_STANDARD=") and not _isxx then _rawstd = a:match("=(.*)$") or "" end
-    end
-    if _rawstd ~= "" and _rawstd:match("^%d+$") then _stdflag = " -std=" .. (_isxx and "c++" or "c") .. _rawstd end
-  end
-  local _ccwords = {}
-  for _w in tostring(_ccbin):gmatch("%S+") do _ccwords[#_ccwords+1] = shq(_w) end
-  local cmdline = table.concat(_ccwords, " ") .. _stdflag .. " " .. shq(srcfile) .. " -o " .. shq(tmpbin) .. extra_defs .. " 2>/dev/null"
-  local h = io.popen(cmdline)
-  local _ = h and h:read("*a")
+  local parts = {}
+  for _, w in ipairs(_ccwords) do parts[#parts+1] = shq(w) end
+  if _stdflag ~= "" then parts[#parts+1] = _stdflag end
+  for _, p in ipairs(extra_parts) do parts[#parts+1] = p end
+  for _, p in ipairs(extra_defs_parts) do parts[#parts+1] = p end
+  for _, p in ipairs(extra_libs) do parts[#parts+1] = p end
+  for _, p in ipairs(extra_opts) do parts[#parts+1] = p end
+  parts[#parts+1] = shq(srcfile)
+  local tmpbase = REPL_BUILDDIR .. "/CMakeFiles/cfake-tryrun"
+  local tmpbin = tmpbase .. "-bin"
+  local comp_out_f = tmpbase .. "-cout"
+  local run_out_f = tmpbase .. "-rout"
+  local run_err_f = tmpbase .. "-rerr"
+  parts[#parts+1] = "-o " .. shq(tmpbin)
+  local cmdline = table.concat(parts, " ")
+  local shellcmd = "mkdir -p -- " .. shq(dirname(tmpbin)) .. "; (" .. cmdline .. ") >" .. shq(comp_out_f) .. " 2>&1; echo __CF_RC=$?"
+  local h = io.popen(shellcmd)
+  local cout = h and h:read("*a") or ""
   if h then h:close() end
-  local compiled = file_exists(tmpbin)
+  local crc = tonumber(tostring(cout):match("__CF_RC=(%d+)%s*$")) or 1
+  local comp_output = tostring(cout):gsub("__CF_RC=%d+%s*$", "")
+  local compiled = (crc == 0) and file_exists(tmpbin)
+  if compile_out_var then set_var(compile_out_var, comp_output); if #scopes > 1 then set_var(compile_out_var, comp_output, true) end end
   if compile_var then set_var(compile_var, compiled and "TRUE" or "FALSE"); if #scopes > 1 then set_var(compile_var, compiled and "TRUE" or "FALSE", true) end end
   if not compiled then
-    if run_var then set_var(run_var, "FAILED_TO_RUN") end
+    if run_var then set_var(run_var, "FAILED_TO_RUN"); if #scopes > 1 then set_var(run_var, "FAILED_TO_RUN", true) end end
+    if run_out_var then set_var(run_out_var, ""); if #scopes > 1 then set_var(run_out_var, "", true) end end
+    if run_stdout_var then set_var(run_stdout_var, ""); if #scopes > 1 then set_var(run_stdout_var, "", true) end end
+    if run_stderr_var then set_var(run_stderr_var, ""); if #scopes > 1 then set_var(run_stderr_var, "", true) end end
+    local rh = io.popen("rm -f -- " .. shq(comp_out_f) .. " " .. shq(tmpbin)); if rh then rh:close() end
     return
   end
-  local rh = io.popen(shq(tmpbin) .. " " .. table.concat(runargs, " ") .. " >/dev/null 2>&1; echo $?")
-  local out = rh and rh:read("*a") or "1"
+  local runparts = {}
+  for _, a in ipairs(runargs) do runparts[#runparts+1] = shq(a) end
+  local runcmd = shq(tmpbin) .. (#runparts > 0 and (" " .. table.concat(runparts, " ")) or "")
+  local wd = workdir and tostring(workdir) or REPL_BUILDDIR
+  local rshell = "mkdir -p -- " .. shq(dirname(run_out_f)) .. "; (cd -- " .. shq(wd) .. " && " .. runcmd .. ") >" .. shq(run_out_f) .. " 2>" .. shq(run_err_f) .. "; echo __CF_RC=$?"
+  local rh = io.popen(rshell)
+  local rout = rh and rh:read("*a") or ""
   if rh then rh:close() end
-  local rc = tonumber(tostring(out):match("^%s*(%d+)")) or 1
+  local rc = tonumber(tostring(rout):match("__CF_RC=(%d+)%s*$")) or 1
+  local function read_file_safe(path)
+    local f = io.open(path, "r")
+    if not f then return "" end
+    local d = f:read("*a") or ""
+    f:close()
+    return d
+  end
+  local rstdout = read_file_safe(run_out_f)
+  local rstderr = read_file_safe(run_err_f)
+  local routcomb = rstdout .. rstderr
   if run_var then set_var(run_var, tostring(rc)); if #scopes > 1 then set_var(run_var, tostring(rc), true) end end
-  local rh2 = io.popen("rm -f -- " .. shq(tmpbin)); if rh2 then rh2:close() end
+  if run_out_var then set_var(run_out_var, routcomb); if #scopes > 1 then set_var(run_out_var, routcomb, true) end end
+  if run_stdout_var then set_var(run_stdout_var, rstdout); if #scopes > 1 then set_var(run_stdout_var, rstdout, true) end end
+  if run_stderr_var then set_var(run_stderr_var, rstderr); if #scopes > 1 then set_var(run_stderr_var, rstderr, true) end end
+  if copy_file and copy_file ~= "" then
+    local cpcmd = "mkdir -p -- " .. shq(dirname(tostring(copy_file))) .. " && cp -f -- " .. shq(tmpbin) .. " " .. shq(tostring(copy_file))
+    local ch = io.popen(cpcmd)
+    if ch then ch:close() end
+  end
+  local rh2 = io.popen("rm -f -- " .. shq(tmpbin) .. " " .. shq(comp_out_f) .. " " .. shq(run_out_f) .. " " .. shq(run_err_f))
+  if rh2 then rh2:close() end
 end)
 
 -- ============ parser ============
