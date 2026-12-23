@@ -14737,6 +14737,18 @@ function repl_emit_files(srcdir, builddir)
   for _, t in ipairs(real_targets) do
     if t.type ~= "OBJECT" and not truthy(t.props.EXCLUDE_FROM_ALL) then mw(" " .. shell_quote(target_out_rel(t))) end
   end
+  -- CMake builds INTERFACE targets that own private sources in the
+  -- default all target; generated sources attached this way (Qt .pc
+  -- files via target_sources) must be produced before install.
+  for _, _iname in ipairs(R.target_order or {}) do
+    local _it = targets[resolve_target(_iname)]
+    if _it and not _it.imported and _it.type == "INTERFACE"
+       and not _it.name:find(":", 1, true) and not _it.name:find("%%", 1, true)
+       and not truthy(_it.props.EXCLUDE_FROM_ALL)
+       and #(_it.sources or {}) > 0 then
+      mw(" " .. _it.name)
+    end
+  end
   for _, c in ipairs(R.customs or {}) do if c.kind == "target" and c.all then mw(" " .. c.name) end end
   if #_post_all > 0 then mw(" " .. table.concat(_post_all, " ")) end
   mw("\n\n")
@@ -16977,8 +16989,24 @@ function repl_emit_files(srcdir, builddir)
     -- link/archive rule
     local out_rel = target_out_rel(t)
     local odir = dirname(out_rel)
+    -- Sources that are custom-command outputs are target-level pre-build
+    -- dependencies in CMake even when they do not compile into objects
+    -- (generated .pc files, data files). Gate archive/link on them too.
+    local _gen_src_deps, _gen_src_seen = {}, {}
+    for _, _gs in ipairs(t.sources or {}) do
+      local _gsp = src_abs(t, _gs)
+      local _grel = rel_or_abs(builddir, _gsp)
+      local _gk = nil
+      if generated[_grel] then _gk = _grel
+      elseif generated[_gsp] then _gk = _gsp end
+      if _gk and not _gen_src_seen[_gk] then
+        _gen_src_seen[_gk] = true
+        _gen_src_deps[#_gen_src_deps+1] = _gk
+      end
+    end
+    local _gen_src_dep_str = #_gen_src_deps > 0 and (" " .. table.concat(_gen_src_deps, " ")) or ""
     if t.type == "STATIC" then
-      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. deps_on_str(t) .. "\n")
+      mw(out_rel .. ": $(" .. t.name .. "_OBJS)" .. _gen_src_dep_str .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [AR] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mw("\t$(Q)rm -f " .. out_rel .. "\n")
@@ -16994,7 +17022,7 @@ function repl_emit_files(srcdir, builddir)
       if t.type == "SHARED" then
         soname_flag = " -Wl,-soname,$(" .. t.name .. "_SONAME)"
       end
-      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
+      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. _gen_src_dep_str .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mw("\t$(Q)" .. comp .. " -shared" .. soname_flag .. _ldep .. _link_shared_flag .. _link_cxxflags .. _link_cfg_flags .. build_rpath_flag() .. " " .. _link_ldflags .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
@@ -17022,7 +17050,7 @@ function repl_emit_files(srcdir, builddir)
       end
       local _expflags = ""
       if truthy(t.props.ENABLE_EXPORTS) then _expflags = " -Wl,--export-dynamic -rdynamic" end
-      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. " " .. deps_on_str(t) .. "\n")
+      mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. _gen_src_dep_str .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
       mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
       mw("\t$(Q)" .. comp .. _expflags .. _ldep .. _link_cxxflags .. _link_cfg_flags .. " " .. _link_ldflags .. " " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
