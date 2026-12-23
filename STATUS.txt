@@ -1,7 +1,7 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-23 (LLVM6/LLVM23 CMake sweeps verified; recipe conflicts fixed)
+Updated: 2026-12-23 (LLVM6/LLVM23 verified; qt5/qt6 sweep findings recorded)
 
 Current state
 -------------
@@ -63,16 +63,30 @@ Recipe / packaging changes outside /cfake
 - Users were updated accordingly: creduce passes
   LLVM_CONFIG=/bin/llvm6-config; mesalib-standard (radeon option) passes
   LLVM_CONFIG=/bin/llvm36-config. Regenerated /src/build/build_*.sh
-  for these packages. Newer llvm23 keeps /bin/llvm-config.
+  for these packages via butch-merge with CONFIG=/src/config so the
+  scripts keep their normal exported paths. Newer llvm23 keeps
+  /bin/llvm-config.
+- Verified creduce configure honors LLVM_CONFIG=/path override
+  (checking for llvm-config... /tmp/fake-llvm6-config).
 - LLVM does not ship pkg-config .pc files in these recipes; versioned
   config tools avoid the collision without depending on target binary
   execution during cross builds.
 
 Blocked / environment notes
 ---------------------------
-- qt5: real configure log only; cfake not completed due workspace disk
-  quota (work trees require cleanup between modes).
-- qt6: not yet swept; same disk quota constraint.
+- qt5: tarball supplied. Qt5 configure bootstraps qmake with host g++
+  despite harness CC/CXX environment (Qt qmake spec selects gcc/g++ and
+  ignores QMAKE_CXX from environment during bootstrap). The run was
+  stopped rather than compiling Qt5 with the real host compiler inside
+  the fakecc sweep; cfake-mode comparison remains blocked by this
+  bootstrap-tool requirement. A temporary QMAKE_CC/QMAKE_CXX recipe
+  experiment was reverted.
+- qt6: tarball supplied. Real-CMake configure reaches qtbase config
+  tests, then fails in QtBaseConfigureTests.cmake:
+  "Failed to extract architecture data from file."
+  The config-test executable is a fakecc linked-tool stub and produces
+  no stdout for the architecture probe. Cfake-mode run still pending;
+  this is the next sweep item.
 - webkitgtk2: cfake completes full build; real CMake aborts early at
   offlineasm because fake LLIntOffsetsExtractor emits no magic values.
 - obs-studio: cfake RC=0; real fails at RPATH_CHANGE on fake link stub.
