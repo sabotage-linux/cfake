@@ -104,6 +104,10 @@ class TreeNormalizer:
 
     def abs_to_display(self, ap):
         ap = norm_abs(ap)
+        if ap == self.root:
+            return "<TREE>"
+        if ap.startswith(self.root + "/"):
+            return "<TREE>/" + ap[len(self.root) + 1:]
         for old, new in self.mappings:
             if ap == old or ap.startswith(old + "/"):
                 ap = new + ap[len(old):]
