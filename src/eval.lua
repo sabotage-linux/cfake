@@ -14669,10 +14669,13 @@ function repl_emit_files(srcdir, builddir)
     for _, c in ipairs(R.customs or {}) do
       if c.kind == "target_phase" and targets[resolve_target(c.target)] then
         local _rt = resolve_target(c.target)
+        local _rtgt = targets[_rt]
         _phase_counts[_rt] = (_phase_counts[_rt] or 0) + 1
         _post_stamps[_rt] = _post_stamps[_rt] or {}
         _post_stamps[_rt][#_post_stamps[_rt]+1] = "POST_" .. _rt .. "_" .. _phase_counts[_rt]
-        _post_all[#_post_all+1] = "POST_" .. _rt .. "_" .. _phase_counts[_rt]
+        if not truthy(_rtgt.props.EXCLUDE_FROM_ALL) then
+          _post_all[#_post_all+1] = "POST_" .. _rt .. "_" .. _phase_counts[_rt]
+        end
       end
     end
   end
