@@ -5824,7 +5824,8 @@ reg("get_target_property", function(args)
       set_var(outvar, _pv2)
     else
       local _parts = {}
-      for _, _x in ipairs(t.link_libs or {}) do _parts[#_parts+1] = tostring(_x) end
+      local _src = (t.link_libs_pub and #t.link_libs_pub > 0) and t.link_libs_pub or (t.link_libs or {})
+      for _, _x in ipairs(_src) do _parts[#_parts+1] = tostring(_x) end
       set_var(outvar, join_list(_parts))
     end
   elseif prop == "TYPE" then
@@ -7580,9 +7581,10 @@ local function _req_expand_target(_name, _parts, _seen)
   local _icd = _rt.props.INTERFACE_COMPILE_DEFINITIONS or ""
   if _icd ~= "" then for _, _x in ipairs(list_of(_icd)) do if tostring(_x) ~= "" then _parts[#_parts+1] = tostring(_x) end end end
   local _ill = _rt.props.INTERFACE_LINK_LIBRARIES or ""
+  if S._is_rope(_ill) then _ill = S._rope_flat(_ill) end
   local _libs = {}
-  for _, _x in ipairs(_rt.link_libs or {}) do _libs[#_libs+1] = tostring(_x) end
-  if _ill == "" and _rt.props.INTERFACE_LINK_LIBRARIES then _ill = _rt.props.INTERFACE_LINK_LIBRARIES end
+  local _lsrc = (_rt.link_libs_pub and #_rt.link_libs_pub > 0) and _rt.link_libs_pub or (_rt.link_libs or {})
+  for _, _x in ipairs(_lsrc) do _libs[#_libs+1] = tostring(_x) end
   if _ill == "" and #_libs > 0 then _ill = table.concat(_libs, ";") end
   if _ill ~= "" then
     for _, _x in ipairs(list_of(_ill)) do
@@ -13438,7 +13440,13 @@ S._get_tgt_cfg = function(R, t, key)
 end
 S._propagated_link_libs = function(lt)
   if not lt then return {} end
-  if lt.imported then return lt.link_libs or {} end
+  if lt.imported then
+    local _ill = lt.props.INTERFACE_LINK_LIBRARIES
+    if S._is_rope(_ill) then _ill = S._rope_flat(_ill) end
+    if _ill ~= nil and _ill ~= "" then return list_of(_ill) end
+    if lt.link_libs_pub and #lt.link_libs_pub > 0 then return lt.link_libs_pub end
+    return lt.link_libs or {}
+  end
   if lt.type == "SHARED" or lt.type == "MODULE" then return lt.link_libs_pub or {} end
   if lt.link_libs_pub and next(lt.link_libs_pub) then
     local out, seen = {}, {}
