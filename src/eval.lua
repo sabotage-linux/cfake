@@ -16626,6 +16626,9 @@ function repl_emit_files(srcdir, builddir)
       _link_uflags = t._cflags_override and ("$(" .. t._cflags_override .. ")") or "$(CFLAGS)"
     end
     local _link_cxxflags = " " .. _link_uflags
+    local function _make_rpath_escape(v)
+      return (tostring(v):gsub("%$", "\\$$") )
+    end
     local function build_rpath_flag()
       local function _tv(name)
         if t.props[name] ~= nil then return t.props[name] end
@@ -16695,9 +16698,10 @@ function repl_emit_files(srcdir, builddir)
       end
       local _irp_str = table.concat(_irp_entries, ":")
       local _build_str = table.concat(dirs, ":")
+      local _build_esc = _make_rpath_escape(_build_str)
       if _bwirp then
         if _build_str == "" then return "" end
-        return " -Wl,-rpath," .. _build_str
+        return " -Wl,-rpath," .. _build_esc
       end
       if t._installed and _irp_str ~= "" then
         if _build_str == "" then
@@ -16705,10 +16709,10 @@ function repl_emit_files(srcdir, builddir)
         end
         local _pad = #_irp_str - #_build_str
         if _pad < 1 then _pad = 1 end
-        return " -Wl,-rpath," .. _build_str .. string.rep(":", _pad)
+        return " -Wl,-rpath," .. _build_esc .. string.rep(":", _pad)
       end
       if _build_str == "" then return "" end
-      return " -Wl,-rpath," .. _build_str
+      return " -Wl,-rpath," .. _build_esc
     end
     local function build_rpath_link_flag()
       if truthy(R.get_var("CMAKE_SKIP_RPATH")) then return "" end
@@ -16754,7 +16758,7 @@ function repl_emit_files(srcdir, builddir)
       end
       for _, rt in ipairs(roots) do walk(rt, 0) end
       if #dirs == 0 then return "" end
-      return " -Wl,-rpath-link," .. table.concat(dirs, ":")
+      return " -Wl,-rpath-link," .. _make_rpath_escape(table.concat(dirs, ":"))
     end
     if _ep_on then _ep_t2 = _now(); _ep_src = _ep_src + (_ep_t2 - _ep_t1) end
     -- CMP0060 (CMake < 3.3): full paths to libraries in implicit link
