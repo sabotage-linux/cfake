@@ -6015,7 +6015,10 @@ reg("project", function(args)
   end
   for _, _lang in ipairs(langs) do
     if _lang == "C" then set_var("CMAKE_C_COMPILER_LOADED", "1"); set_var("CMAKE_C_COMPILER_ID", cache_vars["CMAKE_C_COMPILER_ID"] or S.tc.CMAKE_C_COMPILER_ID or "Unknown")
-    elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown") end
+    elseif _lang == "CXX" then set_var("CMAKE_CXX_COMPILER_LOADED", "1"); set_var("CMAKE_CXX_COMPILER_ID", cache_vars["CMAKE_CXX_COMPILER_ID"] or S.tc.CMAKE_CXX_COMPILER_ID or "Unknown")
+    elseif _lang == "ASM" or _lang == "ASM_NASM" or _lang == "ASM_MASM" then
+      if commands["enable_language"] then commands["enable_language"]({_lang}) end
+    end
   end
   if not S._dl_checked then
     S._dl_checked = true
