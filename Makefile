@@ -87,7 +87,7 @@ $(BIN2C): tools/bin2c.c
 	$(HOSTCC) $(CPPFLAGS) -O2 -o $@ $<
 
 $(FAKECC): tools/fakecc.c
-	$(HOSTCC) $(CPPFLAGS) -O2 -o $@ $<
+	$(HOSTCC) $(CPPFLAGS) -O3 -static -o $@ $<
 
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules
