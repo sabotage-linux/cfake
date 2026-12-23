@@ -1,0 +1,69 @@
+cfake progress report
+=====================
+
+Updated: 2026-12-23 (CMake package sweep complete; fixes committed)
+
+Current state
+-------------
+- Remote /cfake is canonical. All sweep fixes are committed in:
+    da71cbd makefile: build fakecc with -O3 and static linking
+    48a5db1 modules: align find modules and ASM info with CMake
+    8888472 tools: improve faked artifact tree comparison
+    fe1aede probe: reject compiler flags from failure diagnostics
+    fc93ff2 eval: align target and probe behavior with CMake
+- /cfake/cfake and /cfake/tools/fakecc/fake++ build cleanly with
+  -O3 and static linking.
+- Host suite result: only the documented baseline failures remain
+  (custom-args dl-libs find-xcb-cursor install-relative).
+
+Sweep result
+------------
+- 61 CMake packages in /tmp/sweep-cmake/cmake-pkgs.txt were swept
+  with real CMake and cfake using /tmp/sweep-cmake/run-one.sh.
+  Logs:  /tmp/sweep-cmake/logs/<pkg>-<mode>.log
+  Diffs: /tmp/sweep-cmake/logs/<pkg>-diff-new.txt (current helper)
+- Every unblocked package either matches exactly (0 differing/
+  missing/extra) or has only accepted intentional differences.
+- Accepted intentional differences:
+    libjpeg-turbo  27 ASM objects differ only in binary size
+    libx265        18 ASM objects differ only in binary size
+    softethervpn   57 objects differ in transient BUILD_DATE_SE
+    tigervnc-viewer 130 objects differ in transient BUILD_TIMESTAMP
+- 86box build tree is clean (461 common, 0 differing with current
+  diff helper); install is blocked by missing 86box-roms-3.11.tar.gz.
+- General fixes landed this round:
+    * compiler flag probes reject unsupported flags from compiler
+      diagnostics (CMake FAIL_REGEX patterns and C/C++ validity
+      warnings) and pass -D<testvar> like CMake.
+    * link dependency files use the target binary directory so
+      subdirectory targets link cleanly.
+    * pkg_check_modules exposes bare library names in <prefix>_LIBRARIES
+      matching real CMake; test updated accordingly.
+    * package tree fixes: config-only find_package, target/directory
+      snapshots, compile features, excluded subtrees, nested project
+      languages, FindOpenGL/FindX11/FindZLIB probes, ASM info.
+
+Blocked / environment notes
+---------------------------
+- webkitgtk2: cfake completes full build; real CMake aborts early at
+  offlineasm because fake LLIntOffsetsExtractor emits no magic values.
+  Shared 255 object artifacts match; only 3 archive member lists differ
+  because real stopped early.
+- obs-studio: cfake RC=0; real fails at RPATH_CHANGE on fake link stub.
+  Common objects match.
+- dolphin: real configure fails in source FindLLVM.cmake (if given
+  empty version arguments); cfake configures and builds.
+- libtins: real configure fails on /opt/libtins imported target name
+  collision; cfake builds.
+- Missing/incomplete tarballs: llvm-clang601 (cfe, clang-tools-extra,
+  compiler-rt), llvm23 and qt4 (truncated .wip archives), qt5/qt6
+  (archives absent), wabt (missing /src/tarballs/wasm.h).
+
+Accepted tooling notes
+----------------------
+- Real CMake: /opt/cmake/bin/cmake 3.31.8
+- Real make:  /opt/make/bin/make
+- Use /cfake/cfake explicitly in manual tests (PATH cfake resolves to
+  old /opt/cfake/bin/cfake).
+- Harness cmake wrappers unset FAKE_CC before exec; make wrappers export
+  FAKE_CC=1 outside CMakeScratch/CMakeTmp.
