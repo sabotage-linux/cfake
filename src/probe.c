@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <ctype.h>
 #include "probe.h"
 
 static char *xstrdup(const char *s) { if (!s) s = ""; void *p = malloc(strlen(s) + 1); strcpy(p, s); return p; }
@@ -354,9 +355,79 @@ static int run_shell(const char *cmd, char **out, size_t outsz) {
   return -1;
 }
 static char *src_name(int is_cxx) { return is_cxx ? "probe.cpp" : "probe.c"; }
+static int ci_contains(const char *hay, const char *needle) {
+  if (!hay || !needle) return 0;
+  size_t nl = strlen(needle);
+  if (!nl) return 1;
+  for (const char *p = hay; *p; p++) {
+    size_t i = 0;
+    while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+    if (i == nl) return 1;
+  }
+  return 0;
+}
+/* Match CMakeCheckCompilerFlagCommonPatterns and the per-language
+   common patterns in CheckFlagCommonConfig: some compilers exit 0 on
+   unknown flags with only a diagnostic on stdout/stderr. */
+static int flag_output_bad(const char *out, int is_cxx) {
+  if (!out || !*out) return 0;
+  if (ci_contains(out, "unrecognized") && ci_contains(out, "option")) return 1;
+  if (ci_contains(out, "unrecognised") && ci_contains(out, "option")) return 1;
+  if (ci_contains(out, "switch") && ci_contains(out, "is no longer supported")) return 1;
+  if (ci_contains(out, "unknown") && ci_contains(out, "option")) return 1;
+  if (ci_contains(out, "optimization flag") && ci_contains(out, "not supported")) return 1;
+  if (ci_contains(out, "unknown argument ignored")) return 1;
+  if (ci_contains(out, "ignoring unknown option")) return 1;
+  if (ci_contains(out, "warning d9002")) return 1;
+  if (ci_contains(out, "invalid argument") && ci_contains(out, "option")) return 1;
+  if (ci_contains(out, "ignoring option") && ci_contains(out, "argument")) return 1;
+  if (ci_contains(out, "unknown switch")) return 1;
+  if (ci_contains(out, "warning: option")) return 1;
+  if (ci_contains(out, "warning: unknown flag")) return 1;
+  if (ci_contains(out, "warning: illegal option")) return 1;
+  if (ci_contains(out, "warning: invalid suboption")) return 1;
+  if (ci_contains(out, "warning: invalid compiler option")) return 1;
+  if (ci_contains(out, "command option") && ci_contains(out, "not recognized")) return 1;
+  if (ci_contains(out, "option") && ci_contains(out, "is not recognized")) return 1;
+  if (ci_contains(out, "not supported in this configuration. ignored")) return 1;
+  if (ci_contains(out, "file with unknown suffix passed to linker")) return 1;
+  if (ci_contains(out, "incorrect command line option")) return 1;
+  if (ci_contains(out, "an invalid option") && ci_contains(out, "appears on the command line")) return 1;
+  if (ci_contains(out, "option") && ci_contains(out, "not supported")) return 1;
+  if (ci_contains(out, "valid for") && (ci_contains(out, "command-line option") || ci_contains(out, "command line option"))) {
+    if (is_cxx) { if (ci_contains(out, "but not for c++") || ci_contains(out, "but not for cxx")) return 1; }
+    else if (ci_contains(out, "but not for c")) return 1;
+  }
+  if (ci_contains(out, "-werror=") && ci_contains(out, "argument") && ci_contains(out, "not valid for")) {
+    if (is_cxx) { if (ci_contains(out, "not valid for c++") || ci_contains(out, "not valid for cxx")) return 1; }
+    else if (ci_contains(out, "not valid for c")) return 1;
+  }
+  return 0;
+}
 static int write_probe(Toolchain *tc, int is_cxx, const char *code) {
   char path[1400]; snprintf(path, sizeof path, "%s/%s", tc->probe_dir, src_name(is_cxx));
   FILE *f = fopen(path, "w"); if (!f) return -1; fputs(code, f); fclose(f); return 0;
+}
+static int do_probe_flag(Toolchain *tc, int is_cxx, const char *flag) {
+  const char *code = is_cxx ? "int main() { return 0; }\n" : "int main(void) { return 0; }\n";
+  if (write_probe(tc, is_cxx, code) < 0) return 0;
+  char src[1400], out[1400], cmd[8192];
+  snprintf(src, sizeof src, "%s/%s", tc->probe_dir, src_name(is_cxx));
+  snprintf(out, sizeof out, "%s/probe.o", tc->probe_dir);
+  const char *compiler = is_cxx ? tc->cxx : tc->cc;
+  const char *flags = is_cxx ? tc->cxxflags : tc->cflags;
+  snprintf(cmd, sizeof cmd, "%s %s %s %s -c \"%s\" -o \"%s\" -O0 -g0",
+    compiler, tc->cppflags, flags, flag ? flag : "", src, out);
+  if (tc->verbose) fprintf(stderr, "[probe-flag] %s\n", cmd);
+  char full[9216];
+  snprintf(full, sizeof full, "{ %s ; } 2>&1", cmd);
+  char *ob = malloc(65536);
+  if (!ob) return 0;
+  int rc = run_shell(full, &ob, 65536);
+  probe_log_append(tc, "flag", cmd, ob, NULL);
+  int ok = (rc == 0 && !flag_output_bad(ob, is_cxx));
+  free(ob);
+  return ok;
 }
 static int do_probe(Toolchain *tc, int is_cxx, const char *code, const char *extra, int link_it, const char *outname) {
   if (write_probe(tc, is_cxx, code) < 0) return 0;
@@ -644,6 +715,12 @@ char *job_wait(Job *j, int *rc_out, char **err_out) {
     job_harvest();
     job_pump(g_job_tc);
   }
+  if (j->kind == JOB_PROBE_FLAG && j->rc == 0) {
+    char *_fo = read_capture(j->outpath);
+    char *_fe = read_capture(j->errpath);
+    if (flag_output_bad(_fo, j->is_cxx) || flag_output_bad(_fe, j->is_cxx)) j->rc = 1;
+    free(_fo); free(_fe);
+  }
   if (rc_out) *rc_out = j->rc;
   if (err_out) *err_out = read_capture(j->errpath);
   {
@@ -703,8 +780,7 @@ int probe_link(Toolchain *tc, int is_cxx, const char *code, const char *libs) {
   return do_probe(tc, is_cxx, code, libs, 1, "probe_bin");
 }
 int probe_flag_ok(Toolchain *tc, int is_cxx, const char *flag) {
-  char buf[1024]; snprintf(buf, sizeof buf, "%s", flag);
-  return probe_compile(tc, is_cxx, "int main(void){return 0;}\n", buf);
+  return do_probe_flag(tc, is_cxx, flag);
 }
 char *probe_run(Toolchain *tc, const char *const *argv, int *rc) {
   size_t cap = 8192, len = 0; char *cmd = malloc(cap);
