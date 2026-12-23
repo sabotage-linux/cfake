@@ -129,29 +129,54 @@ class TreeNormalizer:
             ap = norm_abs(posixpath.join(self.root, cwd_rel, v))
         return self.abs_to_display(ap)
 
-    def embedded(self, token, cwd_rel):
+    def embedded(self, token, cwd_rel, origin_rel=""):
         """Normalize tree-root paths embedded in a flag, e.g. -Wl,-rpath,.."""
         # Handle -Wl path options with comma-separated arguments before
         # replacing the tree prefix so self.path() sees the real root.
         if token.startswith("-Wl,"):
             parts = token.split(",")
             _rpath_placeholder = token.startswith("-Wl,-rpath,")
-            path_prev = False
+            path_kind = None
+
+            def _norm_list(part, kind):
+                out = []
+                for seg in part.split(":"):
+                    if not seg:
+                        out.append(seg)
+                    elif kind in ("-rpath", "-rpath-link") and (seg.startswith("$ORIGIN") or seg.startswith("${ORIGIN}")):
+                        if seg.startswith("${ORIGIN}"):
+                            rel = seg[len("${ORIGIN}"):]
+                        else:
+                            rel = seg[len("$ORIGIN"):]
+                        if rel:
+                            ap = norm_abs(posixpath.join(self.root, origin_rel, rel))
+                        else:
+                            ap = norm_abs(posixpath.join(self.root, origin_rel))
+                        out.append(self.abs_to_display(ap))
+                    else:
+                        out.append(self.path(seg, cwd_rel))
+                return ":".join(out)
+
             for i in range(1, len(parts)):
                 part = parts[i]
                 if part in ("-rpath", "-rpath-link", "--version-script",
                             "--dynamic-list", "--exclude-libs", "-h"):
-                    path_prev = True
-                elif path_prev:
+                    path_kind = part
+                elif path_kind is not None:
                     if part and not part.startswith("-") and not re.fullmatch(r":+", part):
-                        parts[i] = self.path(part, cwd_rel)
-                    path_prev = False
-                elif part.startswith("--version-script=") or part.startswith("--dynamic-list="):
+                        if path_kind in ("-rpath", "-rpath-link"):
+                            parts[i] = _norm_list(part, path_kind)
+                        else:
+                            parts[i] = self.path(part, cwd_rel)
+                    path_kind = None
+                elif (part.startswith("--version-script=")
+                      or part.startswith("--dynamic-list=")
+                      or part.startswith("--dependency-file=")):
                     k, _, v = part.partition("=")
                     parts[i] = k + "=" + self.path(v, cwd_rel)
-                elif part.startswith("-rpath="):
+                elif part.startswith("-rpath=") or part.startswith("-rpath-link="):
                     k, _, v = part.partition("=")
-                    parts[i] = k + "=" + self.path(v, cwd_rel)
+                    parts[i] = k + "=" + _norm_list(v, k)
             token = ",".join(parts)
             if _rpath_placeholder:
                 token = re.sub(r":+$", "", token)
@@ -272,6 +297,40 @@ def infer_cwd(root, artifact_rel, out_raw, argv, known_by_base):
     for c in sorted(candidates, key=len, reverse=True):
         if raw and not raw.startswith("/") and posixpath.normpath(posixpath.join(c, raw)) == target:
             return c
+
+    # Output paths like ../../../../lib/libfoo.so may come from a deep
+    # subdirectory that is not a prefix of the artifact path. Try existing
+    # directory prefixes of build artifacts and score them by how many
+    # relative response/input arguments resolve to real files.
+    if raw and not raw.startswith("/") and raw.startswith("../"):
+        cand_dirs = {""}
+        for keys in known_by_base.values():
+            for key in keys:
+                cur = ""
+                for part in key.split("/")[:-1]:
+                    cur = part if not cur else cur + "/" + part
+                    cand_dirs.add(cur)
+        rel_args = []
+        for arg in raw_plain_args(argv):
+            if not arg or arg.startswith("/") or arg.startswith("-"):
+                continue
+            if arg.startswith("@") and len(arg) > 1:
+                arg = arg[1:]
+            rel_args.append(arg)
+        scored = []
+        for d in cand_dirs:
+            if not valid(d):
+                continue
+            score = 0
+            for arg in rel_args:
+                ap = posixpath.normpath(posixpath.join(root, d, arg.replace("\\", "/")))
+                if os.path.exists(ap):
+                    score += 1
+            if score > 0:
+                scored.append((score, d))
+        if scored:
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            return scored[0][1]
 
     # Copied link stubs (post-build copy of a linked library) carry the
     # original link command, whose output spelling matches the original
@@ -473,7 +532,7 @@ def parse_command(line, root, artifact_rel, known_by_base):
             continue
 
         if a.startswith("-"):
-            flags[norm.embedded(a, cwd_rel)] += 1
+            flags[norm.embedded(a, cwd_rel, posixpath.dirname(artifact_rel))] += 1
             i += 1
             continue
 
