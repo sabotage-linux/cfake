@@ -840,6 +840,7 @@ _materialize_future = function(v)
   else val = (rc == 0) and "1" or "" end
   rawset(v, "__future_done", true)
   rawset(v, "__value", val)
+  if v.var ~= nil and v.var ~= "" then cache_vars[v.var] = val end
   if v.outvar ~= nil and v.outvar ~= "" and v.kind == "bool" then
     local _cap = ""
     if type(out) == "string" then _cap = _cap .. out end
@@ -7428,6 +7429,9 @@ end)
 local function reg_check(name, fn) reg(name, fn) end
 local function set_check_result(var, value)
   if var == nil or var == "" then return end
+  -- Real check_* modules store results as CACHE INTERNAL variables, so
+  -- they remain visible after the calling function returns.
+  cache_vars[var] = value
   set_var(var, value)
   if #scopes > 1 then _scope_set(scopes[_scope_write_index()], var, value) end
 end
