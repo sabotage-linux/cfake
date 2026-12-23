@@ -6417,7 +6417,7 @@ reg("add_custom_target", function(args, ctx)
     local _in_cmd = false
     local _cur = {}
     local _curq = {}
-    local _ai2 = 0
+    local _ai2 = 1
     for _, _a in ipairs(args) do
       if _a == "COMMAND" then
         if _in_cmd and #_cur > 0 then _segments[#_segments+1] = _cur; _segq[#_segq+1] = _curq; _cur = {}; _curq = {} end
@@ -6477,7 +6477,7 @@ reg("add_custom_command", function(args, ctx)
   do
     local curseg = {}
     local curq = {}
-    local _ai = 0
+    local _ai = 1
     -- command[] currently has COMMAND keywords stripped; re-split not possible here.
     -- Instead handled below by re-scanning args for COMMAND boundaries.
     local in_cmd = false
