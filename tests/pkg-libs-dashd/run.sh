@@ -11,8 +11,9 @@ pkg-config --exists libcurl 2>/dev/null || { echo "libcurl.pc missing, skip"; ex
 T=$(mktemp -d)
 mkdir -p "$T/b"
 "$REPL" -S "$(dirname "$0")/src" -B "$T/b" > "$T/conf.log" 2>&1
-grep -q "LIBENTRY=\[-lz\]" "$T/conf.log" || grep -q "LIBENTRY=\[-lcurl\]" "$T/conf.log"
+grep -q "LIBENTRY=\[z\]" "$T/conf.log" || grep -q "LIBENTRY=\[curl\]" "$T/conf.log"
 if grep -q "LIBENTRY=\[-DWITH_GZFILEOP\]" "$T/conf.log"; then echo "FAIL define leaked into LIBRARIES"; exit 1; fi
+if grep -q "LIBENTRY=\[-l" "$T/conf.log"; then echo "FAIL dash-l leaked into LIBRARIES"; exit 1; fi
 make -C "$T/b" -s -j2 >/dev/null
 "$T/b/t"
 echo "pkg-libs-dashd tests OK ($T)"
