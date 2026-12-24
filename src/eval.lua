@@ -14494,6 +14494,24 @@ function repl_emit_files(srcdir, builddir)
   local tc = R.tc or repl.toolchain()
   local prefix = R.get_var("CMAKE_INSTALL_PREFIX") or ""
   local function gv(n) return R.get_var(n) end
+  local function export_has_config_targets(exname)
+    local tns = {}
+    for _, ex in ipairs(R.exports or {}) do
+      if ex.name == exname then
+        for _, tn in ipairs(ex.targets or {}) do tns[#tns+1] = tn end
+      end
+    end
+    for _, rec in ipairs(R.installs or {}) do
+      if rec.kind == "TARGETS" and rec.export == exname then
+        for _, tn in ipairs(rec.targets or {}) do tns[#tns+1] = tn end
+      end
+    end
+    for _, tn in ipairs(tns) do
+      local t = targets[resolve_target(tn)]
+      if t and t.type ~= "INTERFACE" and t.type ~= "INTERFACE_LIBRARY" then return true end
+    end
+    return false
+  end
   if os.getenv("CFAKE_DEBUG_INSTALL") then for _i,_r in ipairs(R.installs or {}) do io.stderr:write("INSTALL kind="..tostring(_r.kind).." nfiles="..tostring(_r.files and #_r.files or 0).." ntgt="..tostring(_r.targets and #_r.targets or 0).." dest="..tostring(_r.destination).." export="..tostring(_r.export).."\n") end end
   -- ---------- config.mak ----------
   local cm = assert(io.open(builddir .. "/config.mak", "w"))
@@ -17639,7 +17657,7 @@ function repl_emit_files(srcdir, builddir)
       -- creates parent dirs on first copy.
       iw("\t$(Q)if [ ! -f " .. shell_quote(dest_for(dest) .. "/" .. fname) .. " ]; then install -D -m 644 " .. builddir .. "/" .. fname .. " " .. dest_for(dest) .. "/" .. fname .. "; fi\n")
       local _xcfg = tostring(gv("CMAKE_BUILD_TYPE") or "")
-      if _xcfg ~= "" then
+      if _xcfg ~= "" and export_has_config_targets(rec.export) then
         local _xbase = fname:match("^(.*)%.cmake$") or fname
         local _xfile = _xbase .. "-" .. _xcfg:lower() .. ".cmake"
         iw("\t$(Q)if [ ! -f " .. shell_quote(dest_for(dest) .. "/" .. _xfile) .. " ]; then install -D -m 644 " .. builddir .. "/" .. _xfile .. " " .. dest_for(dest) .. "/" .. _xfile .. "; fi\n")
@@ -17829,7 +17847,7 @@ function repl_emit_files(srcdir, builddir)
       f:write(table.concat(lines, ""))
       f:close()
       local _xcfg = tostring(R.get_var("CMAKE_BUILD_TYPE") or "")
-      if _xcfg ~= "" then
+      if _xcfg ~= "" and export_has_config_targets(ex.name) then
         local _xbase = file:match("^(.*)%.cmake$") or file
         local _xfile = _xbase .. "-" .. _xcfg:lower() .. ".cmake"
         local xf = assert(io.open(builddir .. "/" .. _xfile, "w"))
