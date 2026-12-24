@@ -102,6 +102,18 @@ _repl_x11_comp(Xxf86dga xf86dga Xxf86dga "")
 _repl_x11_comp(Xxf86misc xf86miscproto Xxf86misc "")
 _repl_x11_comp(XTest xtst Xtst X11/extensions/XTest.h)
 
+# Upstream FindX11 resolves Freetype and Fontconfig as part of Xft.
+if(X11_Xft_FOUND)
+  find_package(Freetype QUIET)
+  find_package(Fontconfig QUIET)
+  if(FREETYPE_FOUND AND Fontconfig_FOUND)
+    if(TARGET X11::Xft)
+      set_target_properties(X11::Xft PROPERTIES
+        INTERFACE_LINK_LIBRARIES "X11::Xrender;X11::X11;Fontconfig::Fontconfig;Freetype::Freetype")
+    endif()
+  endif()
+endif()
+
 # Xext group shares the Xext library (upstream spelling).
 if(X11_Xext_FOUND)
   foreach(_g dpms Dbe Shm shape Sync)
