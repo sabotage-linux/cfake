@@ -6578,6 +6578,14 @@ reg("add_custom_command", function(args, ctx)
     customs[#customs+1] = {kind = "target_phase", target = target_mode, command = command, segments = segments, depends = depends, dir = cur_dir(), phase = "POST_BUILD", workdir = workdir, _qflags = _cqf, verbatim = verbatim, expand_lists = expand_lists, segq = segq}
   else
     if main_dep then depends[#depends+1] = main_dep end
+    -- CMake marks custom command OUTPUT files GENERATED so configure-time
+    -- source header collection sees files produced in the build tree.
+    S.source_props = S.source_props or {}
+    for _, _o in ipairs(outputs) do
+      local _ok = S._source_prop_key(_o)
+      S.source_props[_ok] = S.source_props[_ok] or {}
+      S.source_props[_ok].GENERATED = "1"
+    end
     customs[#customs+1] = {kind = "output", outputs = outputs, byproducts = byproducts, depends = depends, command = command, segments = segments, dir = cur_dir(), workdir = workdir, comment = comment, _qflags = _cqf, verbatim = verbatim, expand_lists = expand_lists, segq = segq}
   end
 end)
