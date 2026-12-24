@@ -17437,7 +17437,7 @@ function repl_emit_files(srcdir, builddir)
         end
       end
     elseif rec.kind == "CODE" then
-      local code = expand_all(tostring(rec.code or ""), nil)
+      local code = tostring(rec.code or "")
       -- common pattern: copy_if_not_exists("src" "dst")
       local s, dst = code:match('copy_if_not_exists%s*%(%s*"([^"]+)"%s*"([^"]+)"%s*%)')
       if s then
@@ -17461,8 +17461,12 @@ function repl_emit_files(srcdir, builddir)
           if _x:sub(1,1) == '"' and _x:sub(-1) == '"' and #_x >= 2 then
             _x = _x:sub(2,-2):gsub('\\"', '"'):gsub("\\n", "\n"):gsub("\\t", "\t")
           end
-          for _vn, _vv in pairs(_vars) do _x = _x:gsub("%%%${" .. _vn:gsub("%W", "%%%1") .. "}", function() return _vv end) end
-          _x = _x:gsub("%$%{([^}]+)%}", function(_n) local _v = get_var(_n); return _v ~= nil and tostring(_v) or "" end)
+          _x = _x:gsub("%$ENV{DESTDIR}", "$(DESTDIR)")
+          _x = _x:gsub("%$%{([^}]+)%}", function(_n)
+            if _vars[_n] ~= nil then return tostring(_vars[_n]) end
+            local _v = get_var(_n)
+            return _v ~= nil and tostring(_v) or ""
+          end)
           return _x
         end
         local function _splitargs(_s)
@@ -17483,38 +17487,96 @@ function repl_emit_files(srcdir, builddir)
         end
         local _rest = code
         while true do
-          local _a, _b, _cmd, _body = _rest:find("^%s*([%a_][%w_]*)%s*%((.*)%)%s*;?%s*(.*)$")
-          if not _a then
-            if _rest:match("%S") then _lines[#_lines+1] = "true" end
-            break
-          end
-          _rest = _body or ""
-          local _cu = _cmd:upper()
-          local _args = _splitargs(_body)
-          if _cu == "SET" then
-            _vars[tostring(_args[1] or ""):match("^%s*(.-)%s*$")] = _unq(_args[2] or "")
-          elseif _cu == "FILE" then
-            local _sub = tostring(_args[1] or ""):match("^%s*(%a+)") or ""
-            _sub = _sub:upper()
-            if _sub == "WRITE" or _sub == "APPEND" then
-              local _path = _unq(_args[2] or "")
-              local _parts = {}
-              for _ai = 3, #_args do _parts[#_parts+1] = _unq(_args[_ai]) end
-              local _content = table.concat(_parts, "")
-              local _op = (_sub == "APPEND") and ">>" or ">"
-              _lines[#_lines+1] = "printf %s " .. _dq(_content) .. " " .. _op .. " " .. shell_quote(_path)
-            elseif _sub == "REMOVE" then
-              for _ai = 2, #_args do _lines[#_lines+1] = "rm -f -- " .. shell_quote(_unq(_args[_ai])) end
-            else
-              _lines[#_lines+1] = "true"
-            end
-          elseif _cu == "CONFIGURE_FILE" then
-            local _src = _unq(_args[1] or ""); local _dst = _unq(_args[2] or "")
-            _lines[#_lines+1] = "cp -- " .. shell_quote(_src) .. " " .. shell_quote(_dst)
+          local _first = _rest:find("%S")
+          if not _first then break end
+          _rest = _rest:sub(_first)
+          if _rest:sub(1, 1) == "#" then
+            local _nl = _rest:find("\n")
+            if not _nl then break end
+            _rest = _rest:sub(_nl + 1)
           else
-            _lines[#_lines+1] = "true"
+            local _cname, _pstart = _rest:match("^([%a_][%w_]*)%s*()%(")
+            if not _cname then
+              local _nl = _rest:find("[\n;]")
+              if not _nl then break end
+              _rest = _rest:sub(_nl + 1)
+            else
+              local _i = _pstart + 1
+              local _depth = 1
+              local _inq = false
+              while _i <= #_rest and _depth > 0 do
+                local _ch = _rest:sub(_i, _i)
+                if _inq then
+                  if _ch == "\\" then _i = _i + 1
+                  elseif _ch == '"' then _inq = false end
+                else
+                  if _ch == '"' then _inq = true
+                  elseif _ch == "(" then _depth = _depth + 1
+                  elseif _ch == ")" then _depth = _depth - 1 end
+                end
+                if _depth > 0 then _i = _i + 1 end
+              end
+              if _depth ~= 0 then break end
+              local _body = _rest:sub(_pstart + 1, _i - 1)
+              _rest = _rest:sub(_i + 1)
+              local _cu = _cname:upper()
+              local _args = _splitargs(_body)
+              if _cu == "SET" then
+                _vars[tostring(_args[1] or ""):match("^%s*(.-)%s*$")] = _unq(_args[2] or "")
+              elseif _cu == "STRING" then
+                local _op = tostring(_args[1] or ""):match("^%s*(.-)%s*$"):upper()
+                if _op == "PREPEND" or _op == "APPEND" then
+                  local _vn = tostring(_args[2] or ""):match("^%s*(.-)%s*$")
+                  local _val = _unq(_args[3] or "")
+                  local _cur = _vars[_vn]
+                  if _cur == nil then local _gv = get_var(_vn); _cur = _gv ~= nil and tostring(_gv) or "" end
+                  if _op == "PREPEND" then _vars[_vn] = _val .. _cur else _vars[_vn] = _cur .. _val end
+                end
+              elseif _cu == "FILE" then
+                local _sub = tostring(_args[1] or ""):match("^%s*([%a_][%w_]*)") or ""
+                _sub = _sub:upper()
+                if _sub == "WRITE" or _sub == "APPEND" then
+                  local _path = _unq(_args[2] or "")
+                  local _parts = {}
+                  for _ai = 3, #_args do _parts[#_parts+1] = _unq(_args[_ai]) end
+                  local _content = table.concat(_parts, "")
+                  local _op = (_sub == "APPEND") and ">>" or ">"
+                  _lines[#_lines+1] = "printf %s " .. _dq(_content) .. " " .. _op .. " " .. shell_quote(_path)
+                elseif _sub == "REMOVE" then
+                  for _ai = 2, #_args do _lines[#_lines+1] = "rm -f -- " .. shell_quote(_unq(_args[_ai])) end
+                elseif _sub == "MAKE_DIRECTORY" then
+                  for _ai = 2, #_args do _lines[#_lines+1] = "mkdir -p -- " .. shell_quote(_unq(_args[_ai])) end
+                elseif _sub == "CREATE_LINK" then
+                  local _src = _unq(_args[2] or "")
+                  local _dst = _unq(_args[3] or "")
+                  local _sym = false
+                  for _ai = 4, #_args do
+                    if tostring(_args[_ai]):upper():find("SYMBOLIC", 1, true) then _sym = true end
+                  end
+                  local _dm = _dst:match("^(.*)/[^/]*$") or "."
+                  local _sq = shell_quote(_src); local _dq2 = shell_quote(_dst); local _dmq = shell_quote(_dm)
+                  if _sym then
+                    _lines[#_lines+1] = "mkdir -p -- " .. _dmq .. " && ln -sfn -- " .. _sq .. " " .. _dq2
+                  else
+                    _lines[#_lines+1] = "mkdir -p -- " .. _dmq .. " && (ln -f -- " .. _sq .. " " .. _dq2 .. " 2>/dev/null || cp -f -- " .. _sq .. " " .. _dq2 .. ")"
+                  end
+                elseif _sub == "CHMOD" then
+                  local _mode = _unq(_args[2] or "")
+                  for _ai = 3, #_args do _lines[#_lines+1] = "chmod " .. shell_quote(_mode) .. " -- " .. shell_quote(_unq(_args[_ai])) end
+                else
+                  _lines[#_lines+1] = "true"
+                end
+              elseif _cu == "CONFIGURE_FILE" then
+                local _src = _unq(_args[1] or ""); local _dst = _unq(_args[2] or "")
+                _lines[#_lines+1] = "cp -- " .. shell_quote(_src) .. " " .. shell_quote(_dst)
+              elseif _cu == "IF" or _cu == "ELSE" or _cu == "ENDIF" or _cu == "MESSAGE" then
+                -- control flow / diagnostics: keep processing statements; unconditional
+                -- DESTDIR prepend is equivalent for the common Qt link script pattern.
+              else
+                _lines[#_lines+1] = "true"
+              end
+            end
           end
-          if not _rest:match("%S") then break end
         end
         if #_lines == 0 then _lines = {"true"} end
         iw("\t$(Q)" .. table.concat(_lines, " && ") .. "\n")
