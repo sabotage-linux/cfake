@@ -1350,6 +1350,59 @@ local function expand_genex_in_string(s, ctx_target)
       if t then return dirname(target_output_path(t)) end
       return ""
     end
+    if _head == "TARGET_FILE_NAME" or _head == "TARGET_LINKER_FILE"
+        or _head == "TARGET_LINKER_FILE_NAME" or _head == "TARGET_LINKER_FILE_DIR"
+        or _head == "TARGET_SONAME_FILE" or _head == "TARGET_SONAME_FILE_NAME"
+        or _head == "TARGET_SONAME_FILE_DIR"
+        or _head == "TARGET_FILE_PREFIX" or _head == "TARGET_FILE_SUFFIX"
+        or _head == "TARGET_FILE_BASE_NAME" then
+      local tn = inner:match("^[^:]+:(.*)$")
+      if tn and tn:find("$<", 1, true) then tn = expand_genex_in_string(tn, ctx_target) end
+      local t = tn and targets[resolve_target(tn)]
+      if not t and tn then t = targets[tostring(tn):gsub("^.*::", "")] end
+      if not t then return "" end
+      local pfx = t.props.PREFIX
+      if pfx == nil then
+        if t.type == "STATIC" or t.type == "SHARED" or t.type == "MODULE" then pfx = "lib" else pfx = "" end
+      end
+      local sfx = t.props.SUFFIX
+      if sfx == nil then
+        if t.type == "STATIC" then sfx = ".a"
+        elseif t.type == "SHARED" or t.type == "MODULE" then sfx = ".so"
+        elseif t.type == "OBJECT" then sfx = ".o"
+        else sfx = "" end
+      end
+      pfx = tostring(pfx); sfx = tostring(sfx)
+      if _head == "TARGET_FILE_PREFIX" then return pfx end
+      if _head == "TARGET_FILE_SUFFIX" then return sfx end
+      local outname = t.props.OUTPUT_NAME
+      if outname == nil or outname == false or outname == "" then outname = t.name end
+      if tostring(outname):find("$<", 1, true) then outname = expand_genex_in_string(tostring(outname), t.name) end
+      outname = tostring(outname)
+      if _head == "TARGET_FILE_BASE_NAME" then return outname end
+      local full = target_output_path(t)
+      local lname = pfx .. outname .. sfx
+      local soname = lname
+      if t.type == "SHARED" then
+        local ver = t.props.SONAME or t.props.SOVERSION or t.props.VERSION
+        if ver ~= nil and tostring(ver) ~= "" then soname = lname .. "." .. tostring(ver) end
+      end
+      if _head == "TARGET_FILE_NAME" then return full:match("[^/]+$") or "" end
+      if _head == "TARGET_LINKER_FILE_NAME" then return lname end
+      if _head == "TARGET_LINKER_FILE"
+          or _head == "TARGET_LINKER_FILE_DIR" then
+        local d = dirname(full)
+        if _head == "TARGET_LINKER_FILE_DIR" then return d end
+        return (d == "." and lname or (d .. "/" .. lname))
+      end
+      if _head == "TARGET_SONAME_FILE_NAME" then return soname end
+      if _head == "TARGET_SONAME_FILE" or _head == "TARGET_SONAME_FILE_DIR" then
+        local d = dirname(full)
+        if _head == "TARGET_SONAME_FILE_DIR" then return d end
+        return (d == "." and soname or (d .. "/" .. soname))
+      end
+      return ""
+    end
     if _head == "STREQUAL" then
       local _srest = _rest or ""
       local _sparts = split_top(_srest, ",")
