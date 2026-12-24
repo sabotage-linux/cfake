@@ -6,6 +6,11 @@ Updated: 2026-12-24 (Qt6 real/cfake sweeps pass; install diffs being closed)
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
+    bb40ef1 eval: translate install(CODE) links and script variables
+    9f7e952 eval: resolve target file and linker generator expressions
+    ec23f33 eval: apply install(DIRECTORY) matching patterns
+    3df29bf eval: ignore install rules in EXCLUDE_FROM_ALL subdirectories
+    a4c8891 eval: stop installing target headers for INCLUDES DESTINATION
     2b0c3cc eval: emit config-specific export files on install
     87c6d21 fakecc: honor lrelease -qm output flag in tool stub
     712ab44 fakecc: create syncqt staging directories in tool stub
@@ -50,10 +55,14 @@ Sweep result
   extra -pthread links, rpath ordering, archive member order,
   config-test object binary sizes, and build-path-derived AUTOGEN /
   QT_TESTCASE_SOURCEDIR paths.
-  Installed-tree comparison found remaining cfake install differences:
-  over-installed target headers / install(DIRECTORY) unfiltered files,
-  missing versioned tool hard-links and .prl files, and two generated
-  private headers. General fixes are being landed next.
+  Installed-tree comparison found cfake install differences: target
+  headers over-installed via INCLUDES DESTINATION, unfiltered
+  install(DIRECTORY) files, EXCLUDE_FROM_ALL subdirectory installs,
+  wrong .prl target-file genexes, missing versioned tool hard-links
+  and two generated private headers. General fixes for the first five
+  are landed (a4c8891, 3df29bf, ec23f33, 9f7e952, bb40ef1); a clean
+  cfake Qt6 sweep is being rerun to verify, and the generated private
+  headers remain to be tracked down.
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
