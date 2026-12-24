@@ -1,0 +1,16 @@
+#!/bin/sh
+unset FAKE_CC
+export SWEEP_INSIDE_CMAKE=1
+case "$1" in
+  -E|-P|--build|--install|--version|--help|--system-information|-L|--graphviz|"") ;;
+  *)
+    has=0
+    for a in "$@"; do
+      case "$a" in -DCMAKE_SKIP_INSTALL_RPATH*) has=1 ;; esac
+    done
+    if [ "$has" = 0 ]; then
+      set -- "$@" -DCMAKE_SKIP_INSTALL_RPATH=ON
+    fi
+    ;;
+esac
+exec /opt/cmake/bin/cmake "$@"
