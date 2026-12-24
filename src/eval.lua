@@ -17254,6 +17254,7 @@ function repl_emit_files(srcdir, builddir)
       for _, f in ipairs(rec.files or {}) do for _, part in ipairs(list_of(tostring(f))) do _flatfiles[#_flatfiles+1] = part end end
       for _, f in ipairs(_flatfiles) do
         local ff = expand_all(tostring(f), nil)
+        if ff ~= "" then
         local srcf = ff
         if ff:sub(1,1) ~= "/" then
           local cand = (rec.dir.src or srcdir) .. "/" .. ff
@@ -17273,6 +17274,7 @@ function repl_emit_files(srcdir, builddir)
           iw("\t$(Q)if [ -f " .. shell_quote(srcf) .. " ]; then " .. _link .. "; fi\n")
         else
           iw("\t$(Q)" .. _link .. "\n")
+        end
         end
       end
     elseif rec.kind == "DIRECTORY" then
