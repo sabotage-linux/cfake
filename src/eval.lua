@@ -870,16 +870,32 @@ local alias_map = {}
 local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines_pc{}, defines_pub{}, opts_pc{}, opts_pub{}, linkopts{}, props{}, dir_src, dir_bin, alias_of, imported_loc}
 local scoped_targets = {}
 S._imported_scoped = S._imported_scoped or {}
+-- Directory ancestry follows the add_subdirectory parent chain, not just
+-- physical source-path prefixes: an out-of-tree project directory (lld
+-- under llvm) is a CMake child of top-level llvm, so imported targets
+-- created in llvm are visible there. Keep lexical path parents too.
+S._dir_parents = S._dir_parents or {}
+S._dir_ancestors = function(src)
+  local out, seen = {}, {}
+  local function add(x)
+    if x == nil or x == "" or seen[x] then return end
+    seen[x] = true
+    out[#out + 1] = x
+    local ps = S._dir_parents[x]
+    if ps then for p in pairs(ps) do add(p) end end
+    local pp = x:match("^(.*)/[^/]+$")
+    if pp and pp ~= "" then add(pp) end
+  end
+  add(src)
+  return out, seen
+end
 S._resolve_imported_scoped = function(r, from_dir)
   local m = S._imported_scoped[r]
   if not m or not from_dir then return r end
-  local d = from_dir
-  while d and d ~= "" do
+  local anc = S._dir_ancestors(from_dir)
+  for _, d in ipairs(anc) do
     local st = m[d]
     if st then return st._imported_key end
-    local pp = d:match("^(.*)/[^/]+$")
-    if not pp or pp == "" then break end
-    d = pp
   end
   return r
 end
@@ -892,20 +908,14 @@ local function target_visible_from(name, from_dir)
     if not t.imported or t.imported_global then return true end
     local dirs = S._imported_dirs and S._imported_dirs[r]
     if not dirs and t.dir_src then dirs = {[t.dir_src] = true} end
-    if dirs then
-      for d in pairs(dirs) do
-        if from_dir and d and (from_dir == d or (d ~= "" and from_dir:sub(1, #d + 1) == d .. "/")) then return true end
-      end
+    if dirs and from_dir then
+      local _, anc = S._dir_ancestors(from_dir)
+      for d in pairs(dirs) do if anc[d] then return true end end
     end
     local sm = S._imported_scoped[r]
     if sm and from_dir then
-      local dd = from_dir
-      while dd and dd ~= "" do
-        if sm[dd] then return true end
-        local pp = dd:match("^(.*)/[^/]+$")
-        if not pp or pp == "" then break end
-        dd = pp
-      end
+      local anc = S._dir_ancestors(from_dir)
+      for _, dd in ipairs(anc) do if sm[dd] then return true end end
     end
   end
   if alias_map[name] then return true end
@@ -11495,6 +11505,12 @@ local function enter_subdir(src_sub, bin_rel, exclude_all)
   scopes[#scopes+1] = _scope_new(false)
   local _child = {src = src_dir, bin = bin_dir, defines = {}, includes = {}, link_libs = {}, dir_props = {},
     vars = {}, cfg_flags = {}, exclude_from_all = ((parent and parent.exclude_from_all) or exclude_all) and true or nil}
+  if parent and parent.src and parent.src ~= "" and src_dir ~= parent.src then
+    S._dir_parents = S._dir_parents or {}
+    local _pm = S._dir_parents[src_dir]
+    if not _pm then _pm = {}; S._dir_parents[src_dir] = _pm end
+    _pm[parent.src] = true
+  end
   if parent and parent.dir_props then for _k, _v in pairs(parent.dir_props) do _child.dir_props[_k] = _v end end
   if parent then
     for _, _k in ipairs({"defines", "includes", "link_libs", "compile_opts", "link_opts", "linkdirs"}) do
