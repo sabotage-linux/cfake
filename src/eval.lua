@@ -15303,6 +15303,125 @@ function repl_emit_files(srcdir, builddir)
       end
     end
   end
+  -- AUTORCC scan: generate qrc_<name>.cpp for .qrc sources of AUTORCC targets.
+  local function _autogen_dir_for(t)
+    local _adir = t.props.AUTOGEN_BUILD_DIR
+    if _adir == nil or _adir == "" then
+      _adir = t.dir_bin .. "/" .. t.name .. "_autogen"
+    elseif tostring(_adir):sub(1,1) ~= "/" then
+      _adir = REPL_BUILDDIR .. "/" .. tostring(_adir)
+    else
+      _adir = tostring(_adir)
+    end
+    t._autogen_dir = t._autogen_dir or _adir
+    return _adir
+  end
+  local function _autogen_b32_10(_str)
+    local _hex = repl.hash("sha256", _str)
+    local _alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    local _out, _acc, _nbits = {}, 0, 0
+    for _i = 1, #_hex, 2 do
+      _acc = _acc * 256 + (tonumber(_hex:sub(_i, _i + 1), 16) or 0)
+      _nbits = _nbits + 8
+      while _nbits >= 5 and #_out < 10 do
+        _nbits = _nbits - 5
+        local _pow = 2 ^ _nbits
+        local _ix = math.floor(_acc / _pow) % 32
+        _out[#_out + 1] = _alpha:sub(_ix + 1, _ix + 1)
+        _acc = _acc % _pow
+      end
+      if #_out >= 10 then break end
+    end
+    return table.concat(_out)
+  end
+  local function _autogen_path_checksum(t, _file)
+    local function _real(p)
+      p = tostring(p or "")
+      if p == "" then return "" end
+      if S._norm_abs then p = S._norm_abs(p) end
+      if S._realpath_cached then
+        local _r = S._realpath_cached(p)
+        if _r and _r ~= "" then return _r end
+      end
+      return p
+    end
+    local _file_real = _real(_file)
+    local _parents = {
+      {"CurrentSource", t.dir_src},
+      {"CurrentBinary", t.dir_bin},
+      {"ProjectSource", R.get_var("CMAKE_SOURCE_DIR") or REPL_SRCDIR or ""},
+      {"ProjectBinary", R.get_var("CMAKE_BINARY_DIR") or REPL_BUILDDIR or ""},
+    }
+    local _seed, _parent = nil, nil
+    for _, _p in ipairs(_parents) do
+      local _pd = _real(_p[2])
+      if _pd ~= "" and (_file_real == _pd or _file_real:sub(1, #_pd + 1) == _pd .. "/") then
+        _seed = _p[1]; _parent = _pd; break
+      end
+    end
+    if not _seed then
+      _seed = "FileSystemRoot"
+      _parent = _file_real:match("^(/)") or ""
+    end
+    local _filedir = _file_real:match("^(.*)/[^/]+$") or "/"
+    local _rel = ""
+    if _filedir == _parent then
+      _rel = ""
+    elseif _parent == "/" then
+      _rel = _filedir:sub(2)
+    elseif _filedir:sub(1, #_parent + 1) == _parent .. "/" then
+      _rel = _filedir:sub(#_parent + 2)
+    elseif S._rel_between then
+      _rel = S._rel_between(_parent, _filedir)
+      if _rel == "." then _rel = "" end
+    end
+    return _autogen_b32_10(_seed .. _rel)
+  end
+  for _, t in ipairs(real_targets) do
+    local _autorcc_on = false
+    if t.props.AUTORCC ~= nil then _autorcc_on = truthy(t.props.AUTORCC)
+    elseif R.get_var("CMAKE_AUTORCC") ~= nil and R.get_var("CMAKE_AUTORCC") ~= "" then _autorcc_on = truthy(R.get_var("CMAKE_AUTORCC"))
+    elseif _target_automoc_on(t) then _autorcc_on = true end
+    if _autorcc_on then
+      local _seen_qrc = {}
+      for _, s in ipairs(t.sources or {}) do
+        if tostring(s):match("%.qrc$") then
+          local _sa = tostring(s)
+          if _sa:sub(1,1) ~= "/" then _sa = t.dir_src .. "/" .. _sa end
+          if not _seen_qrc[_sa] then
+            _seen_qrc[_sa] = true
+            local _qrc_name = stem_of(basename(_sa))
+            local _checksum = _autogen_path_checksum(t, _sa)
+            local _adir = _autogen_dir_for(t)
+            local _out = _adir .. "/" .. _checksum .. "/qrc_" .. _qrc_name .. ".cpp"
+            local _deps = {_sa}
+            local _qdata = read_all(_sa)
+            if _qdata then
+              local _qdir = dirname(_sa)
+              for _res in _qdata:gmatch("<file[^>]*>([^<]+)</file>") do
+                local _rf = _res:gsub("^%s+", ""):gsub("%s+$", "")
+                if _rf ~= "" then
+                  if _rf:sub(1,1) ~= "/" then _rf = _qdir .. "/" .. _rf end
+                  if file_exists(_rf) then _deps[#_deps+1] = _rf end
+                end
+              end
+            end
+            local _rcc = qt_tool_path({"Qt5Core_RCC_EXECUTABLE", "Qt6Core_RCC_EXECUTABLE", "QT_RCC_EXECUTABLE"}, "rcc")
+            local _cmd = {_rcc, "-name", _qrc_name}
+            local _topt = t.props.AUTORCC_OPTIONS
+            if _topt ~= nil and _topt ~= "" then
+              for _, _o in ipairs(list_of(_topt)) do _cmd[#_cmd+1] = tostring(_o) end
+            end
+            _cmd[#_cmd+1] = "-o"; _cmd[#_cmd+1] = _out; _cmd[#_cmd+1] = _sa
+            R.customs[#R.customs+1] = {kind = "output", outputs = {_out}, byproducts = {}, depends = _deps, command = _cmd, segments = {_cmd}, dir = t._dir_rec, workdir = nil, comment = nil}
+            t.sources[#t.sources+1] = _out
+            t._autorcc_out = t._autorcc_out or {}
+            t._autorcc_out[#t._autorcc_out+1] = _out
+          end
+        end
+      end
+    end
+  end
   -- fold INTERFACE sources from linked interface libraries into consumers
   for _, t in ipairs(real_targets) do
     local _seen_iface = {}
