@@ -8,6 +8,6 @@ export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-$(cd "$(dirname "$0")/../../.." 2>/de
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/b"
 "$REPL" -S "$(dirname "$0")/src" -B "$T/b" > "$T/conf.log" 2>&1 || { cat "$T/conf.log"; exit 1; }
-grep -q "FXC cursor_found=\[TRUE\]" "$T/conf.log" || { cat "$T/conf.log"; exit 1; }
+grep -q "FXC found=\[TRUE\] cursor_found=\[TRUE\]" "$T/conf.log" || { cat "$T/conf.log"; exit 1; }
 make -C "$T/b" -j4 > "$T/build.log" 2>&1 || { cat "$T/build.log"; exit 1; }
 echo "find-xcb-cursor OK"
