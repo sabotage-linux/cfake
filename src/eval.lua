@@ -869,6 +869,20 @@ end
 local alias_map = {}
 local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines_pc{}, defines_pub{}, opts_pc{}, opts_pub{}, linkopts{}, props{}, dir_src, dir_bin, alias_of, imported_loc}
 local scoped_targets = {}
+S._imported_scoped = S._imported_scoped or {}
+S._resolve_imported_scoped = function(r, from_dir)
+  local m = S._imported_scoped[r]
+  if not m or not from_dir then return r end
+  local d = from_dir
+  while d and d ~= "" do
+    local st = m[d]
+    if st then return st._imported_key end
+    local pp = d:match("^(.*)/[^/]+$")
+    if not pp or pp == "" then break end
+    d = pp
+  end
+  return r
+end
 local function target_visible_from(name, from_dir)
   local r = name
   local seen = {}
@@ -881,6 +895,16 @@ local function target_visible_from(name, from_dir)
     if dirs then
       for d in pairs(dirs) do
         if from_dir and d and (from_dir == d or (d ~= "" and from_dir:sub(1, #d + 1) == d .. "/")) then return true end
+      end
+    end
+    local sm = S._imported_scoped[r]
+    if sm and from_dir then
+      local dd = from_dir
+      while dd and dd ~= "" do
+        if sm[dd] then return true end
+        local pp = dd:match("^(.*)/[^/]+$")
+        if not pp or pp == "" then break end
+        dd = pp
       end
     end
   end
@@ -907,10 +931,19 @@ local function target_redefinable_from(name, from_dir)
   return false
 end
 local target_order = {}
-local function resolve_target(name)
+S._resolve_target_base = function(name)
   local seen = {}
   while target_alias(name) and not seen[name] do seen[name] = true; name = alias_map[name] end
   return name
+end
+local function resolve_target(name)
+  local r = S._resolve_target_base(name)
+  local d = S._resolve_dir or (S._cur_dir_fn and S._cur_dir_fn() and S._cur_dir_fn().src)
+  return S._resolve_imported_scoped(r, d)
+end
+S._resolve_target_for_dir = function(name, dir)
+  local r = S._resolve_target_base(name)
+  return S._resolve_imported_scoped(r, dir)
 end
 function target_alias(name) return alias_map[name] end
 local function get_target(name)
@@ -1000,6 +1033,7 @@ local function run_deferred_calls_for_dir(drec)
   if _ep2_on then S._drain_t = (S._drain_t or 0) + (_now() - _dr_t0); S._drain_n = (S._drain_n or 0) + 1 end
 end
 local function cur_dir() return dir_stack[#dir_stack] end
+S._cur_dir_fn = cur_dir
 -- project stack
 local projects = {} -- {name, version, src, bin}
 -- global registries for emission
@@ -6448,6 +6482,21 @@ local function parse_lib_type_and_srcs(args, start)
   end
   return ttype, imported, alias, srcs, exclude, global
 end
+S._create_scoped_imported = function(name, ttype, d, global)
+  local r = S._resolve_target_base(name)
+  local key = r .. "\0scoped\0" .. tostring(d)
+  local t = {name = r, type = ttype or "UNKNOWN", sources = {}, link_libs = {}, includes_priv = {}, includes_pub = {},
+    defs_priv = {}, defs_pub = {}, opts_priv = {}, opts_pub = {}, linkopts = {}, linkopts_pub = {}, linkdirs = {},
+    props = {}, dir_src = d, dir_bin = cur_dir() and cur_dir().bin, lang = "C", imported = true,
+    imported_global = global or false, _imported_key = key, _scoped_dup = true}
+  if cur_dir() and cur_dir().exclude_from_all then t.props.EXCLUDE_FROM_ALL = "TRUE" end
+  S._capture_target_init_vars(t)
+  S._imported_scoped[r] = S._imported_scoped[r] or {}
+  S._imported_scoped[r][d] = t
+  targets[key] = t
+  scoped_targets[d .. "|" .. r] = t
+  return t
+end
 reg("add_library", function(args)
   local name = args[1]
   local ttype, imported, alias, srcs, exclude, global = parse_lib_type_and_srcs(args, 2)
@@ -6457,22 +6506,35 @@ reg("add_library", function(args)
   end
   if imported then
     local d = (cur_dir() and cur_dir().src) or ""
-    local existing = targets[resolve_target(name)]
+    local r = S._resolve_target_base(name)
+    local existing = targets[r]
     if existing and existing.imported then
-      local r = resolve_target(name)
-      S._imported_dirs = S._imported_dirs or {}
-      S._imported_dirs[r] = S._imported_dirs[r] or {}
-      S._imported_dirs[r][d] = true
-      if global then existing.imported_global = true end
-      return existing
+      local skey = S._resolve_imported_scoped(r, d)
+      if skey ~= r then
+        local st = targets[skey]
+        if st then
+          if global then st.imported_global = true end
+          return st
+        end
+      end
+      if target_visible_from(name, d) then
+        S._imported_dirs = S._imported_dirs or {}
+        S._imported_dirs[r] = S._imported_dirs[r] or {}
+        S._imported_dirs[r][d] = true
+        if global then existing.imported_global = true end
+        return existing
+      end
+      local st = S._create_scoped_imported(name, ttype or "UNKNOWN", d, global)
+      if os.getenv("CFAKE_TRACE_TARGETS") then io.stderr:write("TRACE scoped imported target " .. tostring(name) .. " in " .. tostring(d) .. "\n") end
+      return st
     end
     local t = add_target(name, ttype or "UNKNOWN", {}, nil)
     t.imported = true
     if global then t.imported_global = true end
-    local r = resolve_target(name)
+    local rr = S._resolve_target_base(name)
     S._imported_dirs = S._imported_dirs or {}
-    S._imported_dirs[r] = S._imported_dirs[r] or {}
-    S._imported_dirs[r][d] = true
+    S._imported_dirs[rr] = S._imported_dirs[rr] or {}
+    S._imported_dirs[rr][d] = true
     return t
   end
   if not ttype then
@@ -6500,14 +6562,27 @@ reg("add_executable", function(args)
   end
   if imported then
     local d = (cur_dir() and cur_dir().src) or ""
-    local existing = targets[resolve_target(name)]
+    local r = S._resolve_target_base(name)
+    local existing = targets[r]
     if existing and existing.imported then
-      local r = resolve_target(name)
-      S._imported_dirs = S._imported_dirs or {}
-      S._imported_dirs[r] = S._imported_dirs[r] or {}
-      S._imported_dirs[r][d] = true
-      if global_exec then existing.imported_global = true end
-      return existing
+      local skey = S._resolve_imported_scoped(r, d)
+      if skey ~= r then
+        local st = targets[skey]
+        if st then
+          if global_exec then st.imported_global = true end
+          return st
+        end
+      end
+      if target_visible_from(name, d) then
+        S._imported_dirs = S._imported_dirs or {}
+        S._imported_dirs[r] = S._imported_dirs[r] or {}
+        S._imported_dirs[r][d] = true
+        if global_exec then existing.imported_global = true end
+        return existing
+      end
+      local st = S._create_scoped_imported(name, "EXECUTABLE", d, global_exec)
+      st.type = "EXECUTABLE"
+      return st
     end
   end
   local t = add_target(name, "EXECUTABLE", srcs)
@@ -13812,13 +13887,13 @@ function S._target_closure_names(root)
         if _exp == "" then return end
         for _piece in _exp:gmatch("[^;%s]+") do
           if not _piece:match("^%$<LINK_ONLY:") then
-            local rt = targets[resolve_target(_piece)]
+            local rt = targets[S._resolve_target_for_dir(_piece, lt.dir_src)]
             if rt and rt ~= lt then visit(rt) end
           end
         end
         return
       end
-      local rt = targets[resolve_target(s)]
+      local rt = targets[S._resolve_target_for_dir(s, lt.dir_src)]
       if rt and rt ~= lt then visit(rt) end
     end
     for _, lib in ipairs(lt.link_libs_pub or {}) do _visit_lib(lib) end
@@ -13835,13 +13910,13 @@ function S._target_closure_names(root)
       if _exp == "" then return end
       for _piece in _exp:gmatch("[^;%s]+") do
         if not _piece:match("^%$<LINK_ONLY:") then
-          local rt = targets[resolve_target(_piece)]
+          local rt = targets[S._resolve_target_for_dir(_piece, root.dir_src)]
           if rt then visit(rt) end
         end
       end
       return
     end
-    local rt = targets[resolve_target(s)]
+    local rt = targets[S._resolve_target_for_dir(s, root.dir_src)]
     if rt then visit(rt) end
   end
   local function add_refs(tt, prop, seenrefs)
@@ -13853,7 +13928,7 @@ function S._target_closure_names(root)
       if ill ~= "" then for _, x in ipairs(list_of(ill)) do rootlib(x) end end
     end
     for tn in pairs(S._target_prop_refs(tt, prop)) do
-      local rt = targets[resolve_target(tn)]
+      local rt = targets[S._resolve_target_for_dir(tn, tt.dir_src)]
       if rt then add_refs(rt, prop, seenrefs) end
     end
   end
@@ -13877,12 +13952,12 @@ function S._target_skip_set(t, prop)
     local names = S._target_closure_names(tt)
     for n in pairs(names) do skip[n] = true end
     for tn in pairs(S._target_prop_refs(tt, prop)) do
-      local rt = targets[resolve_target(tn)]
+      local rt = targets[S._resolve_target_for_dir(tn, tt.dir_src)]
       if rt then add_refs(rt) end
     end
   end
   for tn in pairs(refs) do
-    local rt = targets[resolve_target(tn)]
+    local rt = targets[S._resolve_target_for_dir(tn, t.dir_src)]
     if rt then add_refs(rt) end
   end
   return skip
@@ -13934,13 +14009,13 @@ local function collect_link_interface(t, skip_defs, skip_opts)
         if _exp == "" then return end
         for _piece in _exp:gmatch("[^;%s]+") do
           if not _piece:match("^%$<LINK_ONLY:") then
-            local rt = targets[resolve_target(_piece)]
+            local rt = targets[S._resolve_target_for_dir(_piece, lt.dir_src)]
             if rt and rt ~= lt then visit(rt) end
           end
         end
         return
       end
-      local rt = targets[resolve_target(s)]
+      local rt = targets[S._resolve_target_for_dir(s, lt.dir_src)]
       if rt and rt ~= lt then visit(rt) end
     end
     -- Compile usage follows only the PUBLIC/INTERFACE link interface;
@@ -13959,13 +14034,13 @@ local function collect_link_interface(t, skip_defs, skip_opts)
       if _exp == "" then return end
       for _piece in _exp:gmatch("[^;%s]+") do
         if not _piece:match("^%$<LINK_ONLY:") then
-          local rt = targets[resolve_target(_piece)]
+          local rt = targets[S._resolve_target_for_dir(_piece, t.dir_src)]
           if rt then visit(rt) end
         end
       end
       return
     end
-    local rt = targets[resolve_target(s)]
+    local rt = targets[S._resolve_target_for_dir(s, t.dir_src)]
     if rt then visit(rt) end
   end
   for _, lib in ipairs(t.link_libs or {}) do _root_lib(lib) end
@@ -14124,7 +14199,7 @@ local function emit_imported_links(lt, lo, out, seen)
     if ill0 ~= "" then
       for _, x in ipairs(list_of(ill0)) do
         local xs = tostring(x)
-        local rt = targets[resolve_target(xs)]
+        local rt = targets[S._resolve_target_for_dir(xs, lt.dir_src)]
         if rt and rt ~= lt then
           if rt.imported then emit_imported_links(rt, xs, out, seen)
           elseif rt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolve_target(xs) .. "_OUT)" end
@@ -14145,7 +14220,7 @@ local function emit_imported_links(lt, lo, out, seen)
   if ill ~= "" then
     for _, x in ipairs(list_of(ill)) do
       local xs = tostring(x)
-      local rt = targets[resolve_target(xs)]
+      local rt = targets[S._resolve_target_for_dir(xs, lt.dir_src)]
       if rt and rt ~= lt then
         if rt.imported then emit_imported_links(rt, xs, out, seen)
         elseif rt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolve_target(xs) .. "_OUT)" end
@@ -14194,7 +14269,7 @@ local function _whole_archive_members(shared_t)
       elseif s == "-Wl,--no-whole-archive" then in_whole = false
       else
         local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
-        local lt = targets[resolve_target(lo)]
+        local lt = targets[S._resolve_target_for_dir(lo, tt.dir_src)]
         if lt and lt.type == "STATIC" and in_whole then members[lt.name] = true end
         if lt and lt.type == "STATIC" then walk(lt, depth + 1) end
       end
@@ -14227,7 +14302,7 @@ local function _static_cycle_nodes(root)
         -- whole-archive edges still create dependencies; skip markers
       else
         local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
-        local lt = targets[resolve_target(lo)]
+        local lt = targets[S._resolve_target_for_dir(lo, tt.dir_src)]
         if lt and not lt.imported and lt.type ~= "INTERFACE" then es[#es+1] = lt end
       end
     end
@@ -14321,7 +14396,7 @@ local function link_closure(t, seen_targets, out, outdirs)
     elseif s == "-Wl,--no-whole-archive" then _whole = false; seen_targets.__whole = false end
     local loop_whole = _whole
     local lo = s:match("^%$<LINK_ONLY:(.*)>$") or s
-    local resolved = resolve_target(lo)
+    local resolved = S._resolve_target_for_dir(lo, t.dir_src)
     local lt = targets[resolved]
     if lt and not lt.imported then
       -- Executables with ENABLE_EXPORTS link only for their exported
