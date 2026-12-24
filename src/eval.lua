@@ -12657,24 +12657,32 @@ reg("find_package_handle_standard_args", function(args)
   local up = tostring(pkg):upper()
   -- args: REQUIRED_VARS v1 v2... [VERSION_VAR x] [REASON_FAILURE_MESSAGE m] [HANDLE_COMPONENTS]
   local reqvars = {}; local version_var = nil; local handle_comps = false; local _found_var = nil
-  local mode = nil
-  local _saw_reqvars = false
-  for i = 2, #args do if args[i] == "REQUIRED_VARS" then _saw_reqvars = true end end
-  if not _saw_reqvars then mode = "req" end
-  for i = 2, #args do
-    local a = args[i]
-    if a == "REQUIRED_VARS" then mode = "req"
-    elseif a == "VERSION_VAR" then mode = "ver"
-    elseif a == "HANDLE_COMPONENTS" then handle_comps = true; mode = nil
-    elseif a == "REASON_FAILURE_MESSAGE" then mode = "msg"
-    elseif a == "DEFAULT_MSG" then if not _saw_reqvars then mode = "req" end
-    elseif a == "FOUND_VAR" then _found_var = args[i+1]; mode = "skip"
-    elseif a == "CONFIG_MODE" then mode = nil
-    else
-      if mode == "req" then reqvars[#reqvars+1] = a
-      elseif mode == "ver" then version_var = a; mode = nil
-      elseif mode == "msg" then mode = nil
-      elseif mode == "skip" then mode = "req" end
+  -- Extended signature starts with a keyword; the old signature has
+  -- a failure message as arg 2 followed by required variables starting
+  -- at arg 3 (GTK2 uses the old form). Never treat the message as a
+  -- required variable.
+  local _kw = {
+    CONFIG_MODE=true, HANDLE_COMPONENTS=true, NAME_MISMATCHED=true,
+    HANDLE_VERSION_RANGE=true, FAIL_MESSAGE=true, REASON_FAILURE_MESSAGE=true,
+    VERSION_VAR=true, FOUND_VAR=true, REQUIRED_VARS=true,
+  }
+  if not _kw[tostring(args[2] or "")] then
+    for i = 3, #args do reqvars[#reqvars+1] = args[i] end
+  else
+    local i = 2
+    while i <= #args do
+      local a = tostring(args[i] or "")
+      if a == "REQUIRED_VARS" then
+        i = i + 1
+        while i <= #args and not _kw[tostring(args[i] or "")] do
+          reqvars[#reqvars+1] = args[i]
+          i = i + 1
+        end
+      elseif a == "VERSION_VAR" then version_var = args[i+1]; i = i + 2
+      elseif a == "FOUND_VAR" then _found_var = args[i+1]; i = i + 2
+      elseif a == "FAIL_MESSAGE" or a == "REASON_FAILURE_MESSAGE" then i = i + 2
+      elseif a == "HANDLE_COMPONENTS" then handle_comps = true; i = i + 1
+      else i = i + 1 end
     end
   end
   local function _fphsa_ok(_el)
