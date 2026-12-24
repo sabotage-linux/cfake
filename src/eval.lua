@@ -17537,11 +17537,11 @@ function repl_emit_files(srcdir, builddir)
     local function _make_rpath_escape(v)
       return (tostring(v):gsub("%$", "\\$$") )
     end
+    local function _norm_rpath_dir(d)
+      if S._cm_collapse_abs then return S._cm_collapse_abs(tostring(d)) end
+      return tostring(d)
+    end
     local function build_rpath_flag()
-      local function _norm_rpath_dir(d)
-        if S._cm_collapse_abs then return S._cm_collapse_abs(tostring(d)) end
-        return tostring(d)
-      end
       local function _tv(name)
         if t.props[name] ~= nil then return t.props[name] end
         if t._init_vars and t._init_vars[name] ~= nil then return t._init_vars[name] end
