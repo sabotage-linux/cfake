@@ -15856,7 +15856,10 @@ function repl_emit_files(srcdir, builddir)
         end
       end
       for _, _cd in ipairs(command_target_dep(c)) do deps[#deps+1] = _cd end
-      mw(table.concat(outs, " ") .. ": " .. table.concat(deps, " ") .. "\n")
+      local _primary_out = outs[1]
+      local _secondary_outs = {}
+      for _oi = 2, #outs do _secondary_outs[#_secondary_outs+1] = outs[_oi] end
+      mw(_primary_out .. ": " .. table.concat(deps, " ") .. "\n")
       -- WORKING_DIRECTORY resolves relative to the current binary
       -- dir (oracle). "." and "./" mean that dir itself. Strip a
       -- trailing slash so cd target joins cleanly.
@@ -15967,6 +15970,10 @@ function repl_emit_files(srcdir, builddir)
           end
         end
         if #segcmds > 0 then mw("\t$(Q)" .. wd .. recipe_escape(esc_dollars(table.concat(segcmds, " && "))) .. "\n") end
+      end
+      for _, _sec in ipairs(_secondary_outs) do
+        mw("\n" .. _sec .. ": " .. _primary_out .. "\n")
+        mw("\t$(Q)test -e \"$@\" || touch \"$@\"\n")
       end
       mw("\n")
     elseif c.kind == "target" then
