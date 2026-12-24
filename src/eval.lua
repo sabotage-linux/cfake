@@ -877,6 +877,7 @@ local function target_visible_from(name, from_dir)
   if t then
     if not t.imported or t.imported_global then return true end
     local dirs = S._imported_dirs and S._imported_dirs[r]
+    if not dirs and t.dir_src then dirs = {[t.dir_src] = true} end
     if dirs then
       for d in pairs(dirs) do
         if from_dir and d and (from_dir == d or (d ~= "" and from_dir:sub(1, #d + 1) == d .. "/")) then return true end
