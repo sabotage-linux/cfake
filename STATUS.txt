@@ -175,3 +175,34 @@ Accepted tooling notes
 - Harness cmake wrappers unset FAKE_CC before exec and append
   -DCMAKE_SKIP_INSTALL_RPATH=ON for configure; make wrappers export
   FAKE_CC=1 outside CMakeScratch/CMakeTmp and skip it inside cmake.
+
+Work notes (saved while answering questions)
+--------------------------------------------
+- OBS status after commits 48f5a59, 0f35ccd, 6d7652c, 7eac9ab:
+  all build trees 390 artifacts, 0 missing, 0 extra.  The FFmpeg
+  -I/include diffs and extra -pthread flags are gone.  Remaining
+  OBS differences are only build RPATH flags and accepted link.d paths.
+- Remaining OBS RPATH diff: 12 links are missing a trailing /lib in
+  -Wl,-rpath, and 2 links (decklink-output-ui / obs-frontend-api
+  installed copies) have reversed libobs / obs-frontend-api order.
+  Examples:
+    real  -Wl,-rpath,.../UI/obs-frontend-api:.../libobs:/lib
+    cfake -Wl,-rpath,.../UI/obs-frontend-api:.../libobs
+- Root cause found for missing /lib: eval.lua build_rpath_flag
+  (~line 17299) hardcodes implicit filtering for /lib, /usr/lib,
+  /lib64, /usr/lib64, /usr/local/lib.  Real CMake filters only the
+  compiler implicit link directories; real OBS cache has
+  CMAKE_C_IMPLICIT_LINK_DIRECTORIES=/opt/gcc1150/... (no /lib), so real
+  keeps /lib in build rpath.  Cfake currently sets only
+  CMAKE_C/CXX_IMPLICIT_LINK_LIBRARIES, not IMPLICIT_LINK_DIRECTORIES.
+- Minimal /tmp/test-rp: real CMake app linked against imported
+  /lib/libz.so.1, /usr/lib/libX11.so and //lib/libz.so.1 emits
+  -Wl,-rpath,//lib (includes //lib, excludes /usr/lib).  Need match
+  CMake implicit-dir filtering/canonicalization rather than generic
+  /lib list.
+- Next after questions: fix eval.lua build rpath implicit-dir filtering
+  (and investigate two-target rpath order), rerun OBS cfake diff, then
+  rerun previously RPATH-failing karchive/mysql/neovim/softethervpn/
+  obs-studio, update STATUS, rebuild final static /cfake/cfake, clean
+  /tmp/sweep-cmake work/stage.
+
