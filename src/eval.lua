@@ -17276,8 +17276,8 @@ function repl_emit_files(srcdir, builddir)
     dest = tostring(dest or "")
     dest = expand_all(dest, nil)
     if dest:sub(1,1) == "/" then return "$(DESTDIR)" .. dest end
-    if prefix == "/" then return "$(DESTDIR)/" .. dest end
-    if prefix == "" then return "$(DESTDIR)/" .. dest end
+    -- Keep the install prefix as a Make variable so cmake --install
+    -- --prefix overrides work for every configured prefix, including /.
     return "$(DESTDIR)$(prefix)/" .. dest
   end
   local function perms_str(rec, default)
