@@ -12169,6 +12169,22 @@ local function find_kind(args, kind)
       i = i + 1
     end
   end
+  local _prefix_bases = {}
+  do
+    local function _add_prefix_base(_p)
+      local _s = tostring(_p)
+      if _s == "" then return end
+      _s = _s:gsub("/+$", "")
+      if _s == "" then _s = "/" end
+      _prefix_bases[#_prefix_bases+1] = _s
+    end
+    for _, _p in ipairs(list_of(get_var("CMAKE_PREFIX_PATH") or "")) do _add_prefix_base(_p) end
+    for _, _p in ipairs(list_of(os.getenv("CMAKE_PREFIX_PATH") or "")) do _add_prefix_base(_p) end
+  end
+  local function _prefix_join(_base, _sub)
+    if _base == "/" then return "/" .. _sub end
+    return _base .. "/" .. _sub
+  end
   if kind == "program" then
     for _, n in ipairs(names) do
       if not _no_default then
@@ -12208,6 +12224,32 @@ local function find_kind(args, kind)
     _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
     return
   elseif kind == "library" then
+    -- CMAKE_PREFIX_PATH prefixes are searched before HINTS/PATHS, matching
+    -- CMake search order. A root prefix "/" must join as "/lib", not "//lib".
+    for _, _pb in ipairs(_prefix_bases) do
+      for _, _sub in ipairs({"lib", "lib64"}) do
+        local _pdir = _prefix_join(_pb, _sub)
+        for _, n in ipairs(names) do
+          local _nm = tostring(n)
+          if _nm:sub(1, 2) == "-l" then _nm = _nm:sub(3) end
+          for _, cand in ipairs({"lib" .. _nm .. ".so", "lib" .. _nm .. ".a", _nm}) do
+            local p = _pdir .. "/" .. cand
+            if file_exists(p) then _find_set(var, p); _scope_set(cur_scope(), var, p); return end
+          end
+        end
+        for _, _suf in ipairs(suffixes) do
+          local _sdir = _pdir .. "/" .. tostring(_suf)
+          for _, n in ipairs(names) do
+            local _nm = tostring(n)
+            if _nm:sub(1, 2) == "-l" then _nm = _nm:sub(3) end
+            for _, cand in ipairs({"lib" .. _nm .. ".so", "lib" .. _nm .. ".a", _nm}) do
+              local p = _sdir .. "/" .. cand
+              if file_exists(p) then _find_set(var, p); _scope_set(cur_scope(), var, p); return end
+            end
+          end
+        end
+      end
+    end
     -- Script-named HINTS/PATHS dirs first: a module that passes a
     -- lib dir expects a path back (FindQt4 derives QT_LIBRARY_DIR
     -- from it; a bare -l probe result breaks that derivation).
@@ -12296,6 +12338,24 @@ local function find_kind(args, kind)
     end
     _find_set(var, var .. "-NOTFOUND"); _scope_set(cur_scope(), var, var .. "-NOTFOUND")
   elseif kind == "path" then
+    -- CMAKE_PREFIX_PATH prefixes are searched before HINTS/PATHS, matching
+    -- CMake search order. Join a root prefix "/" as "/include".
+    for _, _pb in ipairs(_prefix_bases) do
+      local _pdir = _prefix_join(_pb, "include")
+      for _, n in ipairs(names) do
+        if file_exists(_pdir .. "/" .. tostring(n)) then
+          _find_set(var, _pdir); _scope_set(cur_scope(), var, _pdir); return
+        end
+      end
+      for _, _suf in ipairs(suffixes) do
+        local _cand = _pdir .. "/" .. tostring(_suf)
+        for _, n in ipairs(names) do
+          if file_exists(_cand .. "/" .. tostring(n)) then
+            _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return
+          end
+        end
+      end
+    end
     -- Script-named HINTS/PATHS dirs first: a module that passes pkg-config
     -- dirs explicitly expects that exact dir back. PATH_SUFFIXES append
     -- below each hint dir; upstream returns the suffixed dir.
