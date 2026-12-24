@@ -13300,6 +13300,11 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_CXX_OUTPUT_EXTENSION", ".o")
   _scope_set(root, "CMAKE_C_IMPLICIT_LINK_LIBRARIES", "")
   _scope_set(root, "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES", "")
+  _scope_set(root, "CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES", cache_vars["CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES"] or "/lib;/lib32;/lib64;/usr/lib;/usr/lib32;/usr/lib64")
+  _scope_set(root, "CMAKE_C_IMPLICIT_LINK_DIRECTORIES", cache_vars["CMAKE_C_IMPLICIT_LINK_DIRECTORIES"] or S._probe_implicit_link_dirs(tc.CC or "cc", false))
+  _scope_set(root, "CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES", cache_vars["CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES"] or S._probe_implicit_link_dirs(tc.CXX or "c++", true))
+  _scope_set(root, "CMAKE_C_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES", "")
+  _scope_set(root, "CMAKE_CXX_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES", "")
   _scope_set(root, "CMAKE_SIZEOF_VOID_P", (tc.TARGET_PROCESSOR and tc.TARGET_PROCESSOR:match("64$")) and "8" or ((tc.TARGET_PROCESSOR == "x86_64" or tc.TARGET_PROCESSOR == "aarch64") and "8" or "4"))
   if tc.TARGET_PROCESSOR == "unknown" then _scope_set(root, "CMAKE_SIZEOF_VOID_P", "8") end
   _scope_set(root, "CMAKE_CXX_COMPILER_FRONTEND_VARIANT", (root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU")
@@ -13420,6 +13425,49 @@ local function _compiler_id_and_version(progword, is_cxx)
     S._default_std[is_cxx and "CXX" or "C"] = tonumber(_defstd)
   end
   return id, ver
+end
+
+-- Probe the compiler driver for its implicit -L directories.  Real CMake
+-- parses the linker command line (the -L options passed by the driver),
+-- which excludes the platform implicit directories (/lib, /usr/lib, ...).
+S._implicit_link_cache = {}
+S._probe_implicit_link_dirs = function(progword, is_cxx)
+  local _implicit_link_cache = S._implicit_link_cache
+  local ck = tostring(progword or "") .. (is_cxx and "\1cxx" or "\1c")
+  if _implicit_link_cache[ck] ~= nil then return _implicit_link_cache[ck] end
+  if not progword or progword == "" then _implicit_link_cache[ck] = ""; return "" end
+  local words = split_words(progword)
+  local function run(extra)
+    local w = {}
+    for _, x in ipairs(words) do w[#w+1] = x end
+    for _, x in ipairs(extra) do w[#w+1] = x end
+    local out, _, err = repl.execute(w)
+    return tostring(out or "") .. "\n" .. tostring(err or "")
+  end
+  local dirs, seen = {}, {}
+  local function add_dir(d)
+    if not d or d == "" then return end
+    d = S._cm_collapse_abs(d)
+    d = d:gsub("/+$", "")
+    if d == "" then d = "/" end
+    if not seen[d] then seen[d] = true; dirs[#dirs+1] = d end
+  end
+  local text = run({"-###", "-x", is_cxx and "c++" or "c", "/dev/null", "-o", "/dev/null"})
+  local found = false
+  for tok in text:gmatch("%S+") do
+    local d = tok:match("^%-L(.+)$")
+    if d and d ~= "" then add_dir(d); found = true end
+  end
+  if not found then
+    local text2 = run({"-print-search-dirs"})
+    local libs = text2:match("libraries: =(.*)")
+    if libs then
+      for d in libs:gmatch("[^:]+") do add_dir(d) end
+    end
+  end
+  local res = table.concat(dirs, ";")
+  _implicit_link_cache[ck] = res
+  return res
 end
 
 -- ============ main entry called from C via dofile return? C calls repl_main(src,bin,defines,tc) ============
@@ -13641,6 +13689,26 @@ S._norm_abs = function(p)
   if s == "" then return s end
   local abs = s:sub(1, 1) == "/"
   return (abs and "/" or "") .. table.concat(S._lex_parts(s), "/")
+end
+S._cm_collapse_abs = function(p)
+  local s = tostring(p or "")
+  if s == "" then return s end
+  local dbl = s:sub(1, 2) == "//" and s:sub(1, 3) ~= "///"
+  local abs = s:sub(1, 1) == "/"
+  local body = s
+  if dbl then body = s:sub(3) elseif abs then body = s:sub(2) end
+  local parts = {}
+  for c in body:gmatch("[^/]+") do
+    if c == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then parts[#parts] = nil end
+    elseif c ~= "." then
+      parts[#parts + 1] = c
+    end
+  end
+  local out = table.concat(parts, "/")
+  if dbl then return "//" .. out
+  elseif abs then return "/" .. out
+  else return out end
 end
 S._rewrite_abs_paths = function(s, builddir, srcdir)
   local roots = {}
@@ -17398,7 +17466,7 @@ function repl_emit_files(srcdir, builddir)
     end
     local function build_rpath_flag()
       local function _norm_rpath_dir(d)
-        if S._norm_abs then return S._norm_abs(tostring(d)) end
+        if S._cm_collapse_abs then return S._cm_collapse_abs(tostring(d)) end
         return tostring(d)
       end
       local function _tv(name)
@@ -17416,21 +17484,112 @@ function repl_emit_files(srcdir, builddir)
       local function add_ldir(d) if d and d ~= "" and not _link_seen[d] then _link_seen[d] = true; _link_dirs[#_link_dirs+1] = d end end
       if not _bwirp then
         local _implicit = {}
-        for _, d in ipairs({"/lib", "/usr/lib", "/lib64", "/usr/lib64", "/usr/local/lib"}) do _implicit[d] = true end
+        local function _add_implicit(v)
+          if v == nil then return end
+          if S._is_rope(v) then v = S._rope_flat(v) end
+          for _, part in ipairs(list_of(tostring(v or ""))) do
+            local p = _norm_rpath_dir(part)
+            p = tostring(p):gsub("/+$", "")
+            if p == "" then p = "/" end
+            _implicit[p] = true
+          end
+        end
+        _add_implicit(_tv("CMAKE_C_IMPLICIT_LINK_DIRECTORIES"))
+        _add_implicit(_tv("CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES"))
+        _add_implicit(_tv("CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES"))
+        -- Collect linked shared library directories in CMake link order.
+        -- Raw spellings (including //lib) are kept for filtering/output; only
+        -- the implicit-directory comparison uses the collapsed spelling.
+        local entries = {}
+        local function _add_entry(e) e.idx = #entries + 1; entries[#entries+1] = e end
         for _, tok in ipairs(link_toks) do
           local s = tostring(tok)
           local pn = s:match("^%$%((.*)_OUT%)$")
           if pn then
             local lt2 = targets[resolve_target(pn)]
-            if lt2 and (lt2.type == "SHARED" or lt2.type == "MODULE") then
-              add_ldir(S._target_out_dir_abs(lt2))
+            if lt2 and not lt2.imported and (lt2.type == "SHARED" or lt2.type == "MODULE") then
+              _add_entry({kind="target", name=lt2.name, dir=S._target_out_dir_abs(lt2), t=lt2})
             end
           elseif s:sub(1, 1) == "/" and (s:match("%.so$") or s:match("%.so%.") or s:find("%.so[%./]")) then
             local d = dirname(s)
-            local nd = _norm_rpath_dir(d)
-            if d ~= "" and not _implicit[nd] and not nd:match("^/opt/gcc") then add_ldir(nd) end
+            if d ~= "" then
+              local nd = _norm_rpath_dir(d)
+              if not _implicit[nd] then _add_entry({kind="path", dir=d}) end
+            end
           end
         end
+        local function _deps_of(lt)
+          local deps, seen, stack = {}, {}, {}
+          local function push_libs(x)
+            if not x then return end
+            if S._is_rope(x) then x = S._rope_flat(x) end
+            for _, lib in ipairs(list_of(x)) do
+              local sz = tostring(lib)
+              local lo = sz:match("^%$<LINK_ONLY:(.*)>$")
+              if lo then sz = lo end
+              if not sz:find("$<", 1, true) then
+                local nt = targets[resolve_target(sz)]
+                if nt then stack[#stack+1] = nt end
+              end
+            end
+          end
+          local function push_target(nt)
+            if not nt then return end
+            push_libs(nt.link_libs)
+            if nt.imported then
+              push_libs(nt.props and nt.props.INTERFACE_LINK_LIBRARIES)
+              if nt.link_libs_pub then push_libs(nt.link_libs_pub) end
+            end
+          end
+          push_target(lt)
+          while #stack > 0 do
+            local nt = stack[#stack]; stack[#stack] = nil
+            if nt ~= lt and not seen[nt.name] then
+              seen[nt.name] = true
+              deps[nt.name] = true
+              push_target(nt)
+            end
+          end
+          return deps
+        end
+        -- A target must precede any target it depends on (CMake link order).
+        local n = #entries
+        local out_edges, indeg = {}, {}
+        for i = 1, n do out_edges[i] = {}; indeg[i] = 0 end
+        for i = 1, n do
+          local e = entries[i]
+          if e.kind == "target" and e.t then
+            local deps = _deps_of(e.t)
+            for j = 1, n do
+              local e2 = entries[j]
+              if i ~= j and e2.kind == "target" and deps[e2.name] then
+                out_edges[i][#out_edges[i]+1] = j
+                indeg[j] = indeg[j] + 1
+              end
+            end
+          end
+        end
+        local ready = {}
+        for i = 1, n do if indeg[i] == 0 then ready[#ready+1] = i end end
+        table.sort(ready)
+        local ordered = {}
+        while #ready > 0 do
+          local i = table.remove(ready, 1)
+          ordered[#ordered+1] = entries[i]
+          for _, j in ipairs(out_edges[i]) do
+            indeg[j] = indeg[j] - 1
+            if indeg[j] == 0 then
+              ready[#ready+1] = j
+              table.sort(ready)
+            end
+          end
+        end
+        if #ordered < n then
+          local used = {}
+          for _, e in ipairs(ordered) do used[e.idx] = true end
+          for i = 1, n do if not used[entries[i].idx] then ordered[#ordered+1] = entries[i] end end
+        end
+        for _, e in ipairs(ordered) do add_ldir(e.dir) end
       end
       local _irp_entries = {}
       local _irp_seen = {}
