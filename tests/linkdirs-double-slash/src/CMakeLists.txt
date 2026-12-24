@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10)
+project(lddir C)
+add_library(fake SHARED IMPORTED)
+set_target_properties(fake PROPERTIES IMPORTED_LOCATION "/lib/libz.so" INTERFACE_LINK_DIRECTORIES "/lib;//lib;/usr/lib")
+add_executable(t main.c)
+target_link_libraries(t fake)

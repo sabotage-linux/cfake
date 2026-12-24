@@ -14257,7 +14257,7 @@ local function emit_imported_links(lt, lo, out, seen)
   if _ild ~= "" then
     for _, _d in ipairs(list_of(_ild)) do
       local _ds = tostring(_d)
-      local _dk = _ds:gsub("^/+", "/"):gsub("/+$", "")
+      local _dk = _ds:gsub("/+$", "")
       if _ds ~= "" and _dk ~= "/lib" and _dk ~= "/lib64" and _dk ~= "/usr/lib" and _dk ~= "/usr/lib64" then out[#out+1] = "-L" .. _ds end
     end
   end
