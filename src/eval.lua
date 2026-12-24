@@ -12734,8 +12734,9 @@ local function init_state(tc, defines)
       for _line in _cmf:lines() do
         local _k, _v = _line:match("^([A-Za-z0-9_]+)=(.*)$")
         if _k and not _skip[_k] and not _line:match("^export ") then
+          -- Cache entries are not normal variables; leave root scope
+          -- free of shadows so CACHE FORCE updates are visible.
           cache_vars[_k] = _v
-          _scope_set(scopes[1], _k, _v)
         end
       end
       _cmf:close()
