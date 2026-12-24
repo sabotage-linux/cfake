@@ -18148,7 +18148,7 @@ function repl_emit_files(srcdir, builddir)
           end
           local _src_dq = _dq(srcd)
           local _dst_dq = _dq(targetdir)
-          local _sh = { "mkdir -p " .. targetdir .. " && ",
+          local _sh = { "mkdir -p " .. _dst_dq .. " && ",
             "(cd " .. shell_quote(srcd) .. " && find . \\( -type d -o -type f -o -type l \\) -print) | while IFS= read -r _cf_f; do ",
             "[ \"$$_cf_f\" = \".\" ] && continue; ",
             "_cf_r=$${_cf_f#./}; _cf_n=$${_cf_r##*/}; " }
@@ -18164,7 +18164,7 @@ function repl_emit_files(srcdir, builddir)
             end
             _sh[#_sh+1] = "[ -n \"$$_cf_skip\" ] && continue; "
           end
-          _sh[#_sh+1] = "if [ ! -L " .. _src_dq .. "/$$_cf_r ] && [ -d " .. _src_dq .. "/$$_cf_r ]; then mkdir -p " .. _dst_dq .. "/$$_cf_r && continue; fi; "
+          _sh[#_sh+1] = "if [ ! -L " .. _src_dq .. "/\"$$_cf_r\" ] && [ -d " .. _src_dq .. "/\"$$_cf_r\" ]; then mkdir -p " .. _dst_dq .. "/\"$$_cf_r\" && continue; fi; "
           if rec.files_matching and (#_inc_p > 0 or #_inc_r > 0) then
             _sh[#_sh+1] = "_cf_ok=; "
             if #_inc_p > 0 then
@@ -18175,7 +18175,7 @@ function repl_emit_files(srcdir, builddir)
             end
             _sh[#_sh+1] = "[ -n \"$$_cf_ok\" ] || continue; "
           end
-          _sh[#_sh+1] = "mkdir -p " .. _dst_dq .. "/$$(dirname \"$$_cf_r\") && cp -a " .. _src_dq .. "/$$_cf_r " .. _dst_dq .. "/$$_cf_r || exit 1; done"
+          _sh[#_sh+1] = "mkdir -p " .. _dst_dq .. "/\"$$(dirname \"$$_cf_r\")\" && cp -a " .. _src_dq .. "/\"$$_cf_r\" " .. _dst_dq .. "/\"$$_cf_r\" || exit 1; done"
           iw("\t$(Q)" .. table.concat(_sh) .. "\n")
         end
       end
