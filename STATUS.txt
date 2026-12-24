@@ -1,11 +1,15 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-24 (Qt6 final; OBS trees match; remaining flag diffs)
+Updated: 2026-12-24 (RPATH, scoped imported targets, raw paths fixed; work cleaned)
 
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
+    e032e70 eval: match cmake build rpath implicit dirs and ordering
+    ef9466b eval: defer imported interface link interface expansion
+    366b828 eval: scope imported targets per directory
+    38cc250 eval: match cmake find_library suffix order and raw paths
     7e48a3c tests: match current FindXCB diagnostic output
     92019be tests: use configured cfake path in baseline tests
     9fd5253 modules: find renamed rcc4 tool in FindQt4
@@ -81,14 +85,23 @@ Sweep result
   (custom command outputs marked GENERATED).
 - OBS (obs-studio): real and cfake both complete configure, build and
   install (RC=0). Build-tree comparison with fake-tree-diff.py sees
-  390 artifacts in both trees, 0 missing, 0 extra. Differences are
-  accepted categories plus FFmpeg include spelling still being aligned:
-  extra -pthread, rpath ordering, link.d dependency paths, and
-  -I/include vs real filtered/-I//include.
+  390 artifacts in both trees, 0 missing, 0 extra, 19 differing; all
+  differing artifacts are accepted install-copy path/depfile
+  differences under rundir/. Zero rpath differences and all
+  build-tree links match real CMake. Log:
+  /tmp/sweep-cmake/logs/obs-studio-diff-new5.txt.
+- Latest targeted reruns after the imported-target/rpath fixes:
+    karchive      real/cfake RC=0, 0 differing
+    mysql         real/cfake RC=2 same install failure, 0 differing
+    neovim        real/cfake RC=2 same install failure, 0 differing
+    softethervpn  real/cfake RC=2 same install failure, 57 differing,
+                  accepted BUILD_DATE_SE/path differences, 0 rpath diffs
+  Logs: /tmp/sweep-cmake/logs/{karchive,mysql,neovim,softethervpn}-diff-new.txt
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
-    softethervpn   57 objects differ in transient BUILD_DATE_SE
+    softethervpn   57 objects differ in transient BUILD_DATE_SE/path
+                   differences (latest diff has 0 rpath differences)
     tigervnc-viewer 130 objects differ in transient BUILD_TIMESTAMP
     llvm-clang601  2 link commands differ only in extra -pthread
     llvm23         43 link commands differ only in extra -pthread
@@ -118,6 +131,17 @@ Sweep result
     * set_property(SOURCE ...) applies to all listed sources and honors
       APPEND/APPEND_STRING and DIRECTORY.
     * rpath directories are normalized before implicit /lib filtering.
+    * directory-scoped imported targets: sibling directories keep
+      distinct imported target objects; link and include interface
+      resolution uses the consuming target source directory.
+    * imported INTERFACE wrapper link interfaces are deferred until
+      after consumer direct libraries, matching CMake link/rpath order.
+    * build rpath probes compiler implicit link directories and uses
+      C/CXX/platform implicit lists; preserves raw //lib spellings and
+      orders rpath directories in dependency link order.
+    * find_library searches PATH_SUFFIXES before bare hints and keeps
+      raw // path spellings; pkg-config keeps // paths and include
+      flags render //include distinctly from /include.
     * AUTOUIC generates ui_*.h under <target>_autogen/include; AUTORCC
       generates qrc_*.cpp under the CMake-compatible autogen checksum
       directory and adds the object to the target.
@@ -161,8 +185,9 @@ Blocked / environment notes
   offlineasm because fake LLIntOffsetsExtractor emits no magic values.
 - obs-studio: resolved. Real and cfake configure, build and install
   complete with RC=0; both build trees have 390 artifacts, 0 missing,
-  0 extra. Remaining differences are accepted categories plus FFmpeg
-  include spelling (-I/include vs real filtered/-I//include).
+  0 extra, and 19 accepted install-copy rundir path/depfile
+  differences. Build-tree links and rpaths match real CMake; no
+  FFmpeg include spelling differences remain.
 - mysql, neovim, softethervpn: real and cfake both fail install on
   missing generated recipe/environment files (mysqld_erername.h,
   runtime/pack/dist/opt/matchit/doc/tags, hamcore.se2).
@@ -186,31 +211,9 @@ Accepted tooling notes
 
 Work notes (saved while answering questions)
 --------------------------------------------
-- OBS status after commits 48f5a59, 0f35ccd, 6d7652c, 7eac9ab:
-  all build trees 390 artifacts, 0 missing, 0 extra.  The FFmpeg
-  -I/include diffs and extra -pthread flags are gone.  Remaining
-  OBS differences are only build RPATH flags and accepted link.d paths.
-- Remaining OBS RPATH diff: 12 links are missing a trailing /lib in
-  -Wl,-rpath, and 2 links (decklink-output-ui / obs-frontend-api
-  installed copies) have reversed libobs / obs-frontend-api order.
-  Examples:
-    real  -Wl,-rpath,.../UI/obs-frontend-api:.../libobs:/lib
-    cfake -Wl,-rpath,.../UI/obs-frontend-api:.../libobs
-- Root cause found for missing /lib: eval.lua build_rpath_flag
-  (~line 17299) hardcodes implicit filtering for /lib, /usr/lib,
-  /lib64, /usr/lib64, /usr/local/lib.  Real CMake filters only the
-  compiler implicit link directories; real OBS cache has
-  CMAKE_C_IMPLICIT_LINK_DIRECTORIES=/opt/gcc1150/... (no /lib), so real
-  keeps /lib in build rpath.  Cfake currently sets only
-  CMAKE_C/CXX_IMPLICIT_LINK_LIBRARIES, not IMPLICIT_LINK_DIRECTORIES.
-- Minimal /tmp/test-rp: real CMake app linked against imported
-  /lib/libz.so.1, /usr/lib/libX11.so and //lib/libz.so.1 emits
-  -Wl,-rpath,//lib (includes //lib, excludes /usr/lib).  Need match
-  CMake implicit-dir filtering/canonicalization rather than generic
-  /lib list.
-- Next after questions: fix eval.lua build rpath implicit-dir filtering
-  (and investigate two-target rpath order), rerun OBS cfake diff, then
-  rerun previously RPATH-failing karchive/mysql/neovim/softethervpn/
-  obs-studio, update STATUS, rebuild final static /cfake/cfake, clean
-  /tmp/sweep-cmake work/stage.
-
+- RPATH/imported-target work completed in commits 38cc250, 366b828,
+  ef9466b, e032e70. OBS build-tree links and rpaths match real CMake;
+  only 19 accepted install-copy rundir path/depfile differences remain.
+- Latest host suite is green after all edits.
+- /tmp/sweep-cmake work and stage directories were cleaned after
+  verification; logs remain in /tmp/sweep-cmake/logs.
