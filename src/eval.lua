@@ -17395,11 +17395,15 @@ function repl_emit_files(srcdir, builddir)
           if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
             local base = (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t)
             if t.props.VERSION then
+              local _namelink_tgt = fname
+              if t.props.SOVERSION and t.props.SOVERSION ~= t.props.VERSION then
+                _namelink_tgt = base .. ".so." .. t.props.SOVERSION
+              end
               _inst_comp = _namelink_comp
-              iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so\n")
+              iw("\t$(Q)mkdir -p -- " .. dest_for(d) .. " && ln -sf " .. _namelink_tgt .. " " .. dest_for(d) .. "/" .. base .. ".so\n")
               if t.props.SOVERSION and t.props.SOVERSION ~= t.props.VERSION then
                 _inst_comp = _artifact_comp
-                iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so." .. t.props.SOVERSION .. "\n")
+                iw("\t$(Q)mkdir -p -- " .. dest_for(d) .. " && ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so." .. t.props.SOVERSION .. "\n")
               end
             end
           end
