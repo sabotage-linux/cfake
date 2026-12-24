@@ -1,0 +1,8 @@
+#!/bin/sh
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--output" ] || [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+printf 'int dummy_%s(void){return 0;}\n' "$(basename "$out" .cpp | tr -cd "A-Za-z0-9_")" > "$out"

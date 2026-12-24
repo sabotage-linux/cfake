@@ -15329,6 +15329,32 @@ function repl_emit_files(srcdir, builddir)
     if t.props.AUTOMOC ~= nil then return truthy(t.props.AUTOMOC) end
     return truthy(R.get_var("CMAKE_AUTOMOC"))
   end
+  -- AUTOMOC/AUTOUIC/AUTORCC honour per-source skip properties.
+  -- SKIP_AUTOGEN covers all three; each tool also has its own property
+  -- (Qt's generated .qt/rcc/*.qrc files set SKIP_AUTOGEN so the rcc rule
+  -- there produces the object instead of AUTORCC compiling a second one).
+  local function _source_skip_autogen(t, s, prop)
+    local _spmap = R.source_props or {}
+    local _sa = src_abs(t, s)
+    local _cands = {}
+    local function _add(_k)
+      if _k == nil or _k == "" then return end
+      for _, _x in ipairs(_cands) do if _x == _k then return end end
+      _cands[#_cands + 1] = _k
+    end
+    if S._source_prop_key then _add(S._source_prop_key(_sa)) end
+    if S._norm_abs then _add(S._norm_abs(_sa)); _add(S._norm_abs(_norm_path_key(_sa))) end
+    _add(_norm_path_key(_sa)); _add(_sa)
+    _add(_norm_path_key(tostring(s))); _add(tostring(s))
+    for _, _c in ipairs(_cands) do
+      local _p = _spmap[_c]
+      if _p then
+        if _p.SKIP_AUTOGEN ~= nil and truthy(_p.SKIP_AUTOGEN) then return true end
+        if prop and _p[prop] ~= nil and truthy(_p[prop]) then return true end
+      end
+    end
+    return false
+  end
   -- AUTOMOC pre-scan: append moc_<header>.cpp sources (rules emitted per-target below)
   for _, t in ipairs(real_targets) do
     if _target_automoc_on(t) then
@@ -15340,7 +15366,7 @@ function repl_emit_files(srcdir, builddir)
       -- processes listed headers. Scan them first.
       for _, s in ipairs(t.sources or {}) do
         local _cls = classify_source(s)
-        if _cls == "HEADER" then
+        if _cls == "HEADER" and not _source_skip_autogen(t, s, "SKIP_AUTOMOC") then
           local _hp = src_abs(t, s)
           local _hd = read_all(_hp)
           if _hd and (_hd:find("Q_OBJECT", 1, true) or _hd:find("Q_GADGET", 1, true)) then
@@ -15354,7 +15380,7 @@ function repl_emit_files(srcdir, builddir)
         end
       end
       for _, s in ipairs(t.sources or {}) do
-        if classify_source(s) == "CXX" or classify_source(s) == "C" then
+        if (classify_source(s) == "CXX" or classify_source(s) == "C") and not _source_skip_autogen(t, s, "SKIP_AUTOMOC") then
           local sp = src_abs(t, s)
           local data = read_all(sp)
           if data then
@@ -15495,7 +15521,7 @@ function repl_emit_files(srcdir, builddir)
     if _target_automoc_on(t) then
       local _mocincs = {}
       for _, s in ipairs(t.sources or {}) do
-        if classify_source(s) == "CXX" or classify_source(s) == "C" then
+        if (classify_source(s) == "CXX" or classify_source(s) == "C") and not _source_skip_autogen(t, s, "SKIP_AUTOMOC") then
           local sp = src_abs(t, s)
           local data = read_all(sp)
           if data then
@@ -15583,6 +15609,7 @@ function repl_emit_files(srcdir, builddir)
       t._autogen_dir = t._autogen_dir or _autogen_dir
       local seen_ui = {}
       local function _add_ui(_ui_abs)
+        if _source_skip_autogen(t, _ui_abs, "SKIP_AUTOUIC") then return end
         local _stem = stem_of(basename(_ui_abs))
         local _out = _autogen_dir .. "/include/ui_" .. _stem .. ".h"
         if seen_ui[_out] then return end
@@ -15593,7 +15620,7 @@ function repl_emit_files(srcdir, builddir)
         t._autouic_out[#t._autouic_out+1] = _out
       end
       for _, s in ipairs(t.sources or {}) do
-        if tostring(s):match("%.ui$") then
+        if tostring(s):match("%.ui$") and not _source_skip_autogen(t, s, "SKIP_AUTOUIC") then
           local _sa = tostring(s)
           if _sa:sub(1,1) ~= "/" then _sa = t.dir_src .. "/" .. _sa end
           _add_ui(_sa)
@@ -15686,7 +15713,7 @@ function repl_emit_files(srcdir, builddir)
     if _autorcc_on then
       local _seen_qrc = {}
       for _, s in ipairs(t.sources or {}) do
-        if tostring(s):match("%.qrc$") then
+        if tostring(s):match("%.qrc$") and not _source_skip_autogen(t, s, "SKIP_AUTORCC") then
           local _sa = tostring(s)
           if _sa:sub(1,1) ~= "/" then _sa = t.dir_src .. "/" .. _sa end
           if not _seen_qrc[_sa] then
