@@ -17074,6 +17074,10 @@ function repl_emit_files(srcdir, builddir)
       return (tostring(v):gsub("%$", "\\$$") )
     end
     local function build_rpath_flag()
+      local function _norm_rpath_dir(d)
+        if S._norm_abs then return S._norm_abs(tostring(d)) end
+        return tostring(d)
+      end
       local function _tv(name)
         if t.props[name] ~= nil then return t.props[name] end
         if t._init_vars and t._init_vars[name] ~= nil then return t._init_vars[name] end
@@ -17100,7 +17104,8 @@ function repl_emit_files(srcdir, builddir)
             end
           elseif s:sub(1, 1) == "/" and (s:match("%.so$") or s:match("%.so%.") or s:find("%.so[%./]")) then
             local d = dirname(s)
-            if d ~= "" and not _implicit[d] and not d:match("^/opt/gcc") then add_ldir(d) end
+            local nd = _norm_rpath_dir(d)
+            if d ~= "" and not _implicit[nd] and not nd:match("^/opt/gcc") then add_ldir(nd) end
           end
         end
       end
@@ -17178,6 +17183,7 @@ function repl_emit_files(srcdir, builddir)
       local visited = {}
       local function add_dir(d)
         if not d or d == "" then return end
+        d = _norm_rpath_dir(d)
         if d == "/lib" or d == "/usr/lib" or d == "/lib64" or d == "/usr/lib64" or d:match("^/opt/gcc") then return end
         if not seen[d] then seen[d] = true; dirs[#dirs+1] = d end
       end
