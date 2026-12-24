@@ -12679,6 +12679,7 @@ local function parse_install_args(args)
   return rec
 end
 reg("install", function(args)
+  if cur_dir().exclude_from_all then return end
   local kind = args[1]
   if kind == "EXPORT" then
     -- install(EXPORT export_name DESTINATION dir [NAMESPACE ns] [FILE fname])
