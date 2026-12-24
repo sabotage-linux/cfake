@@ -1,7 +1,7 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-24 (RPATH, scoped imported targets, raw paths fixed; work cleaned)
+Updated: 2026-12-24 (RPATH, scoped imported targets, raw paths, recipe dates fixed)
 
 Current state
 -------------
@@ -94,15 +94,17 @@ Sweep result
     karchive      real/cfake RC=0, 0 differing
     mysql         real/cfake RC=2 same install failure, 0 differing
     neovim        real/cfake RC=2 same install failure, 0 differing
-    softethervpn  real/cfake RC=2 same install failure, 57 differing,
-                  accepted BUILD_DATE_SE/path differences, 0 rpath diffs
+    softethervpn  real/cfake RC=2 same install failure, 57 differing
+                  before the date fix (0 rpath diffs)
   Logs: /tmp/sweep-cmake/logs/{karchive,mysql,neovim,softethervpn}-diff-new.txt
+- Reproducibility reruns after the recipe date override:
+    softethervpn   real/cfake RC=2 same install failure, 107 artifacts,
+                   0 differing
+    tigervnc-viewer real/cfake RC=0, 139 artifacts, 0 differing
+  Logs: /tmp/sweep-cmake/logs/{softethervpn,tigervnc-viewer}-diff-sde.txt
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
-    softethervpn   57 objects differ in transient BUILD_DATE_SE/path
-                   differences (latest diff has 0 rpath differences)
-    tigervnc-viewer 130 objects differ in transient BUILD_TIMESTAMP
     llvm-clang601  2 link commands differ only in extra -pthread
     llvm23         43 link commands differ only in extra -pthread
 - General fixes landed this round:
@@ -148,6 +150,15 @@ Sweep result
 
 Recipe / packaging changes outside /cfake
 -----------------------------------------
+- Build-date reproducibility fixed in softethervpn and
+  tigervnc-viewer recipes: set SOURCE_DATE_EPOCH=0 on the cmake
+  invocation. CMake string(TIMESTAMP) honors SOURCE_DATE_EPOCH in
+  both real CMake and cfake, so no cfake-specific override was
+  needed. SoftEther date variables are not cache-overridable because
+  its CMakeLists unconditionally calls string(TIMESTAMP) and resets
+  local variables; TigerVNC also supports -DBUILD_TIMESTAMP.
+  Regenerated /src/build/build_softethervpn.sh and
+  /src/build/build_tigervnc-viewer.sh via butch-merge.
 - Legacy LLVM packages now install versioned config tools so their
   /bin/llvm-config symlinks cannot overwrite each other:
       /src/pkg/llvm-clang601 -> /bin/llvm6-config
@@ -215,5 +226,8 @@ Work notes (saved while answering questions)
   ef9466b, e032e70. OBS build-tree links and rpaths match real CMake;
   only 19 accepted install-copy rundir path/depfile differences remain.
 - Latest host suite is green after all edits.
+- SoftEther VPN and TigerVNC viewer build dates are now pinned with
+  SOURCE_DATE_EPOCH=0 in their recipes; both rebuilt with 0 differing
+  artifacts between real CMake and cfake.
 - /tmp/sweep-cmake work and stage directories were cleaned after
   verification; logs remain in /tmp/sweep-cmake/logs.
