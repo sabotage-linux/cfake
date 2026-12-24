@@ -870,7 +870,19 @@ local alias_map = {}
 local targets = {} -- name -> {type, sources{}, link_libs{}, includes{}, defines_pc{}, defines_pub{}, opts_pc{}, opts_pub{}, linkopts{}, props{}, dir_src, dir_bin, alias_of, imported_loc}
 local scoped_targets = {}
 local function target_visible_from(name, from_dir)
-  if targets[name] then return true end
+  local r = name
+  local seen = {}
+  while alias_map[r] and not seen[r] do seen[r] = true; r = alias_map[r] end
+  local t = targets[r]
+  if t then
+    if not t.imported or t.imported_global then return true end
+    local dirs = S._imported_dirs and S._imported_dirs[r]
+    if dirs then
+      for d in pairs(dirs) do
+        if from_dir and d and (from_dir == d or (d ~= "" and from_dir:sub(1, #d + 1) == d .. "/")) then return true end
+      end
+    end
+  end
   if alias_map[name] then return true end
   local key = from_dir .. "|" .. name
   if scoped_targets[key] then return true end
@@ -6422,30 +6434,45 @@ classify_source = function(path)
 end
 S.classify_source = classify_source
 local function parse_lib_type_and_srcs(args, start)
-  -- add_library(name [STATIC|SHARED|MODULE|OBJECT|INTERFACE|UNKNOWN] [IMPORTED|ALIAS] [EXCLUDE_FROM_ALL] srcs...)
-  local ttype = nil; local imported = false; local alias = false; local exclude = false; local srcs = {}
+  -- add_library(name [STATIC|SHARED|MODULE|OBJECT|INTERFACE|UNKNOWN] [IMPORTED|ALIAS] [GLOBAL] [EXCLUDE_FROM_ALL] srcs...)
+  local ttype = nil; local imported = false; local alias = false; local exclude = false; local global = false; local srcs = {}
   for i = start, #args do
     local a = args[i]
     if a == "STATIC" or a == "SHARED" or a == "MODULE" or a == "OBJECT" or a == "INTERFACE" or a == "UNKNOWN" then ttype = a
     elseif a == "IMPORTED" then imported = true
     elseif a == "ALIAS" then alias = true
     elseif a == "EXCLUDE_FROM_ALL" then exclude = true
-    elseif a == "GLOBAL" then
+    elseif a == "GLOBAL" then global = true
     else srcs[#srcs+1] = a end
   end
-  return ttype, imported, alias, srcs, exclude
+  return ttype, imported, alias, srcs, exclude, global
 end
 reg("add_library", function(args)
   local name = args[1]
-  local ttype, imported, alias, srcs, exclude = parse_lib_type_and_srcs(args, 2)
+  local ttype, imported, alias, srcs, exclude, global = parse_lib_type_and_srcs(args, 2)
   if alias then
     alias_map[tostring(name)] = tostring(srcs[1] or "")
     return
   end
   if imported then
+    local d = (cur_dir() and cur_dir().src) or ""
+    local existing = targets[resolve_target(name)]
+    if existing and existing.imported then
+      local r = resolve_target(name)
+      S._imported_dirs = S._imported_dirs or {}
+      S._imported_dirs[r] = S._imported_dirs[r] or {}
+      S._imported_dirs[r][d] = true
+      if global then existing.imported_global = true end
+      return existing
+    end
     local t = add_target(name, ttype or "UNKNOWN", {}, nil)
     t.imported = true
-    return
+    if global then t.imported_global = true end
+    local r = resolve_target(name)
+    S._imported_dirs = S._imported_dirs or {}
+    S._imported_dirs[r] = S._imported_dirs[r] or {}
+    S._imported_dirs[r][d] = true
+    return t
   end
   if not ttype then
     local bs = get_var("BUILD_SHARED_LIBS")
@@ -6460,18 +6487,39 @@ reg("add_library", function(args)
 end)
 reg("add_executable", function(args)
   local name = args[1]
-  local ttype = nil; local srcs = {}; local imported = false; local exclude = false
+  local ttype = nil; local srcs = {}; local imported = false; local exclude = false; local global_exec = false
   for i = 2, #args do
     local a = args[i]
     if a == "WIN32" or a == "MACOSX_BUNDLE" then
     elseif a == "IMPORTED" then imported = true
     elseif a == "EXCLUDE_FROM_ALL" then exclude = true
+    elseif a == "GLOBAL" then global_exec = true
     elseif a == "ALIAS" then alias_map[tostring(name)] = tostring(args[i+1]); return
     else srcs[#srcs+1] = a end
   end
+  if imported then
+    local d = (cur_dir() and cur_dir().src) or ""
+    local existing = targets[resolve_target(name)]
+    if existing and existing.imported then
+      local r = resolve_target(name)
+      S._imported_dirs = S._imported_dirs or {}
+      S._imported_dirs[r] = S._imported_dirs[r] or {}
+      S._imported_dirs[r][d] = true
+      if global_exec then existing.imported_global = true end
+      return existing
+    end
+  end
   local t = add_target(name, "EXECUTABLE", srcs)
   if exclude then t.props.EXCLUDE_FROM_ALL = "TRUE" end
-  if imported then t.imported = true end
+  if imported then
+    t.imported = true
+    if global_exec then t.imported_global = true end
+    local r = resolve_target(name)
+    local d = (cur_dir() and cur_dir().src) or ""
+    S._imported_dirs = S._imported_dirs or {}
+    S._imported_dirs[r] = S._imported_dirs[r] or {}
+    S._imported_dirs[r][d] = true
+  end
   for _, s in ipairs(srcs) do if classify_source(s) == "CXX" then t.lang = "CXX" end end
 end)
 reg("add_custom_target", function(args, ctx)
