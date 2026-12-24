@@ -15271,15 +15271,21 @@ function repl_emit_files(srcdir, builddir)
           search_paths[#search_paths+1] = _pp
         end
       end
+      local _autogen_dir = t.props.AUTOGEN_BUILD_DIR
+      if _autogen_dir == nil or _autogen_dir == "" then
+        _autogen_dir = t.dir_bin .. "/" .. t.name .. "_autogen"
+      elseif tostring(_autogen_dir):sub(1,1) ~= "/" then
+        _autogen_dir = REPL_BUILDDIR .. "/" .. tostring(_autogen_dir)
+      else
+        _autogen_dir = tostring(_autogen_dir)
+      end
+      t._autogen_dir = t._autogen_dir or _autogen_dir
       local seen_ui = {}
       local function _add_ui(_ui_abs)
         local _stem = stem_of(basename(_ui_abs))
-        local _out = t.dir_bin .. "/ui_" .. _stem .. ".h"
+        local _out = _autogen_dir .. "/include/ui_" .. _stem .. ".h"
         if seen_ui[_out] then return end
         seen_ui[_out] = true
-        local _has_inc = false
-        for _, _ix in ipairs(t.includes_priv or {}) do if _ix == t.dir_bin then _has_inc = true end end
-        if not _has_inc then t.includes_priv[#t.includes_priv+1] = t.dir_bin end
         local _cmd = {uic_bin, "-o", _out, _ui_abs}
         R.customs[#R.customs+1] = {kind = "output", outputs = {_out}, byproducts = {}, depends = {_ui_abs}, command = _cmd, segments = {_cmd}, dir = t._dir_rec, workdir = nil, comment = nil}
         t._autouic_out = t._autouic_out or {}
