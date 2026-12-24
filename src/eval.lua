@@ -245,7 +245,7 @@ policy_old = function(name)
   elseif n < 120 then introduced = "3.12"
   else introduced = "3.21" end
   if name == "CMP0124" then introduced = "3.21" end
-  local minv = S._min_version or "3.10"
+  local minv = S._policy_version or S._min_version or "3.10"
   local ia = {introduced:match("^(%d+)%.(%d+)")}
   local ma = {minv:match("^(%d+)%.(%d+)")}
   local iv = (tonumber(ia[1]) or 0) * 1000 + (tonumber(ia[2]) or 0)
@@ -2640,7 +2640,9 @@ reg("add_flex_bison_dependency", function(args) end)
 reg("cmake_minimum_required", function(args)
   for i, a in ipairs(args) do
     if tostring(a):upper() == "VERSION" and args[i+1] then
-      S._min_version = tostring(args[i+1]):match("^([0-9]+%.[0-9]+)")
+      local _v = tostring(args[i+1])
+      S._min_version = _v:match("^([0-9]+%.[0-9]+)")
+      S._policy_version = _v:match("%.%.%.([0-9]+%.[0-9]+)") or S._min_version
     end
   end
 end)
@@ -2666,6 +2668,7 @@ reg("cmake_policy", function(args)
     local _ver = tostring(args[2] or "")
     local _minp = _ver:match("^([0-9]+%.[0-9]+)")
     S._min_version = _minp or _ver
+    S._policy_version = _ver:match("%.%.%.([0-9]+%.[0-9]+)") or S._min_version
     local _ma = {tostring(_minp or _ver):match("^(%d+)%.(%d+)")}
     local _mv = (tonumber(_ma[1]) or 0) * 1000 + (tonumber(_ma[2]) or 0)
     if _mv < 3010 then
@@ -12168,7 +12171,18 @@ local function find_kind(args, kind)
     set_var(vv, val)
   end
   local _cached = get_var(var)
-  if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then return end
+  if _cached ~= nil and tostring(_cached) ~= "" and tostring(_cached):find("NOTFOUND") == nil then
+    -- CMP0125 NEW: find commands always return an absolute path and
+    -- normalize an existing cached/normal value on subsequent calls.
+    if not policy_old("CMP0125") then
+      local _cv = tostring(_cached)
+      if _cv:sub(1, 1) == "/" then
+        local _nc = S._norm_abs(_cv)
+        if _nc ~= _cv then _find_set(var, _nc); _scope_set(cur_scope(), var, _nc) end
+      end
+    end
+    return
+  end
   local names = {}; local paths = {}; local path_is_hint = {}; local suffixes = {}; local _no_default = false
   local i = 2; local mode = nil
 
