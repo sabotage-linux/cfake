@@ -14752,7 +14752,13 @@ function repl_emit_files(srcdir, builddir)
   -- all: line
   mw("all:")
   for _, t in ipairs(real_targets) do
-    if t.type ~= "OBJECT" and not truthy(t.props.EXCLUDE_FROM_ALL) then mw(" " .. shell_quote(target_out_rel(t))) end
+    if not truthy(t.props.EXCLUDE_FROM_ALL) then
+      if t.type == "OBJECT" then
+        mw(" " .. shell_quote(t.name))
+      else
+        mw(" " .. shell_quote(target_out_rel(t)))
+      end
+    end
   end
   -- CMake builds INTERFACE targets that own private sources in the
   -- default all target; generated sources attached this way (Qt .pc
@@ -15648,7 +15654,10 @@ function repl_emit_files(srcdir, builddir)
   -- phony rules for INTERFACE targets (add_dependencies endpoints): depend on their DEPENDS_ON deps
   for _, _iname in ipairs(R.target_order or {}) do
     local t = targets[resolve_target(_iname)]
-    if t and t.type == "INTERFACE" and not t.name:find(":", 1, true) and not t.name:find("%%", 1, true) then
+    if t and t.type == "OBJECT" and not t.name:find(":", 1, true) and not t.name:find("%%", 1, true) then
+      mw(t.name .. ": $(" .. t.name .. "_OBJS)\n")
+      mw(".PHONY: " .. t.name .. "\n\n")
+    elseif t and t.type == "INTERFACE" and not t.name:find(":", 1, true) and not t.name:find("%%", 1, true) then
       local _srcdeps = {}
       for _, _s in ipairs(t.sources or {}) do
         local _ss = tostring(_s)
@@ -17203,11 +17212,25 @@ function repl_emit_files(srcdir, builddir)
       for _, tn in ipairs(rec.targets or {}) do
         local t = targets[resolve_target(tn)]
         if t then
+          local mode = "644"
+          if rec.permissions then mode = perms_str(rec, mode) end
+          if t.type == "OBJECT" then
+            local odest = (rec.OBJECTS ~= nil and rec.OBJECTS ~= "" and rec.OBJECTS) or rec.destination or adest
+            local _cfg = gv("CMAKE_BUILD_TYPE") or ""
+            local _objsub = (_cfg ~= "" and ("objects-" .. _cfg) or "objects") .. "/" .. t.name
+            local _marker = "CMakeFiles/" .. t.name .. ".dir/"
+            for _, _ob in ipairs(t._objs or {}) do
+              local _obs = tostring(_ob)
+              local _pos = _obs:find(_marker, 1, true)
+              local _relobj = _pos and _obs:sub(_pos + #_marker) or basename(_obs)
+              local _dst = dest_for(odest) .. "/" .. _objsub .. "/" .. _relobj
+              iw("\t$(Q)install -D -m " .. mode .. " " .. shell_quote(_obs) .. " " .. shell_quote(_dst) .. "\n")
+            end
+          else
           local fname = target_filename(t)
           local is_lib = (t.type ~= "EXECUTABLE")
           local d = is_lib and (t.type == "STATIC" and adest or ldest) or rdest
-          local mode = (t.type == "EXECUTABLE") and "755" or "644"
-          if rec.permissions then mode = perms_str(rec, mode) end
+          if t.type == "EXECUTABLE" then mode = "755" end
           local srcf = target_out_rel(t)
           iw("\t$(Q)install -D -m " .. mode .. " " .. srcf .. " " .. dest_for(d) .. "/" .. fname .. "\n")
           if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
@@ -17218,6 +17241,7 @@ function repl_emit_files(srcdir, builddir)
                 iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so." .. t.props.SOVERSION .. "\n")
               end
             end
+          end
           end
           if rec.INCLUDES_DEST then
             for _, h in ipairs(t.sources or {}) do
