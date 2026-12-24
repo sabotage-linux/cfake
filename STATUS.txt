@@ -6,6 +6,9 @@ Updated: 2026-12-24 (Qt6 real/cfake sweeps pass; install diffs being closed)
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
+    7021512 eval: mark custom command outputs GENERATED
+    184b487 eval: skip config export file for interface-only exports
+    6fdcffc eval: protect escaped refs and expand install(CODE) genex
     bb40ef1 eval: translate install(CODE) links and script variables
     9f7e952 eval: resolve target file and linker generator expressions
     ec23f33 eval: apply install(DIRECTORY) matching patterns
@@ -55,14 +58,14 @@ Sweep result
   extra -pthread links, rpath ordering, archive member order,
   config-test object binary sizes, and build-path-derived AUTOGEN /
   QT_TESTCASE_SOURCEDIR paths.
-  Installed-tree comparison found cfake install differences: target
-  headers over-installed via INCLUDES DESTINATION, unfiltered
+  Installed-tree comparison now matches the real CMake stage exactly:
+  10788 entries in both, 0 missing, 0 extra. General fixes landed for
+  target headers over-installed via INCLUDES DESTINATION, unfiltered
   install(DIRECTORY) files, EXCLUDE_FROM_ALL subdirectory installs,
   wrong .prl target-file genexes, missing versioned tool hard-links
-  and two generated private headers. General fixes for the first five
-  are landed (a4c8891, 3df29bf, ec23f33, 9f7e952, bb40ef1); a clean
-  cfake Qt6 sweep is being rerun to verify, and the generated private
-  headers remain to be tracked down.
+  via install(CODE), escaped $ENV{DESTDIR}/genex install scripts,
+  interface-only export config files, and generated private headers
+  (custom command outputs marked GENERATED).
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
@@ -84,7 +87,13 @@ Sweep result
     * Qt6 support landed: cache reload scope fix, empty install FILES
       skip, OBJECT library install/all phases, syncqt staging dirs and
       lrelease -qm output in fakecc tool stub, and per-config
-      <export>-<config>.cmake install files.
+      <export>-<config>.cmake install files only for exports with
+      non-interface targets.
+    * install(CODE) translates file(CREATE_LINK/MAKE_DIRECTORY/CHMOD),
+      string(PREPEND/APPEND) and DESTDIR, with escaped variable refs
+      protected and generator expressions expanded at configure time.
+    * custom command OUTPUT files are marked GENERATED like CMake, so
+      generated headers in the build tree are collected for install.
 
 Recipe / packaging changes outside /cfake
 -----------------------------------------
