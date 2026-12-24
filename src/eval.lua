@@ -8576,10 +8576,32 @@ local function parse_file(path)
               elseif e == "r" then parts[#parts+1] = "\r"
               elseif e == ";" then parts[#parts+1] = "\\;"
               elseif e == "$" then parts[#parts+1] = "\002"
-              elseif e == "{" and #parts > 0 and parts[#parts]:sub(-1) == "$" then
-                -- CMake's "$\{" idiom protects a literal "${" from expansion.
-                parts[#parts] = parts[#parts]:sub(1, -2) .. "\002"
-                parts[#parts+1] = "{"
+              elseif e == "{" then
+                -- Escaped dollar-brace (including ENV brace) must stay
+                -- literal in this expansion pass.
+                local _found = false
+                for _pi = #parts, 1, -1 do
+                  local _pv = parts[_pi]
+                  if type(_pv) ~= "string" then break end
+                  local _j = #_pv
+                  local _dollar_at = nil
+                  while _j >= 1 do
+                    local _pc = _pv:sub(_j, _j)
+                    if _pc == "$" then _dollar_at = _j; break
+                    elseif not _pc:match("[%w_]") then break end
+                    _j = _j - 1
+                  end
+                  if _dollar_at then
+                    parts[_pi] = _pv:sub(1, _dollar_at - 1) .. "\002" .. _pv:sub(_dollar_at + 1)
+                    _found = true
+                    break
+                  elseif _j >= 1 then break end
+                end
+                if _found then
+                  parts[#parts+1] = "{"
+                else
+                  parts[#parts+1] = e
+                end
               else parts[#parts+1] = e end
               p2 = p2 + 1
             else parts[#parts+1] = qc; p2 = p2 + 1 end
@@ -8616,10 +8638,32 @@ local function parse_file(path)
               elseif e == "(" then parts[#parts+1] = "("
               elseif e == ")" then parts[#parts+1] = ")"
               elseif e == "$" then parts[#parts+1] = "\002"
-              elseif e == "{" and #parts > 0 and parts[#parts]:sub(-1) == "$" then
-                -- CMake's "$\{" idiom protects a literal "${" from expansion.
-                parts[#parts] = parts[#parts]:sub(1, -2) .. "\002"
-                parts[#parts+1] = "{"
+              elseif e == "{" then
+                -- Escaped dollar-brace (including ENV brace) must stay
+                -- literal in this expansion pass.
+                local _found = false
+                for _pi = #parts, 1, -1 do
+                  local _pv = parts[_pi]
+                  if type(_pv) ~= "string" then break end
+                  local _j = #_pv
+                  local _dollar_at = nil
+                  while _j >= 1 do
+                    local _pc = _pv:sub(_j, _j)
+                    if _pc == "$" then _dollar_at = _j; break
+                    elseif not _pc:match("[%w_]") then break end
+                    _j = _j - 1
+                  end
+                  if _dollar_at then
+                    parts[_pi] = _pv:sub(1, _dollar_at - 1) .. "\002" .. _pv:sub(_dollar_at + 1)
+                    _found = true
+                    break
+                  elseif _j >= 1 then break end
+                end
+                if _found then
+                  parts[#parts+1] = "{"
+                else
+                  parts[#parts+1] = e
+                end
               else parts[#parts+1] = e end
               p2 = p2 + 1
             elseif cc == '"' then
@@ -17437,7 +17481,7 @@ function repl_emit_files(srcdir, builddir)
         end
       end
     elseif rec.kind == "CODE" then
-      local code = tostring(rec.code or "")
+      local code = expand_genex_in_string(tostring(rec.code or ""), nil)
       -- common pattern: copy_if_not_exists("src" "dst")
       local s, dst = code:match('copy_if_not_exists%s*%(%s*"([^"]+)"%s*"([^"]+)"%s*%)')
       if s then
