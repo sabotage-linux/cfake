@@ -14443,8 +14443,20 @@ local function link_closure(t, seen_targets, out, outdirs)
       end
       end
     elseif lt and lt.imported then
-      if not seen_targets.__imported_seen then seen_targets.__imported_seen = {} end
-      emit_imported_links(lt, lo, out, seen_targets.__imported_seen)
+      -- CMake appends an imported INTERFACE library link interface
+      -- after the consumer direct libraries; the wrapper position in
+      -- target_link_libraries does not place Qt5 libs there.
+      if (lt.type == "INTERFACE" or lt.type == "INTERFACE_LIBRARY")
+         and tostring(lt.props.IMPORTED_LOCATION or "") == ""
+         and tostring(lt.props.IMPORTED_LOCATION_RELEASE or "") == ""
+         and tostring(lt.props.IMPORTED_LIBNAME or "") == ""
+         and tostring(lt.props.INTERFACE_PKGCONFIG_MODULE or lt.props.CFAKE_PKGCONFIG_MODULE or "") == "" then
+        if not seen_targets.__deferred_imports then seen_targets.__deferred_imports = {} end
+        seen_targets.__deferred_imports[#seen_targets.__deferred_imports+1] = {lt=lt, lo=lo}
+      else
+        if not seen_targets.__imported_seen then seen_targets.__imported_seen = {} end
+        emit_imported_links(lt, lo, out, seen_targets.__imported_seen)
+      end
     else
       local e = expand_all(lo, t.name)
       if e ~= "" then
@@ -14492,6 +14504,12 @@ local function link_closure(t, seen_targets, out, outdirs)
     -- repeats above (dolphin: -llzo2 after the final libcore).
     -- Emit each distinct plain flag once at the very end.
     for _, _pf in ipairs(seen_targets.__plain_flags or {}) do out[#out+1] = _pf end
+  end
+  if _is_top_entry and seen_targets.__deferred_imports then
+    if not seen_targets.__imported_seen then seen_targets.__imported_seen = {} end
+    for _, _di in ipairs(seen_targets.__deferred_imports) do
+      emit_imported_links(_di.lt, _di.lo, out, seen_targets.__imported_seen)
+    end
   end
   return out
 end
