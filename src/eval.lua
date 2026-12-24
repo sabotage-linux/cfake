@@ -12641,8 +12641,20 @@ local function parse_install_args(args)
     elseif a == "NAMELINK_ONLY" or a == "NAMELINK_SKIP" then i = i + 1
     elseif a == "USE_SOURCE_PERMISSIONS" then rec.use_source_permissions = true; i = i + 1
     elseif a == "FILES_MATCHING" then rec.files_matching = true; i = i + 1
-    elseif a == "PATTERN" then rec.patterns = rec.patterns or {}; rec.patterns[#rec.patterns+1] = args[i+1]; i = i + 2
-    elseif a == "PATTERN_EXCLUDE" then i = i + 2
+    elseif a == "PATTERN" then
+      rec.patterns = rec.patterns or {}
+      local _excl = args[i+2] == "EXCLUDE"
+      rec.patterns[#rec.patterns+1] = {kind = "PATTERN", pat = args[i+1] or "", exclude = _excl}
+      if _excl then i = i + 3 else i = i + 2 end
+    elseif a == "PATTERN_EXCLUDE" then
+      rec.patterns = rec.patterns or {}
+      rec.patterns[#rec.patterns+1] = {kind = "PATTERN", pat = args[i+1] or "", exclude = true}
+      i = i + 2
+    elseif a == "REGEX" then
+      rec.patterns = rec.patterns or {}
+      local _excl = args[i+2] == "EXCLUDE"
+      rec.patterns[#rec.patterns+1] = {kind = "REGEX", pat = args[i+1] or "", exclude = _excl}
+      if _excl then i = i + 3 else i = i + 2 end
     elseif a == "CODE" then rec.code = args[i+1]; i = i + 2
     elseif a == "SCRIPT" then rec.script = args[i+1]; i = i + 2
     elseif a == "TYPE" then rec.type = args[i+1]; i = i + 2
@@ -17314,8 +17326,62 @@ function repl_emit_files(srcdir, builddir)
         local trailing = dd:sub(-1) == "/"
         local base = basename(dd:gsub("/+$", ""))
         local targetdir = trailing and dest_for(dest) or (dest_for(dest) .. "/" .. base)
-        iw("\t$(Q)mkdir -p " .. targetdir .. "\n")
-        iw("\t$(Q)cp -a " .. shell_quote(srcd) .. "/. " .. targetdir .. "/\n")
+        local _pats = rec.patterns or {}
+        if #_pats == 0 and not rec.files_matching then
+          iw("\t$(Q)mkdir -p " .. targetdir .. "\n")
+          iw("\t$(Q)cp -a " .. shell_quote(srcd) .. "/. " .. targetdir .. "/\n")
+        else
+          local _exc_p, _exc_r, _inc_p, _inc_r = {}, {}, {}, {}
+          for _, _p in ipairs(_pats) do
+            local _pp, _pk, _pe
+            if type(_p) == "table" then _pp = _p.pat; _pk = _p.kind or "PATTERN"; _pe = _p.exclude
+            else _pp = _p; _pk = "PATTERN"; _pe = false end
+            _pp = tostring(_pp or "")
+            if _pp ~= "" then
+              if _pk == "REGEX" then
+                if _pe then _exc_r[#_exc_r+1] = _pp else _inc_r[#_inc_r+1] = _pp end
+              else
+                local _cv = _pp:gsub("([^%w_%.%-%*%?%[%]/])", "\\%1"):gsub("%$", "$$$$")
+                if _pe then _exc_p[#_exc_p+1] = _cv else _inc_p[#_inc_p+1] = _cv end
+              end
+            end
+          end
+          local function _dq(x)
+            x = tostring(x):gsub("\\", "\\\\"):gsub("\"", "\\\"")
+            return "\"" .. x .. "\""
+          end
+          local _src_dq = _dq(srcd)
+          local _dst_dq = _dq(targetdir)
+          local _sh = { "mkdir -p " .. targetdir .. " && ",
+            "(cd " .. shell_quote(srcd) .. " && find . \\( -type d -o -type f -o -type l \\) -print) | while IFS= read -r _cf_f; do ",
+            "[ \"$$_cf_f\" = \".\" ] && continue; ",
+            "_cf_r=$${_cf_f#./}; _cf_n=$${_cf_r##*/}; " }
+          if #_exc_p > 0 or #_exc_r > 0 then
+            _sh[#_sh+1] = "_cf_skip=; "
+            if #_exc_p > 0 then
+              local _cases = {}
+              for _, _p in ipairs(_exc_p) do _cases[#_cases+1] = "*/" .. _p .. "/*" end
+              _sh[#_sh+1] = "case \"/$$_cf_r/\" in " .. table.concat(_cases, "|") .. ") _cf_skip=1;; esac; "
+            end
+            for _, _r in ipairs(_exc_r) do
+              _sh[#_sh+1] = "printf %s \"/$$_cf_r/\" | grep -Eq -- " .. shell_quote(_r):gsub("%$", "$$$$") .. " && _cf_skip=1; "
+            end
+            _sh[#_sh+1] = "[ -n \"$$_cf_skip\" ] && continue; "
+          end
+          _sh[#_sh+1] = "if [ ! -L " .. _src_dq .. "/$$_cf_r ] && [ -d " .. _src_dq .. "/$$_cf_r ]; then mkdir -p " .. _dst_dq .. "/$$_cf_r && continue; fi; "
+          if rec.files_matching and (#_inc_p > 0 or #_inc_r > 0) then
+            _sh[#_sh+1] = "_cf_ok=; "
+            if #_inc_p > 0 then
+              _sh[#_sh+1] = "case \"$$_cf_n\" in " .. table.concat(_inc_p, "|") .. ") _cf_ok=1;; esac; "
+            end
+            for _, _r in ipairs(_inc_r) do
+              _sh[#_sh+1] = "[ -n \"$$_cf_ok\" ] || { printf %s \"$$_cf_n\" | grep -Eq -- " .. shell_quote(_r):gsub("%$", "$$$$") .. " && _cf_ok=1; }; "
+            end
+            _sh[#_sh+1] = "[ -n \"$$_cf_ok\" ] || continue; "
+          end
+          _sh[#_sh+1] = "mkdir -p " .. _dst_dq .. "/$$(dirname \"$$_cf_r\") && cp -a " .. _src_dq .. "/$$_cf_r " .. _dst_dq .. "/$$_cf_r || exit 1; done"
+          iw("\t$(Q)" .. table.concat(_sh) .. "\n")
+        end
       end
     elseif rec.kind == "CODE" then
       local code = expand_all(tostring(rec.code or ""), nil)
