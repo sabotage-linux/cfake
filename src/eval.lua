@@ -17243,14 +17243,6 @@ function repl_emit_files(srcdir, builddir)
             end
           end
           end
-          if rec.INCLUDES_DEST then
-            for _, h in ipairs(t.sources or {}) do
-              if classify_source(h) == "HEADER" then
-                local hp = h:sub(1,1) == "/" and h or (t.dir_src .. "/" .. h)
-                if file_exists(hp) then iw("\t$(Q)install -D -m 644 " .. hp .. " " .. dest_for(rec.INCLUDES_DEST) .. "/" .. basename(hp) .. "\n") end
-              end
-            end
-          end
           if rec.PUBLIC_HEADER ~= nil then
             local _phdest = rec.PUBLIC_HEADER
             if _phdest == "" then _phdest = gv("CMAKE_INSTALL_INCLUDEDIR") or "include" end
