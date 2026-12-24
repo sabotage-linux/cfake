@@ -1,7 +1,7 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-24 (RPATH, scoped imported targets, raw paths, recipe dates fixed)
+Updated: 2026-12-24 (Qt5 sweep fixed; fakecc sweep harness documented)
 
 Current state
 -------------
@@ -150,6 +150,11 @@ Sweep result
 
 Recipe / packaging changes outside /cfake
 -----------------------------------------
+- qt5 recipe (commit 06d260d1) substitutes the configured CC/CXX into
+  qtbase/mkspecs/common/g++-base.conf so Qt's bootstrap qmake and
+  generated build use the configured compiler instead of hardcoded
+  gcc/g++. Regenerated /src/build/build_qt5.sh via butch-merge.
+-----------------------------------------
 - Build-date reproducibility fixed in softethervpn and
   tigervnc-viewer recipes: set SOURCE_DATE_EPOCH=0 on the cmake
   invocation. CMake string(TIMESTAMP) honors SOURCE_DATE_EPOCH in
@@ -182,13 +187,18 @@ Recipe / packaging changes outside /cfake
 
 Blocked / environment notes
 ---------------------------
-- qt5: tarball supplied. Qt5 configure bootstraps qmake with host g++
-  despite harness CC/CXX environment (Qt qmake spec selects gcc/g++ and
-  ignores QMAKE_CXX from environment during bootstrap). The run was
-  stopped rather than compiling Qt5 with the real host compiler inside
-  the fakecc sweep; cfake-mode comparison remains blocked by this
-  bootstrap-tool requirement. A temporary QMAKE_CC/QMAKE_CXX recipe
-  experiment was reverted.
+- qt5: resolved. Recipe uses configured CC/CXX in the qmake mkspec;
+  sweep make wrappers unset FAKE_CC for Qt bootstrap qmake,
+  config.tests and CMake probes so host tools/probes run for real;
+  fakecc's linked-tool stub now creates qvkgen outputs. Both real CMake
+  and cfake complete configure, build and full install (RC=0). Build
+  tree comparison: 5329 artifacts in both, 0 missing, 0 extra, 133
+  differing - all accepted categories (31 config-test object binary
+  sizes, 91 real-built bootstrap qmake objects differing only by
+  debug/build-path bytes, 11 QT_TESTCASE_BUILDDIR path flags). Logs:
+  qt5-real.log, qt5-cfake.log, qt5-diff-full.txt. The diff needed
+  --map because the real tree was moved to /dev/shm after Btrfs
+  metadata exhaustion with two large trees on the root filesystem.
 - qt6: resolved. Both real CMake and cfake complete build and install
   with RC=0; build-tree artifact diff has no missing/extra files and
   only accepted differences. Logs: qt6-real.log, qt6-cfake.log.
@@ -216,9 +226,15 @@ Accepted tooling notes
 - Real make:  /opt/make/bin/make
 - Use /cfake/cfake explicitly in manual tests (PATH cfake resolves to
   old /opt/cfake/bin/cfake).
-- Harness cmake wrappers unset FAKE_CC before exec and append
-  -DCMAKE_SKIP_INSTALL_RPATH=ON for configure; make wrappers export
-  FAKE_CC=1 outside CMakeScratch/CMakeTmp and skip it inside cmake.
+- Sweep harness now lives in /cfake/tools/sweep (run-one.sh,
+  run-all.sh, bin-real/ and bin-cfake/ wrappers, cmake-pkgs.txt).
+  Method and fakecc/fake-tree-diff usage are documented in AGENTS.md.
+  cmake wrappers unset FAKE_CC and set SWEEP_INSIDE_CMAKE=1 for CMake
+  configure probes, and append -DCMAKE_SKIP_INSTALL_RPATH=ON; make
+  wrappers set FAKE_CC=1 for target builds but unset it inside CMake,
+  in Qt configure bootstrap makefiles, and under */config.tests/*.
+  Linked-tool stubs touch output args and have Qt rules for syncqt,
+  qlalr and qvkgen.
 
 Work notes (saved while answering questions)
 --------------------------------------------
@@ -231,3 +247,5 @@ Work notes (saved while answering questions)
   artifacts between real CMake and cfake.
 - /tmp/sweep-cmake work and stage directories were cleaned after
   verification; logs remain in /tmp/sweep-cmake/logs.
+- Qt5 unblocked and verified in both modes; host suite green after
+  fakecc qvkgen stub, harness and AGENTS.md additions.
