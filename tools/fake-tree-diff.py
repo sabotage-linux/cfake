@@ -394,7 +394,7 @@ def expand_response_files(argv, root, cwd_rel, depth=0):
             try:
                 with open(ap, "r", encoding="utf-8", errors="replace") as f:
                     data = f.read(16 * 1024 * 1024)
-            except OSError:
+            except (OSError, ValueError):
                 out.append(tok)
                 continue
             toks = _split_response_text(data)
@@ -686,7 +686,7 @@ def scan_tree(root, mappings):
                 continue
             if name.endswith(".o") and not magic.startswith(b"#!/"):
                 line = read_first_line(fp)
-                if line and (line.startswith("/") or "fake" in line or "/" in line):
+                if line and "\x00" not in line and (line.startswith("/") or "fake" in line or "/" in line):
                     artifacts[rel] = {"kind": "object", "raw": line}
                     continue
                 artifacts[rel] = {"kind": "binary_or_empty", "size": st.st_size}
