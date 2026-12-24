@@ -1,20 +1,22 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-23 (supplied-tarball sweep continued; blockers reduced)
+Updated: 2026-12-24 (Qt6 real/cfake sweeps pass; install diffs being closed)
 
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
-    e4235ad eval: omit excluded targets from all-phase stamps
-    bb2c408 eval: cache deferred check futures globally
-    2357224 eval: enable ASM languages declared by project
-    7258849 tools: infer deep response-file cwds and normalize rpath paths
-    0763135 eval: cache check_* probe results globally
-    9e617e3 eval: parse try_run keyword arguments and output variables
-    d3dd90a eval: preserve dollar signs in emitted rpath flags
-    b7e0edf eval: honor CMAKE_DISABLE_PRECOMPILE_HEADERS when emitting PCH flags
-    (earlier sweep fixes through 918ca5d)
+    2b0c3cc eval: emit config-specific export files on install
+    87c6d21 fakecc: honor lrelease -qm output flag in tool stub
+    712ab44 fakecc: create syncqt staging directories in tool stub
+    6463c5e eval: install OBJECT library objects under objects dirs
+    36d36bb eval: skip empty files in install FILES
+    675b48a eval: keep reloaded cache vars out of root scope
+    3224df0 eval: keep config.mak reload from leaking scope state
+    e06cbcc eval: emit Qt install MODULE and OBJECT artifacts
+    04a4cdf eval: accept Qt syncqt options in fakecc tool stub
+    a16a7bb eval: support Qt configure options and targets
+    (earlier sweep fixes through e4235ad)
 - /cfake/cfake is rebuilt with -O3 and static linking; host suite
   still has only the documented baseline failures:
   custom-args dl-libs find-xcb-cursor install-relative.
@@ -41,6 +43,17 @@ Sweep result
                    461 artifacts, 0 differing
   LLVM ASM .S objects now use ASM flags instead of CFLAGS, and
   check_linker_flag results survive helper function scope.
+- Qt6: both real CMake and cfake sweeps pass cleanly (RC=0):
+  configure, build and full install. Build-tree comparison with
+  /cfake/tools/fake-tree-diff.py sees 4635 artifacts in both trees,
+  0 missing, 0 extra. Differences are accepted categories only:
+  extra -pthread links, rpath ordering, archive member order,
+  config-test object binary sizes, and build-path-derived AUTOGEN /
+  QT_TESTCASE_SOURCEDIR paths.
+  Installed-tree comparison found remaining cfake install differences:
+  over-installed target headers / install(DIRECTORY) unfiltered files,
+  missing versioned tool hard-links and .prl files, and two generated
+  private headers. General fixes are being landed next.
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
@@ -59,6 +72,10 @@ Sweep result
       files, colon rpath lists and $ORIGIN relative artifact dirs.
     * EXCLUDE_FROM_ALL targets no longer contribute POST_* phase stamps
       to the default all target.
+    * Qt6 support landed: cache reload scope fix, empty install FILES
+      skip, OBJECT library install/all phases, syncqt staging dirs and
+      lrelease -qm output in fakecc tool stub, and per-config
+      <export>-<config>.cmake install files.
 
 Recipe / packaging changes outside /cfake
 -----------------------------------------
@@ -92,11 +109,9 @@ Blocked / environment notes
   the fakecc sweep; cfake-mode comparison remains blocked by this
   bootstrap-tool requirement. A temporary QMAKE_CC/QMAKE_CXX recipe
   experiment was reverted.
-- qt6: tarball supplied. Both real CMake and cfake fail at the same
-  qtbase configure test in QtBaseConfigureTests.cmake:
-  "Failed to extract architecture data from file."
-  The architecture_test executable is a fakecc linked-tool stub and
-  produces no stdout for the probe. Logs: qt6-real.log, qt6-cfake.log.
+- qt6: resolved. Both real CMake and cfake complete build and install
+  with RC=0; build-tree artifact diff has no missing/extra files and
+  only accepted differences. Logs: qt6-real.log, qt6-cfake.log.
 - webkitgtk2: cfake completes full build; real CMake aborts early at
   offlineasm because fake LLIntOffsetsExtractor emits no magic values.
 - obs-studio: cfake RC=0; real fails at RPATH_CHANGE on fake link stub.
@@ -114,5 +129,6 @@ Accepted tooling notes
 - Real make:  /opt/make/bin/make
 - Use /cfake/cfake explicitly in manual tests (PATH cfake resolves to
   old /opt/cfake/bin/cfake).
-- Harness cmake wrappers unset FAKE_CC before exec; make wrappers export
-  FAKE_CC=1 outside CMakeScratch/CMakeTmp.
+- Harness cmake wrappers unset FAKE_CC before exec and append
+  -DCMAKE_SKIP_INSTALL_RPATH=ON for configure; make wrappers export
+  FAKE_CC=1 outside CMakeScratch/CMakeTmp and skip it inside cmake.
