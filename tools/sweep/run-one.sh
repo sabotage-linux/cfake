@@ -43,7 +43,7 @@ export CC=/cfake/tools/fakecc CXX=/cfake/tools/fake++ HOSTCC=/cfake/tools/fakecc
 export butch_staging_dir="$stage"
 export butch_do_compress_manpages=false butch_do_delete_libtool_archives=false butch_do_separate_debug_info=false
 unset FAKE_CC
-timeout "${SWEEP_TIMEOUT:-240}" sh "$bs" > "$logs/${pkg}-${mode}.log" 2>&1
+timeout "${SWEEP_TIMEOUT:-240}" sh "$bs" < /dev/null > "$logs/${pkg}-${mode}.log" 2>&1
 rc=$?
 echo "$mode RC=$rc"
 exit $rc
