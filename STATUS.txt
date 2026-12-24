@@ -6,6 +6,12 @@ Updated: 2026-12-24 (Qt6 final; OBS trees match; remaining flag diffs)
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
+    7e48a3c tests: match current FindXCB diagnostic output
+    92019be tests: use configured cfake path in baseline tests
+    9fd5253 modules: find renamed rcc4 tool in FindQt4
+    da44a67 tests: assert imported targets are directory scoped
+    48908eb eval: default imported target visibility to creating directory
+    3b68ec5 eval: chain secondary custom-command outputs to primary rule
     121def7 eval: generate AUTORCC resources for target qrc sources
     723ee1f eval: emit AUTOUIC headers under autogen include
     2b65d02 eval: normalize rpath dirs before implicit filtering
@@ -31,8 +37,10 @@ Current state
     a16a7bb eval: support Qt configure options and targets
     (earlier sweep fixes through e4235ad)
 - /cfake/cfake is rebuilt with -O3 and static linking; host suite
-  still has only the documented baseline failures:
-  custom-args dl-libs find-xcb-cursor install-relative.
+  is green (all tests pass). Previous baseline failures were fixed:
+  custom-args needed FindQt4 rcc4 lookup, dl-libs and install-relative
+  had stale hardcoded paths, and find-xcb-cursor checked an old
+  diagnostic string.
 
 Sweep result
 ------------
