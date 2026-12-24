@@ -12713,6 +12713,7 @@ local function parse_install_args(args)
   elseif kind == "DIRECTORY" then rec.directories = {}; mode = "DIRECTORY" end
   local i = 2
   local cur_list = nil
+  local section = nil
   if kind == "CODE" then rec.code = args[2]; i = 3
   elseif kind == "SCRIPT" then rec.script = args[2]; i = 3 end
   while i <= #args do
@@ -12725,6 +12726,7 @@ local function parse_install_args(args)
     elseif a == "EXPORT" then rec.export = args[i+1]; i = i + 2
     elseif a == "ARCHIVE" or a == "LIBRARY" or a == "RUNTIME" or a == "OBJECTS" or a == "FRAMEWORK" or a == "BUNDLE" or a == "PUBLIC_HEADER" or a == "PRIVATE_HEADER" or a == "RESOURCE" or a == "INCLUDES" then
       local destkey = a
+      if kind == "TARGETS" and a ~= "INCLUDES" then section = a else section = nil end
       if args[i+1] == "DESTINATION" then
         if a == "INCLUDES" then rec.INCLUDES_DEST = args[i+2] or "include"
         else rec[a] = args[i+2] or ""
@@ -12741,8 +12743,14 @@ local function parse_install_args(args)
       i = i + 1
       while i <= #args and args[i]:match("^[A-Z_]+$") and args[i] ~= "DESTINATION" and args[i] ~= "FILES" do rec.permissions[#rec.permissions+1] = args[i]; i = i + 1 end
     elseif a == "CONFIGURATIONS" then i = i + 2
-    elseif a == "COMPONENT" then rec.component = args[i+1]; i = i + 2
-    elseif a == "NAMELINK_COMPONENT" then i = i + 2
+    elseif a == "COMPONENT" then
+      local c = args[i+1]
+      rec.component = c
+      if kind == "TARGETS" and section then rec[section .. "_COMPONENT"] = c end
+      i = i + 2
+    elseif a == "NAMELINK_COMPONENT" then
+      rec.NAMELINK_COMPONENT = args[i+1]
+      i = i + 2
     elseif a == "NAMELINK_ONLY" or a == "NAMELINK_SKIP" then i = i + 1
     elseif a == "USE_SOURCE_PERMISSIONS" then rec.use_source_permissions = true; i = i + 1
     elseif a == "FILES_MATCHING" then rec.files_matching = true; i = i + 1
@@ -13188,8 +13196,11 @@ function repl_main(srcdir, builddir, tc)
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or ""
   local function setdir(name, rel)
     if get_var("CMAKE_INSTALL_" .. name) == nil then
-      local v = (prefix == "" and ("/" .. rel) or (prefix .. "/" .. rel))
-      -- for empty prefix, relative should stay without leading? sabotage: prefix="" -> /lib etc. Keep leading slash form; emitter strips.
+      -- Real GNUInstallDirs moves the standard hierarchy under usr/ when
+      -- the prefix is /; etc, var and var/run stay at the root.
+      if prefix == "/" and not (name == "SYSCONFDIR" or name == "LOCALSTATEDIR" or name == "RUNSTATEDIR") then
+        rel = "usr/" .. rel
+      end
       set_var("CMAKE_INSTALL_" .. name, rel)
       set_var("CMAKE_INSTALL_FULL_" .. name, (prefix == "/" and ("/" .. rel)) or (prefix .. "/" .. rel))
     end
@@ -13198,11 +13209,13 @@ function repl_main(srcdir, builddir, tc)
   setdir("INCLUDEDIR", "include"); setdir("LIBDIR", "lib"); setdir("MANDIR", "share/man")
   setdir("DOCDIR", "share/doc"); setdir("SYSCONFDIR", get_var("CMAKE_INSTALL_SYSCONFDIR") or "etc")
   setdir("DATAROOTDIR", "share"); setdir("DATADIR", "share"); setdir("LOCALSTATEDIR", "var")
+  setdir("RUNSTATEDIR", "var/run"); setdir("SHAREDSTATEDIR", "com"); setdir("LOCALEDIR", "share/locale")
   if get_var("CMAKE_INSTALL_FULL_SYSCONFDIR") == nil then set_var("CMAKE_INSTALL_FULL_SYSCONFDIR", (prefix == "/" and ("/etc")) or (prefix .. "/etc")) end
   if get_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_LOCALSTATEDIR", (prefix == "/" and ("/var")) or (prefix .. "/var")) end
-  if get_var("CMAKE_INSTALL_FULL_DATAROOTDIR") == nil then set_var("CMAKE_INSTALL_FULL_DATAROOTDIR", (prefix == "/" and ("/share")) or (prefix .. "/share")) end
-  if get_var("CMAKE_INSTALL_FULL_DATADIR") == nil then set_var("CMAKE_INSTALL_FULL_DATADIR", (prefix == "/" and ("/share")) or (prefix .. "/share")) end
-  if get_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR", (prefix == "/" and ("/com")) or (prefix .. "/com")) end
+  if get_var("CMAKE_INSTALL_FULL_RUNSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_RUNSTATEDIR", (prefix == "/" and ("/var/run")) or (prefix .. "/var/run")) end
+  if get_var("CMAKE_INSTALL_FULL_DATAROOTDIR") == nil then set_var("CMAKE_INSTALL_FULL_DATAROOTDIR", (prefix == "/" and ("/usr/share")) or (prefix .. "/share")) end
+  if get_var("CMAKE_INSTALL_FULL_DATADIR") == nil then set_var("CMAKE_INSTALL_FULL_DATADIR", (prefix == "/" and ("/usr/share")) or (prefix .. "/share")) end
+  if get_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR") == nil then set_var("CMAKE_INSTALL_FULL_SHAREDSTATEDIR", (prefix == "/" and ("/usr/com")) or (prefix .. "/com")) end
   if get_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR") == nil then set_var("CMAKE_INSTALL_FULL_OLDINCLUDEDIR", "/usr/include") end
   -- module path defaults
   local mp = get_var("CMAKE_MODULE_PATH") or ""
@@ -17345,12 +17358,15 @@ function repl_emit_files(srcdir, builddir)
         if rec.LIBRARY == nil or rec.LIBRARY == "" then ldest = rec.destination end
         if rec.RUNTIME == nil or rec.RUNTIME == "" then rdest = rec.destination end
       end
+      local function _tcomp(v) if v ~= nil then return v end return rec.component end
       for _, tn in ipairs(rec.targets or {}) do
         local t = targets[resolve_target(tn)]
         if t then
           local mode = "644"
           if rec.permissions then mode = perms_str(rec, mode) end
+          _inst_comp = rec.component
           if t.type == "OBJECT" then
+            _inst_comp = _tcomp(rec.OBJECTS_COMPONENT)
             local odest = (rec.OBJECTS ~= nil and rec.OBJECTS ~= "" and rec.OBJECTS) or rec.destination or adest
             local _cfg = gv("CMAKE_BUILD_TYPE") or ""
             local _objsub = (_cfg ~= "" and ("objects-" .. _cfg) or "objects") .. "/" .. t.name
@@ -17368,18 +17384,28 @@ function repl_emit_files(srcdir, builddir)
           local d = is_lib and (t.type == "STATIC" and adest or ldest) or rdest
           if t.type == "EXECUTABLE" then mode = "755" end
           local srcf = target_out_rel(t)
+          local _artifact_comp = rec.component
+          if t.type == "EXECUTABLE" then _artifact_comp = _tcomp(rec.RUNTIME_COMPONENT)
+          elseif t.type == "STATIC" then _artifact_comp = _tcomp(rec.ARCHIVE_COMPONENT)
+          else _artifact_comp = _tcomp(rec.LIBRARY_COMPONENT) end
+          local _namelink_comp = _artifact_comp
+          if rec.NAMELINK_COMPONENT ~= nil then _namelink_comp = rec.NAMELINK_COMPONENT end
+          _inst_comp = _artifact_comp
           iw("\t$(Q)install -D -m " .. mode .. " " .. srcf .. " " .. dest_for(d) .. "/" .. fname .. "\n")
           if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
             local base = (t.props.PREFIX ~= nil and t.props.PREFIX or "lib") .. out_name_of(t)
             if t.props.VERSION then
+              _inst_comp = _namelink_comp
               iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so\n")
               if t.props.SOVERSION and t.props.SOVERSION ~= t.props.VERSION then
+                _inst_comp = _artifact_comp
                 iw("\t$(Q)ln -sf " .. fname .. " " .. dest_for(d) .. "/" .. base .. ".so." .. t.props.SOVERSION .. "\n")
               end
             end
           end
           end
           if rec.PUBLIC_HEADER ~= nil then
+            _inst_comp = _tcomp(rec.PUBLIC_HEADER_COMPONENT)
             local _phdest = rec.PUBLIC_HEADER
             if _phdest == "" then _phdest = gv("CMAKE_INSTALL_INCLUDEDIR") or "include" end
             local _phlist = t.props.PUBLIC_HEADER or ""
