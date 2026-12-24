@@ -12368,20 +12368,25 @@ local function find_kind(args, kind)
     -- fixed candidates only, no scan.
     for _, d in ipairs(paths) do
       for _, _pd2 in ipairs(list_of(tostring(d))) do
-        for _, n in ipairs(names) do
-          local _nm2 = tostring(n)
-          if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
-          for _, _base in ipairs({_pd2}) do
-            for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
-              local p = _base .. "/" .. cand
-              if file_exists(p) then _find_set(var, p); return end
-            end
-          end
-          for _, _suf in ipairs(suffixes) do
+        -- CMake searches each PATH_SUFFIXES directory below a hint
+        -- before the hint directory itself, preserving the raw path
+        -- spelling (//lib/../lib is distinct from /lib).
+        for _, _suf in ipairs(suffixes) do
+          for _, n in ipairs(names) do
+            local _nm2 = tostring(n)
+            if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
             for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
               local p = _pd2 .. "/" .. tostring(_suf) .. "/" .. cand
               if file_exists(p) then _find_set(var, p); return end
             end
+          end
+        end
+        for _, n in ipairs(names) do
+          local _nm2 = tostring(n)
+          if _nm2:sub(1, 2) == "-l" then _nm2 = _nm2:sub(3) end
+          for _, cand in ipairs({"lib" .. _nm2 .. ".so", "lib" .. _nm2 .. ".a", _nm2}) do
+            local p = _pd2 .. "/" .. cand
+            if file_exists(p) then _find_set(var, p); return end
           end
         end
       end
@@ -12746,7 +12751,7 @@ reg("pkg_check_modules", function(args)
       local _nm = _ls:sub(3)
       local _abs = nil
       for _, _d in ipairs(libdirs) do
-        local _dd = tostring(_d):gsub("^//", "/")
+        local _dd = tostring(_d)
         for _, _ext in ipairs({".so", ".a"}) do
           local _cand = _dd .. "/lib" .. _nm .. _ext
           if file_exists(_cand) then _abs = _cand; break end
@@ -14085,7 +14090,7 @@ local function emit_imported_links(lt, lo, out, seen)
           local nm = tok:sub(3)
           local abs = nil
           for _, d in ipairs(_pcl) do
-            local dd = tostring(d):gsub("^//", "/")
+            local dd = tostring(d)
             for _, ext in ipairs({".so", ".a"}) do
               local cand = dd .. "/lib" .. nm .. ext
               if file_exists(cand) then abs = cand; break end
@@ -16489,7 +16494,9 @@ function repl_emit_files(srcdir, builddir)
         if _ds == "" then return end
         if _ds == "." then _ds = t.dir_src end
         if S._inc_is_implicit(_ds) then return end
-        local _piece = " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(_ds)))
+        local _relp = rel_or_abs(builddir, norm_slash_dot(_ds))
+        if _ds:sub(1, 2) == "//" and _ds:sub(1, 3) ~= "///" and _relp:sub(1, 1) == "/" and _relp:sub(1, 2) ~= "//" then _relp = "/" .. _relp end
+        local _piece = " -I" .. make_escape(_relp)
         if not _seen_inc[_piece] then _seen_inc[_piece] = true; _target_incflags = _target_incflags .. _piece end
       end
       for _, d in ipairs(dir_incs) do _add_inc(d) end
@@ -16507,7 +16514,9 @@ function repl_emit_files(srcdir, builddir)
         local _ds = tostring(d)
         if _ds == "" then return end
         if _ds == "." then _ds = t.dir_src end
-        local _piece = " -I" .. make_escape(rel_or_abs(builddir, norm_slash_dot(_ds)))
+        local _relp = rel_or_abs(builddir, norm_slash_dot(_ds))
+        if _ds:sub(1, 2) == "//" and _ds:sub(1, 3) ~= "///" and _relp:sub(1, 1) == "/" and _relp:sub(1, 2) ~= "//" then _relp = "/" .. _relp end
+        local _piece = " -I" .. make_escape(_relp)
         if not _seen_ainc[_piece] then _seen_ainc[_piece] = true; _asm_incflags = _asm_incflags .. _piece end
       end
       for _, d in ipairs(dir_incs) do _add_ainc(d) end
