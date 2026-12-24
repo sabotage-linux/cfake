@@ -119,6 +119,26 @@
   AUTOGEN flags, and install-copy depfile paths. Any other mismatch is
   investigated for a general cfake fix, not accepted per-package.
 
+## Build type semantics
+- `CMAKE_BUILD_TYPE` is a project/`-D` knob, but `Custom` is a
+  cfake-specific value that does not exist in upstream CMake. cfake
+  uses it to mean "take optimization and debug flags directly from
+  the environment CFLAGS/CXXFLAGS/LDFLAGS; add no per-config flags of
+  our own".
+- `project()` seeds an empty `CMAKE_BUILD_TYPE` cache entry, matching
+  CMake, so projects that default a missing type themselves can do
+  so (for example innoextract's `cmake/BuildType.cmake` defaults an
+  empty value to Release).
+- After configure, if neither `-D` nor the project left a non-empty
+  value, cfake uses `Custom` only when at least one of environment
+  `CFLAGS`, `CXXFLAGS` or `LDFLAGS` is non-empty; those flags drive
+  the compile/link lines and `Custom` adds no per-config flags.
+  Otherwise the value stays empty, matching real CMake: no per-config
+  flags are added unless the project or `-D` chose a type.
+- An explicit `-DCMAKE_BUILD_TYPE=...` or a project-set value wins over
+  the default. `Custom` produces no `CMAKE_<LANG>_FLAGS_<CONFIG>`
+  additions, so it is only useful with cfake's environment-flag rule.
+
 ## Known evaluator behavior worth remembering
 - Source file properties are per absolute path; relative keys resolve
   against the source dir if the file exists there, otherwise the binary

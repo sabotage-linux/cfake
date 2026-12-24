@@ -6094,6 +6094,13 @@ end)
 
 -- ============ project / language ============
 reg("project", function(args)
+  -- Like CMake, project() creates an empty CMAKE_BUILD_TYPE cache entry so
+  -- project scripts can choose a default. cfake picks Custom after configure
+  -- only when env build flags are present and the value is still empty.
+  if cache_vars["CMAKE_BUILD_TYPE"] == nil then
+    cache_vars["CMAKE_BUILD_TYPE"] = ""
+    if scopes[1] then _scope_set(scopes[1], "CMAKE_BUILD_TYPE", "") end
+  end
   local name = args[1] or "project"
   local version = ""; local langs = {}
   local i = 2
@@ -13222,10 +13229,9 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_EXE_LINKER_FLAGS", cache_vars["CMAKE_EXE_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_EXE_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
   _scope_set(root, "CMAKE_SHARED_LINKER_FLAGS", cache_vars["CMAKE_SHARED_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_SHARED_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
   _scope_set(root, "CMAKE_MODULE_LINKER_FLAGS", cache_vars["CMAKE_MODULE_LINKER_FLAGS"] ~= nil and cache_vars["CMAKE_MODULE_LINKER_FLAGS"] or (tc.LDFLAGS or ""))
-  -- Real CMake leaves CMAKE_BUILD_TYPE undefined unless -D or a script
-  -- sets it; scripts use IF(DEFINED CMAKE_BUILD_TYPE) to distinguish an
-  -- explicit choice from the unset default (mysql picks RelWithDebInfo
-  -- only when undefined). Do not fabricate an empty definition.
+  -- CMAKE_BUILD_TYPE is unset until -D, project() (which seeds the empty
+  -- cache entry like CMake), or a script sets it. repl_main chooses the
+  -- cfake default after configure when it is still empty.
   if cache_vars["CMAKE_BUILD_TYPE"] ~= nil then
     _scope_set(root, "CMAKE_BUILD_TYPE", cache_vars["CMAKE_BUILD_TYPE"])
   end
@@ -13358,7 +13364,7 @@ local function init_state(tc, defines)
   _scope_set(root, "CMAKE_EXPORT_COMPILE_COMMANDS", cache_vars["CMAKE_EXPORT_COMPILE_COMMANDS"] or "OFF")
   -- builtin knobs for --list-vars (kind=builtin; user -D wins via cache_vars)
   cache_note("CMAKE_INSTALL_PREFIX", "PATH", "Install prefix (default /usr/local; empty = sabotage-style)", "builtin")
-  cache_note("CMAKE_BUILD_TYPE", "STRING", "Default Custom means flags come from CFLAGS/CXXFLAGS only; adds no flags by itself", "builtin", nil,
+  cache_note("CMAKE_BUILD_TYPE", "STRING", "Default Custom when CFLAGS/CXXFLAGS/LDFLAGS are set, otherwise empty like CMake", "builtin", nil,
     {"Custom", "Debug", "Release", "MinSizeRel", "RelWithDebInfo"})
   cache_note("BUILD_SHARED_LIBS", "BOOL", "Build shared libraries when a project asks", "builtin")
   cache_note("CMAKE_SYSTEM_NAME", "STRING", "Target OS (derived from CC macros; -D overrides)", "builtin")
@@ -13558,6 +13564,22 @@ function repl_main(srcdir, builddir, tc)
   end
   prof("top-drain-done")
   if S.send_error then error("cfake: SEND_ERROR occurred") end
+  -- cfake build-type default: if neither -D nor the project chose a type,
+  -- Custom is used when environment build flags are present (optimization
+  -- comes from CFLAGS/CXXFLAGS/LDFLAGS; Custom adds no per-config flags).
+  -- With no environment build flags, leave the value empty like CMake.
+  do
+    local _btv = get_var("CMAKE_BUILD_TYPE")
+    if _btv == nil or tostring(_btv) == "" then
+      local _has_env_build_flags = (S.tc.CFLAGS ~= nil and S.tc.CFLAGS ~= "")
+        or (S.tc.CXXFLAGS ~= nil and S.tc.CXXFLAGS ~= "")
+        or (S.tc.LDFLAGS ~= nil and S.tc.LDFLAGS ~= "")
+      if _has_env_build_flags then
+        cache_vars["CMAKE_BUILD_TYPE"] = "Custom"
+        _scope_set(scopes[1], "CMAKE_BUILD_TYPE", "Custom")
+      end
+    end
+  end
   do local _mt0 = _ep2_on and _now() or 0; _materialize_all(); if _ep2_on then S._mat_t = _now() - _mt0 end end
   if os.getenv("CFAKE_PROFILE") and S._probe_stats then io.stderr:write("PROFILE probes sync=" .. S._probe_stats.sync .. " async=" .. (S._probe_stats.async or 0) .. " memo=" .. (S._probe_stats.memo or 0) .. " pkg_sync=" .. (S._probe_stats.pkg_sync or 0) .. " files=" .. S._prof_counts.files_parsed .. " nodes=" .. S._prof_counts.nodes .. " globs=" .. S._prof_counts.globs .. " reads=" .. S._prof_counts.reads .. " execs=" .. S._prof_counts.execs .. "\n") end
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE counts cmds=" .. S._prof_counts.cmds .. " cmds_t=" .. string.format("%.2f", S._prof_counts.cmds_t) .. " popens=" .. S._prof_counts.popens .. " waits=" .. S._prof_counts.waits .. " wait_t=" .. string.format("%.2f", S._prof_counts.wait_t) .. " gc_t=" .. string.format("%.2f", S._prof_counts.gc_t) .. "\n") end
