@@ -5640,12 +5640,34 @@ reg("set_property", function(args)
       else i = i + 1 end
     end
   elseif scope == "SOURCE" then
-    -- store per-source props in target ctx: keep in S.source_props[abs][k]=v
+    -- set_property(SOURCE <files>... [APPEND|APPEND_STRING] PROPERTY <name> <value>...)
     S.source_props = S.source_props or {}
-    local src = S._source_prop_key(args[2]); S.source_props[src] = S.source_props[src] or {}
-    local i = 3
+    local srcs, i = {}, 2
+    local append, append_string = false, false
     while i <= #args do
-      if args[i] == "PROPERTY" then S.source_props[src][args[i+1]] = args[i+2] or ""; i = i + 3 else i = i + 1 end
+      local a = tostring(args[i])
+      if a == "PROPERTY" then break
+      elseif a == "APPEND" then append = true; i = i + 1
+      elseif a == "APPEND_STRING" then append_string = true; i = i + 1
+      elseif a == "DIRECTORY" then i = i + 2
+      else srcs[#srcs+1] = a; i = i + 1 end
+    end
+    if args[i] == "PROPERTY" then
+      local pname = tostring(args[i+1] or "")
+      local vals = {}
+      for j = i + 2, #args do vals[#vals+1] = tostring(args[j]) end
+      local val = #vals == 1 and vals[1] or table.concat(vals, ";")
+      for _, srcname in ipairs(srcs) do
+        local src = S._source_prop_key(srcname)
+        S.source_props[src] = S.source_props[src] or {}
+        if append_string and S.source_props[src][pname] ~= nil then
+          S.source_props[src][pname] = tostring(S.source_props[src][pname]) .. val
+        elseif append and S.source_props[src][pname] ~= nil then
+          S.source_props[src][pname] = tostring(S.source_props[src][pname]) .. ";" .. val
+        else
+          S.source_props[src][pname] = val
+        end
+      end
     end
   end
 end)
