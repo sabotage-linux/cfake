@@ -11551,19 +11551,45 @@ end
 
 local function repl_find_fallback(pkg, up, version)
   if pkg == "Threads" then
-    set_var("CMAKE_THREAD_LIBS_INIT", "-pthread")
-    set_var("CMAKE_HAVE_THREADS_LIBRARY", "TRUE")
-    set_var("CMAKE_HAVE_LIBC_PTHREAD", "FALSE")
+    local _pthread_code = [[
+#include <pthread.h>
+static void* test_func(void* data) { return data; }
+int main(void) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, test_func, NULL);
+  pthread_detach(thread);
+  pthread_cancel(thread);
+  pthread_join(thread, NULL);
+  pthread_atfork(NULL, NULL, NULL);
+  pthread_exit(NULL);
+  return 0;
+}
+]]
+    local _libc_ok
+    if _async_enabled() then local _o, _rc = repl.job_wait(repl.probe_link_async(false, _pthread_code, "")); _libc_ok = (_rc == 0)
+    else _libc_ok = repl.probe_link(false, _pthread_code, "") end
     set_var("CMAKE_USE_PTHREADS_INIT", "TRUE")
     set_var("CMAKE_USE_PTHREADS", "TRUE")
-    set_var("THREADS_PREFER_PTHREAD_FLAG", "TRUE")
     set_var("Threads_FOUND", "TRUE"); _scope_set(cur_scope(), "Threads_FOUND", "TRUE")
     set_var("THREADS_FOUND", "TRUE"); _scope_set(cur_scope(), "THREADS_FOUND", "TRUE")
-    if not targets["Threads::Threads"] and not alias_map["Threads::Threads"] then
-      local _tt = add_target("Threads::Threads", "INTERFACE_LIBRARY", {})
-      _tt.imported = true
-      _tt.props.INTERFACE_LINK_LIBRARIES = "-pthread"
-      _tt.props.INTERFACE_COMPILE_OPTIONS = "-pthread"
+    if _libc_ok then
+      set_var("CMAKE_HAVE_LIBC_PTHREAD", "TRUE")
+      set_var("CMAKE_THREAD_LIBS_INIT", "")
+      if not targets["Threads::Threads"] and not alias_map["Threads::Threads"] then
+        local _tt = add_target("Threads::Threads", "INTERFACE_LIBRARY", {})
+        _tt.imported = true
+      end
+    else
+      set_var("CMAKE_THREAD_LIBS_INIT", "-pthread")
+      set_var("CMAKE_HAVE_THREADS_LIBRARY", "TRUE")
+      set_var("CMAKE_HAVE_LIBC_PTHREAD", "FALSE")
+      set_var("THREADS_PREFER_PTHREAD_FLAG", "TRUE")
+      if not targets["Threads::Threads"] and not alias_map["Threads::Threads"] then
+        local _tt = add_target("Threads::Threads", "INTERFACE_LIBRARY", {})
+        _tt.imported = true
+        _tt.props.INTERFACE_LINK_LIBRARIES = "-pthread"
+        _tt.props.INTERFACE_COMPILE_OPTIONS = "-pthread"
+      end
     end
     return true
   end
