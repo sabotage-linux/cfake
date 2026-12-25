@@ -1,10 +1,10 @@
 # pkg_check_modules is implemented natively by cfake. Resolve the
 # executable in this order: existing PKG_CONFIG_EXECUTABLE (CMake), then
 # $PKG_CONFIG, then pkg-config from PATH.
-if(DEFINED _CMAKE_CFAKE_FINDPKGCONFIG_INCLUDED)
+if(DEFINED _CFAKE_FINDPKGCONFIG_INCLUDED)
   return()
 endif()
-set(_CMAKE_CFAKE_FINDPKGCONFIG_INCLUDED 1)
+set(_CFAKE_FINDPKGCONFIG_INCLUDED 1)
 if(DEFINED PKG_CONFIG_EXECUTABLE AND NOT "${PKG_CONFIG_EXECUTABLE}" STREQUAL "" AND NOT PKG_CONFIG_EXECUTABLE MATCHES "NOTFOUND$")
   # use the CMake-provided executable
 elseif(DEFINED ENV{PKG_CONFIG} AND NOT "$ENV{PKG_CONFIG}" STREQUAL "")

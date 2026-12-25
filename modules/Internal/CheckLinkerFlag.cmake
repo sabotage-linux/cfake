@@ -1,9 +1,9 @@
 # Internal CheckLinkerFlag for cfake. Provides check_linker_flag(LANG flag var [OUTPUT_VARIABLE out]).
 # Real CMake ships this as Modules/Internal/CheckLinkerFlag.cmake; include(CheckLinkerFlag) resolves via our native registry.
-if(DEFINED _CMAKE_CFAKE_CHECKLINKERFLAG_INCLUDED)
+if(DEFINED _CFAKE_CHECKLINKERFLAG_INCLUDED)
   return()
 endif()
-set(_CMAKE_CFAKE_CHECKLINKERFLAG_INCLUDED 1)
+set(_CFAKE_CHECKLINKERFLAG_INCLUDED 1)
 function(check_linker_flag _lang _flag _var)
   set(_opts "")
   set(_one OUTPUT_VARIABLE)

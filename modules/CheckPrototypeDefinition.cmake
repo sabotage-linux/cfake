@@ -1,4 +1,4 @@
-if(DEFINED _CMAKE_CFAKE_CheckPrototypeDefinition)
+if(DEFINED _CFAKE_CheckPrototypeDefinition)
   return()
 endif()
-set(_CMAKE_CFAKE_CheckPrototypeDefinition 1)
+set(_CFAKE_CheckPrototypeDefinition 1)

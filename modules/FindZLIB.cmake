@@ -1,9 +1,9 @@
 # ZLIB: pkg-config for version metadata, otherwise a direct -lz link probe
 # through the configured C compiler. No include/lib paths are hardcoded.
-if(DEFINED _CMAKE_CFAKE_FINDZLIB_INCLUDED)
+if(DEFINED _CFAKE_FINDZLIB_INCLUDED)
   return()
 endif()
-set(_CMAKE_CFAKE_FINDZLIB_INCLUDED 1)
+set(_CFAKE_FINDZLIB_INCLUDED 1)
 set(ZLIB_FOUND FALSE)
 pkg_check_modules(_ZLIB_PC QUIET zlib)
 if(_ZLIB_PC_FOUND)

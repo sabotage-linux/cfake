@@ -1,9 +1,9 @@
 # PNG: pkg-config first for version/flags, compiler probes otherwise.
 # No include/lib paths are hardcoded.
-if(DEFINED _CMAKE_CFAKE_FINDPNG_INCLUDED)
+if(DEFINED _CFAKE_FINDPNG_INCLUDED)
   return()
 endif()
-set(_CMAKE_CFAKE_FINDPNG_INCLUDED 1)
+set(_CFAKE_FINDPNG_INCLUDED 1)
 set(PNG_FOUND FALSE)
 pkg_check_modules(_PNG_PC QUIET libpng)
 if(NOT _PNG_PC_FOUND)

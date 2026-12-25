@@ -2,7 +2,7 @@
 # Sets Python3_FOUND, Python3_EXECUTABLE, Python3_VERSION, Python3_VERSION_STRING,
 # Python3_INCLUDE_DIRS, Python3_INCLUDE_DIR, Python3_LIBRARIES, Python3_LIBRARY,
 # Python3_NumPy_INCLUDE_DIRS (best effort), Python3_SITELIB (best effort).
-set(_CMAKE_CFAKE_FINDPYTHON3_INCLUDED 1)
+set(_CFAKE_FINDPYTHON3_INCLUDED 1)
 find_program(Python3_EXECUTABLE NAMES python3 python3.14 python3.13 python3.12 python3.11 python)
 if(Python3_EXECUTABLE AND NOT Python3_EXECUTABLE MATCHES "NOTFOUND")
   set(Python3_FOUND TRUE)

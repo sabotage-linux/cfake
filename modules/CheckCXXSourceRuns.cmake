@@ -1,4 +1,4 @@
-if(DEFINED _CMAKE_CFAKE_CheckCXXSourceRuns)
+if(DEFINED _CFAKE_CheckCXXSourceRuns)
   return()
 endif()
-set(_CMAKE_CFAKE_CheckCXXSourceRuns 1)
+set(_CFAKE_CheckCXXSourceRuns 1)
