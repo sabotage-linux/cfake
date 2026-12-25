@@ -11236,8 +11236,11 @@ local function find_module_file(name)
   -- name may contain / path or plain module name
   local mp = list_of(get_var("CMAKE_MODULE_PATH"))
   local dirs = {}
-  for _, d in ipairs(mp) do dirs[#dirs+1] = d end
+  -- cfake's own modules first: stubs and probe Find modules shadow
+  -- upstream copies so package scripts get cfake behaviour unless the
+  -- project explicitly prepends CMAKE_MODULE_PATH.
   dirs[#dirs+1] = CFAKE_SHARE .. "/modules"
+  for _, d in ipairs(mp) do dirs[#dirs+1] = d end
   do
     local _croot = get_var("CMAKE_ROOT")
     if _croot and _croot ~= "" then dirs[#dirs+1] = tostring(_croot) .. "/Modules" end
