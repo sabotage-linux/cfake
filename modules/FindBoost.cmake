@@ -4,10 +4,10 @@
 # entries in Boost_LIBRARIES when the probe succeeds. No include directory
 # is invented: an empty Boost_INCLUDE_DIRS means the default search path
 # (or CXXFLAGS) already reaches Boost.
-if(DEFINED _CMAKE_REPL_FINDBOOST_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDBOOST_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDBOOST_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDBOOST_INCLUDED 1)
 if(CMAKE_CXX_COMPILER_LOADED)
   check_include_file_cxx(boost/version.hpp HAVE_BOOST_VERSION_HPP)
 else()

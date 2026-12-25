@@ -5,10 +5,10 @@
 # module sets X11_<comp>_FOUND, X11_<comp>_LIB and, when the module carries
 # includes, X11_<comp>_INCLUDE_PATH. Imported targets X11::<comp> follow
 # the same spelling. The Xext group (dpms/Dbe/Shm/shape/Sync) shares Xext.
-if(DEFINED _CMAKE_REPL_FINDX11_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDX11_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDX11_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDX11_INCLUDED 1)
 
 macro(_repl_x11_comp _comp _pc _lib _hdr)
   set(X11_${_comp}_FOUND FALSE)

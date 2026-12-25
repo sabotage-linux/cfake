@@ -1,9 +1,9 @@
 # Threads on POSIX compilers: check whether pthread functions are already
 # in libc (upstream FindThreads does this first), else use -pthread.
-if(DEFINED _CMAKE_REPL_FINDTHREADS_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDTHREADS_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDTHREADS_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDTHREADS_INCLUDED 1)
 set(Threads_FOUND FALSE)
 set(_PTHREAD_TEST_SOURCE "
 #include <pthread.h>

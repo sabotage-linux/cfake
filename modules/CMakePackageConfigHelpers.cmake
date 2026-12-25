@@ -1,11 +1,11 @@
-# Minimal CMakePackageConfigHelpers for cmake-repl.
+# Minimal CMakePackageConfigHelpers for cfake.
 # configure_package_config_file and write_basic_package_version_file are
 # handled directly by the evaluator (see eval.lua). This file exists so
 # include(CMakePackageConfigHelpers) succeeds.
-if(DEFINED _CMAKE_REPL_PKGCONFIG_HELPERS_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_PKGCONFIG_HELPERS_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_PKGCONFIG_HELPERS_INCLUDED 1)
+set(_CMAKE_CFAKE_PKGCONFIG_HELPERS_INCLUDED 1)
 function(join_paths outvar)
   set(_joined "")
   foreach(_p IN LISTS ARGN)

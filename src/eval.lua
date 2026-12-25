@@ -4847,15 +4847,15 @@ reg("file", function(args)
     set_var(outvar, join_list(results))
   elseif sub == "WRITE" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or REPL_BUILDDIR) .. "/" .. tostring(path) end
+    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. tostring(path) end
     write_all(path, (table.concat(parts, ""):gsub("\001", ";")))
-    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
+    if CFAKE_BUILDDIR and tostring(path):sub(1, #CFAKE_BUILDDIR) == CFAKE_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "APPEND" then
     local path = args[2]; local parts = {}; for i = 3, #args do parts[#parts+1] = tostring(args[i]) end
-    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or REPL_BUILDDIR) .. "/" .. tostring(path) end
+    if path and tostring(path):sub(1,1) ~= "/" then path = (cur_dir() and cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. tostring(path) end
     local _adata = (table.concat(parts, ""):gsub("\001", ";"))
     if repl.write_file then repl.write_file(tostring(path), _adata, true) else local f = io.open(path, "a"); if f then f:write(_adata); f:close() end end; read_cache_invalidate(path)
-    if REPL_BUILDDIR and tostring(path):sub(1, #REPL_BUILDDIR) == REPL_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
+    if CFAKE_BUILDDIR and tostring(path):sub(1, #CFAKE_BUILDDIR) == CFAKE_BUILDDIR then S._genhdr_seen = S._genhdr_seen or {}; if not S._genhdr_seen[tostring(path)] then S._genhdr_seen[tostring(path)] = true; gen_headers[#gen_headers+1] = tostring(path) end end
   elseif sub == "READ" then
     local path, outvar = args[2], args[3]
     if path and tostring(path):sub(1,1) ~= "/" and not file_exists(tostring(path)) then
@@ -4912,14 +4912,14 @@ reg("file", function(args)
     end
     if dest then
       local _dest = tostring(dest)
-      if _dest:sub(1,1) ~= "/" then _dest = REPL_BUILDDIR .. "/" .. _dest end
+      if _dest:sub(1,1) ~= "/" then _dest = CFAKE_BUILDDIR .. "/" .. _dest end
       mkdir_p2(_dest)
       for _, _src0 in ipairs(srcs) do
         local _src = tostring(_src0)
         local _resolved = _src
         if _src:sub(1,1) ~= "/" then
           local _cand1 = (cur_dir().src or "") .. "/" .. _src
-          local _cand2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _src
+          local _cand2 = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. _src
           if file_exists(_cand1) then _resolved = _cand1 elseif file_exists(_cand2) then _resolved = _cand2 end
         end
         if is_dir(_resolved) then
@@ -4938,10 +4938,10 @@ reg("file", function(args)
     for _ci = 4, #args do if args[_ci] == "ONLY_IF_DIFFERENT" then _only_diff = true end end
     if _src:sub(1,1) ~= "/" then
       local _c1 = (cur_dir().src or "") .. "/" .. _src
-      local _c2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _src
+      local _c2 = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. _src
       if file_exists(_c1) then _src = _c1 elseif file_exists(_c2) then _src = _c2 end
     end
-    if _dst:sub(1,1) ~= "/" then _dst = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _dst end
+    if _dst:sub(1,1) ~= "/" then _dst = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. _dst end
     local _dd = dirname(_dst)
     if _dd ~= "." and _dd ~= "" then mkdir_p2(_dd) end
     if _only_diff and file_exists(_dst) then
@@ -4968,13 +4968,13 @@ reg("file", function(args)
       else srcs[#srcs+1] = _ca; _ci = _ci + 1 end
     end
     if dest then
-      if dest:sub(1,1) ~= "/" then dest = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. dest end
+      if dest:sub(1,1) ~= "/" then dest = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. dest end
       mkdir_p2(dest)
       for _, src0 in ipairs(srcs) do
         local src = tostring(src0)
         if src:sub(1,1) ~= "/" then
           local _cand1 = (cur_dir().src or "") .. "/" .. src
-          local _cand2 = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. src
+          local _cand2 = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. src
           if file_exists(_cand1) or is_dir(_cand1) then src = _cand1
           elseif file_exists(_cand2) or is_dir(_cand2) then src = _cand2 end
         end
@@ -7350,7 +7350,7 @@ reg("configure_file", function(args)
     if _alt ~= input then data = read_all(_alt) end
     if data == nil then
       local _base = basename(tostring(input))
-      local _cand = REPL_SHARE .. "/modules/" .. _base
+      local _cand = CFAKE_SHARE .. "/modules/" .. _base
       if file_exists(_cand) then data = read_all(_cand) end
     end
   end
@@ -8294,9 +8294,9 @@ reg("try_compile", function(args)
     -- loose sources cannot produce that output. Run cfake on the
     -- subdir in a scratch binary dir, build it, capture combined
     -- stdout and stderr.
-    local _bin = args[2] and tostring(args[2]) ~= "" and tostring(args[2]) or ((cur_dir().bin or REPL_BUILDDIR) .. "/cfake-trycompile-proj")
-    if _bin:sub(1,1) ~= "/" then _bin = (cur_dir().bin or REPL_BUILDDIR) .. "/" .. _bin end
-    local _exe = REPL_EXE_PATH or "cfake"
+    local _bin = args[2] and tostring(args[2]) ~= "" and tostring(args[2]) or ((cur_dir().bin or CFAKE_BUILDDIR) .. "/cfake-trycompile-proj")
+    if _bin:sub(1,1) ~= "/" then _bin = (cur_dir().bin or CFAKE_BUILDDIR) .. "/" .. _bin end
+    local _exe = CFAKE_EXE_PATH or "cfake"
     -- Forward -D defines from CMAKE_FLAGS to the sub-configure. The
     -- loose-source path folds them into extra_parts above. Without
     -- forwarding, project-form tests lose TEST_FUNC style defines
@@ -8509,7 +8509,7 @@ reg("try_run", function(args)
   for _, p in ipairs(extra_libs) do parts[#parts+1] = p end
   for _, p in ipairs(extra_opts) do parts[#parts+1] = p end
   parts[#parts+1] = shq(srcfile)
-  local tmpbase = REPL_BUILDDIR .. "/CMakeFiles/cfake-tryrun"
+  local tmpbase = CFAKE_BUILDDIR .. "/CMakeFiles/cfake-tryrun"
   local tmpbin = tmpbase .. "-bin"
   local comp_out_f = tmpbase .. "-cout"
   local run_out_f = tmpbase .. "-rout"
@@ -8536,7 +8536,7 @@ reg("try_run", function(args)
   local runparts = {}
   for _, a in ipairs(runargs) do runparts[#runparts+1] = shq(a) end
   local runcmd = shq(tmpbin) .. (#runparts > 0 and (" " .. table.concat(runparts, " ")) or "")
-  local wd = workdir and tostring(workdir) or REPL_BUILDDIR
+  local wd = workdir and tostring(workdir) or CFAKE_BUILDDIR
   local rshell = "mkdir -p -- " .. shq(dirname(run_out_f)) .. "; (cd -- " .. shq(wd) .. " && " .. runcmd .. ") >" .. shq(run_out_f) .. " 2>" .. shq(run_err_f) .. "; echo __CF_RC=$?"
   local rh = io.popen(rshell)
   local rout = rh and rh:read("*a") or ""
@@ -10432,7 +10432,7 @@ reg("cmake_language", function(eargs, node)
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
               S._eval_counter = (S._eval_counter or 0) + 1
-              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
+              local _tmp = (cur_dir().bin or CFAKE_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
               do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
               local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
               read_cache_invalidate(_tmp)
@@ -11210,7 +11210,7 @@ do_execute_nodes = function(nodes, lo, hi)
             for _i = 1, #eargs do if eargs[_i] == "CODE" then _code = eargs[_i + 1] end end
             if _code ~= nil then
               S._eval_counter = (S._eval_counter or 0) + 1
-              local _tmp = (cur_dir().bin or REPL_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
+              local _tmp = (cur_dir().bin or CFAKE_BUILDDIR) .. "/CMakeFiles/cfake-eval-" .. tostring(S._eval_counter) .. ".cmake"
               do local _mh = io.popen("mkdir -p -- '" .. dirname(_tmp):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
               local _tf = io.open(_tmp, "w"); if _tf then _tf:write(_code); _tf:close() end
               read_cache_invalidate(_tmp)
@@ -11237,7 +11237,7 @@ local function find_module_file(name)
   local mp = list_of(get_var("CMAKE_MODULE_PATH"))
   local dirs = {}
   for _, d in ipairs(mp) do dirs[#dirs+1] = d end
-  dirs[#dirs+1] = REPL_SHARE .. "/modules"
+  dirs[#dirs+1] = CFAKE_SHARE .. "/modules"
   do
     local _croot = get_var("CMAKE_ROOT")
     if _croot and _croot ~= "" then dirs[#dirs+1] = tostring(_croot) .. "/Modules" end
@@ -11261,14 +11261,14 @@ local function find_module_file(name)
     local _ndir = dirname(name)
     for _, _sd in ipairs(S._sys_module_dirs or {}) do
       if _ndir == _sd then
-        local _rc = REPL_SHARE .. "/modules/" .. basename(name)
+        local _rc = CFAKE_SHARE .. "/modules/" .. basename(name)
         if file_exists(_rc) then return _rc end
         break
       end
     end
     -- relative include like cmake/GNUInstallDirs.cmake or ./Foo.cmake : try cwd src then as-is
-    local candidates = {name, cur_dir().src .. "/" .. name, REPL_SRCDIR .. "/" .. name,
-                        REPL_SHARE .. "/modules/" .. name, REPL_SHARE .. "/modules/" .. name .. ".cmake"}
+    local candidates = {name, cur_dir().src .. "/" .. name, CFAKE_SRCDIR .. "/" .. name,
+                        CFAKE_SHARE .. "/modules/" .. name, CFAKE_SHARE .. "/modules/" .. name .. ".cmake"}
     for _, d in ipairs(mp) do candidates[#candidates+1] = d .. "/" .. name; candidates[#candidates+1] = d .. "/" .. name .. ".cmake" end
     for _, c in ipairs(candidates) do if file_exists(c) then return c end end
     return nil
@@ -11276,7 +11276,7 @@ local function find_module_file(name)
   -- Internal/<name> modules ship under modules/Internal/; include(<name>) of those
   -- basenames resolves there as well (upstream Modules/<name> wraps Internal/).
   if name == "CheckLinkerFlag" or name == "CheckCompilerFlag" or name == "CheckSourceCompiles" or name == "CheckSourceRuns" then
-    local _c = REPL_SHARE .. "/modules/Internal/" .. name .. ".cmake"
+    local _c = CFAKE_SHARE .. "/modules/Internal/" .. name .. ".cmake"
     if file_exists(_c) then return _c end
   end
   do
@@ -11359,7 +11359,7 @@ reg("include", function(args)
   -- cpack tool can package without re-evaluating scripts.
   local base = basename(tostring(name)):gsub("%.cmake$", ""):lower()
   if base == "cpack" then
-    local _bin = get_var("CMAKE_BINARY_DIR") or REPL_BUILDDIR or ""
+    local _bin = get_var("CMAKE_BINARY_DIR") or CFAKE_BUILDDIR or ""
     if _bin ~= "" then
       local _pname = get_var("PROJECT_NAME") or get_var("CMAKE_PROJECT_NAME") or ""
       local _pver = get_var("PROJECT_VERSION") or get_var("CMAKE_PROJECT_VERSION") or ""
@@ -11405,7 +11405,7 @@ reg("include", function(args)
       for _, _k in ipairs({"CPACK_PACKAGE_NAME", "CPACK_PACKAGE_VERSION", "CPACK_PACKAGE_VERSION_MAJOR", "CPACK_PACKAGE_VERSION_MINOR", "CPACK_PACKAGE_VERSION_PATCH", "CPACK_PACKAGE_DESCRIPTION_SUMMARY", "CPACK_PACKAGE_DESCRIPTION", "CPACK_PACKAGE_VENDOR", "CPACK_PACKAGE_CONTACT", "CPACK_PACKAGE_FILE_NAME", "CPACK_SOURCE_PACKAGE_FILE_NAME", "CPACK_GENERATOR", "CPACK_SOURCE_GENERATOR", "CPACK_DEBIAN_PACKAGE_DEPENDS", "CPACK_DEBIAN_PACKAGE_MAINTAINER", "CPACK_DEBIAN_PACKAGE_SHLIBDEPS", "CPACK_PACKAGE_INSTALL_DIRECTORY", "CPACK_SYSTEM_NAME", "CPACK_TOPLEVEL_TAG", "CPACK_CMAKE_GENERATOR", "CPACK_BUILD_CONFIG", "CPACK_MODULE_PATH"}) do _cpack_var(_k) end
       _lines[#_lines+1] = "set(CPACK_INSTALL_PREFIX \"" .. tostring(get_var("CMAKE_INSTALL_PREFIX") or "") .. "\")"
       _lines[#_lines+1] = "set(CPACK_BINARY_DIR \"" .. _bin .. "\")"
-      local _src = get_var("CMAKE_SOURCE_DIR") or REPL_SRCDIR or ""
+      local _src = get_var("CMAKE_SOURCE_DIR") or CFAKE_SRCDIR or ""
       _lines[#_lines+1] = "set(CPACK_BUILD_SOURCE_DIRS \"" .. _src .. ";" .. _bin .. "\")"
       _lines[#_lines+1] = "set(CPACK_INSTALL_CMAKE_PROJECTS \"" .. _bin .. ";" .. _pname .. ";ALL;/\")"
       local _fh = io.open(_bin .. "/CPackConfig.cmake", "w")
@@ -11421,7 +11421,7 @@ reg("include", function(args)
   local path = find_module_file(tostring(name))
   if not path and tostring(name):find("/Modules/") then
     local _base = basename(tostring(name))
-    local _cand = REPL_SHARE .. "/modules/" .. _base
+    local _cand = CFAKE_SHARE .. "/modules/" .. _base
     if file_exists(_cand) then path = _cand end
   end
   if path and tostring(name):match("^Find") and not repl_find_basic() then
@@ -11442,7 +11442,7 @@ reg("include", function(args)
     if optional then if result_var then set_var(result_var, tostring(name) .. "-NOTFOUND") end; return end
     -- try as literal file path
     if file_exists(tostring(name)) then path = tostring(name)
-    else fatal("include: module not found: " .. tostring(name) .. " (searched CMAKE_MODULE_PATH and " .. REPL_SHARE .. "/modules)") end
+    else fatal("include: module not found: " .. tostring(name) .. " (searched CMAKE_MODULE_PATH and " .. CFAKE_SHARE .. "/modules)") end
   end
   if result_var then set_var(result_var, path) end
   do_include_file(path)
@@ -11474,7 +11474,7 @@ local function enter_subdir(src_sub, bin_rel, exclude_all)
       local src_norm = _norm_tmp(src_dir)
       local rel_mirror = nil
       local candidates = {}
-      if REPL_SRCDIR and REPL_SRCDIR ~= "" then candidates[#candidates+1] = REPL_SRCDIR end
+      if CFAKE_SRCDIR and CFAKE_SRCDIR ~= "" then candidates[#candidates+1] = CFAKE_SRCDIR end
       if parent and parent.src and parent.src ~= "" then candidates[#candidates+1] = parent.src end
       for _, cand in ipairs(candidates) do
         local cn = _norm_tmp(cand)
@@ -11533,8 +11533,8 @@ local function enter_subdir(src_sub, bin_rel, exclude_all)
   _scope_set(cur_scope(), "CMAKE_CURRENT_BINARY_DIR", bin_dir)
   _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_DIR", src_dir)
   _scope_set(cur_scope(), "CMAKE_CURRENT_LIST_FILE", listfile)
-  _scope_set(cur_scope(), "CMAKE_SOURCE_DIR", REPL_SRCDIR)
-  _scope_set(cur_scope(), "CMAKE_BINARY_DIR", REPL_BUILDDIR)
+  _scope_set(cur_scope(), "CMAKE_SOURCE_DIR", CFAKE_SRCDIR)
+  _scope_set(cur_scope(), "CMAKE_BINARY_DIR", CFAKE_BUILDDIR)
   local ok, res = _ts_exec_file(nodes, listfile)
   if ok then
     local _dok2, _dres2 = pcall(run_deferred_calls_for_dir, _child)
@@ -12058,8 +12058,8 @@ reg("find_package", function(args)
     if fv ~= nil and not truthy(fv) and get_var(pkg .. "_FOUND") ~= nil then fv = get_var(pkg .. "_FOUND") end
     if not truthy(fv) then
       -- module ran but found nothing: blog5 fallback still applies, unless the
-      -- module explicitly rejected (version too old etc.) via <PKG>_REPL_NO_FALLBACK.
-      if truthy(get_var(up .. "_REPL_NO_FALLBACK")) then
+      -- module explicitly rejected (version too old etc.) via <PKG>_CFAKE_NO_FALLBACK.
+      if truthy(get_var(up .. "_CFAKE_NO_FALLBACK")) then
         -- authoritative not-found: keep FALSE
       elseif repl_find_fallback(pkg, up, version) then fv = get_var(fvar) end
     end
@@ -12148,7 +12148,7 @@ reg("find_package", function(args)
     search_dirs[#search_dirs+1] = d .. "/lib/cmake/" .. pkg
     search_dirs[#search_dirs+1] = d .. "/share/cmake/" .. pkg
   end
-  search_dirs[#search_dirs+1] = REPL_SRCDIR .. "/" .. pkg
+  search_dirs[#search_dirs+1] = CFAKE_SRCDIR .. "/" .. pkg
   local cfg = nil
   for _, d in ipairs(search_dirs) do
     for _, cand in ipairs({pkg .. "Config.cmake", pkg:lower() .. "-config.cmake", pkg:lower() .. "_config.cmake"}) do
@@ -13124,7 +13124,7 @@ local function init_state(tc, defines)
   -- written by the emitter below. Skip non-cache lines: CC/CXX/
   -- CFLAGS and friends are toolchain/env, not cache entries.
   do
-    local _cmf = io.open(REPL_BUILDDIR .. "/config.mak", "r")
+    local _cmf = io.open(CFAKE_BUILDDIR .. "/config.mak", "r")
     if _cmf then
       local _skip = {CC=1, CXX=1, HOSTCC=1, HOSTCXX=1, CPPFLAGS=1, CFLAGS=1,
         CXXFLAGS=1, ASMFLAGS=1, LDFLAGS=1, AR=1, RANLIB=1, STRIP=1,
@@ -13157,19 +13157,19 @@ local function init_state(tc, defines)
     cache_note(k, nil, "", "define")
   end
   local root = scopes[1]
-  _scope_set(root, "CMAKE_SOURCE_DIR", REPL_SRCDIR)
-  _scope_set(root, "CMAKE_BINARY_DIR", REPL_BUILDDIR)
-  _scope_set(root, "CMAKE_CURRENT_SOURCE_DIR", REPL_SRCDIR)
-  _scope_set(root, "CMAKE_CURRENT_BINARY_DIR", REPL_BUILDDIR)
-  _scope_set(root, "CMAKE_CURRENT_LIST_DIR", REPL_SRCDIR)
-  _scope_set(root, "CMAKE_CURRENT_LIST_FILE", REPL_SRCDIR .. "/CMakeLists.txt")
+  _scope_set(root, "CMAKE_SOURCE_DIR", CFAKE_SRCDIR)
+  _scope_set(root, "CMAKE_BINARY_DIR", CFAKE_BUILDDIR)
+  _scope_set(root, "CMAKE_CURRENT_SOURCE_DIR", CFAKE_SRCDIR)
+  _scope_set(root, "CMAKE_CURRENT_BINARY_DIR", CFAKE_BUILDDIR)
+  _scope_set(root, "CMAKE_CURRENT_LIST_DIR", CFAKE_SRCDIR)
+  _scope_set(root, "CMAKE_CURRENT_LIST_FILE", CFAKE_SRCDIR .. "/CMakeLists.txt")
   _scope_set(root, "CMAKE_PROJECT_NAME", "")
   _scope_set(root, "CMAKE_VERSION", "3.31.8")
   _scope_set(root, "CMAKE_MAJOR_VERSION", "3")
   _scope_set(root, "CMAKE_MINOR_VERSION", "31")
   _scope_set(root, "CMAKE_PATCH_VERSION", "8")
-  _scope_set(root, "CMAKE_COMMAND", REPL_EXE_PATH or "cfake")
-  _scope_set(root, "CMAKE_ROOT", cache_vars["CMAKE_ROOT"] or (REPL_SHARE or ""))
+  _scope_set(root, "CMAKE_COMMAND", CFAKE_EXE_PATH or "cfake")
+  _scope_set(root, "CMAKE_ROOT", cache_vars["CMAKE_ROOT"] or (CFAKE_SHARE or ""))
   _scope_set(root, "CMAKE_MODULES_DIR", root["CMAKE_ROOT"] .. "/modules")
   _scope_set(root, "CMAKE_CTEST_COMMAND", "ctest")
   _scope_set(root, "CMAKE_MAKE_PROGRAM", "make")
@@ -13284,8 +13284,8 @@ local function init_state(tc, defines)
   _scope_set(root, "ANDROID", (_sysname == "Android") and "TRUE" or "FALSE")
   _scope_set(root, "QNX", (_sysname == "QNX") and "TRUE" or "FALSE")
   _scope_set(root, "PROJECT_IS_TOP_LEVEL", "TRUE")
-  _scope_set(root, "PROJECT_SOURCE_DIR", root["PROJECT_SOURCE_DIR"] or REPL_SRCDIR)
-  _scope_set(root, "PROJECT_BINARY_DIR", root["PROJECT_BINARY_DIR"] or REPL_BUILDDIR)
+  _scope_set(root, "PROJECT_SOURCE_DIR", root["PROJECT_SOURCE_DIR"] or CFAKE_SRCDIR)
+  _scope_set(root, "PROJECT_BINARY_DIR", root["PROJECT_BINARY_DIR"] or CFAKE_BUILDDIR)
   _scope_set(root, "CMAKE_COMPILER_IS_GNUCXX", (root["CMAKE_CXX_COMPILER_ID"] == "GNU" or root["CMAKE_CXX_COMPILER_ID"] == "Clang" or root["CMAKE_CXX_COMPILER_SIMULATE_ID"] == "GNU") and "1" or "")
   _scope_set(root, "CMAKE_COMPILER_IS_GNUCC", (root["CMAKE_C_COMPILER_ID"] == "GNU" or root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_SIMULATE_ID"] == "GNU") and "1" or "")
   _scope_set(root, "CMAKE_C_COMPILER_FRONTEND_VARIANT", (root["CMAKE_C_COMPILER_ID"] == "Clang" or root["CMAKE_C_COMPILER_ID"] == "AppleClang") and "Clang" or "GNU")
@@ -13373,7 +13373,7 @@ local function init_state(tc, defines)
   cache_note("BUILD_TESTING", "BOOL", "Enable tests (enable_testing)", "builtin")
   cache_note("CFAKE_ALLOW_NETWORK", "BOOL", "Allow network downloads in file(DOWNLOAD) and add_custom_command -P scripts (default OFF)", "builtin")
   cache_note("CFAKE_FIND_BASIC", "BOOL", "Fast package search: try pkg-config and compiler link probes before Find<Pkg> modules/config files; fall back to package files when probes fail (default OFF)", "builtin")
-  dir_stack[#dir_stack+1] = {src = REPL_SRCDIR, bin = REPL_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
+  dir_stack[#dir_stack+1] = {src = CFAKE_SRCDIR, bin = CFAKE_BUILDDIR, defines = {}, includes = {}, link_libs = {}}
 end
 S.init_state = init_state
 
@@ -13503,7 +13503,7 @@ end
 -- ============ main entry called from C via dofile return? C calls repl_main(src,bin,defines,tc) ============
 function repl_main(srcdir, builddir, tc)
   srcdir = S._norm_abs(srcdir); builddir = S._norm_abs(builddir)
-  REPL_SRCDIR = srcdir; REPL_BUILDDIR = builddir
+  CFAKE_SRCDIR = srcdir; CFAKE_BUILDDIR = builddir
   S.tc = tc or {}
   -- Compiler identity: probe macros per language. User -D wins.
   -- Bespoke compilers: -DCMAKE_<LANG>_COMPILER_ID=CPROC
@@ -13520,7 +13520,7 @@ function repl_main(srcdir, builddir, tc)
     S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or _xver
   end
 
-  init_state(S.tc, REPL_DEFINES)
+  init_state(S.tc, CFAKE_DEFINES)
   -- GNUInstallDirs values are filled by our module; preset FULL_ defaults so scripts that skip include() still work
   local prefix = get_var("CMAKE_INSTALL_PREFIX") or ""
   local function setdir(name, rel)
@@ -13549,7 +13549,7 @@ function repl_main(srcdir, builddir, tc)
   -- module path defaults
   local mp = get_var("CMAKE_MODULE_PATH") or ""
   set_var("CMAKE_MODULE_PATH", mp)
-  local listfile = REPL_SRCDIR .. "/CMakeLists.txt"
+  local listfile = CFAKE_SRCDIR .. "/CMakeLists.txt"
   local nodes = parse_file(listfile)
   prof("parsed")
   local ok, res = _ts_exec_file(nodes, listfile)
@@ -13587,7 +13587,7 @@ function repl_main(srcdir, builddir, tc)
   if os.getenv("CFAKE_PROFILE") then io.stderr:write("PROFILE deepcopy calls=" .. S._prof_counts.dc_calls .. " entries=" .. S._prof_counts.dc_entries .. "\n") end
   prof("eval-done")
   -- expose results to C emitter via globals
-  _G.REPL_RESULT = {
+  _G.CFAKE_RESULT = {
     targets = targets, target_order = target_order, alias_map = alias_map,
     installs = installs, customs = customs, tests = tests_list,
     cache = cache_vars, cache_meta = cache_meta, cache_order = cache_order, scope = scopes[1], projects = projects,
@@ -13603,7 +13603,7 @@ end
 
 -- cmake -P script mode: evaluate one script file, write no build files.
 function repl_script(scriptfile, workdir, tc)
-  REPL_SRCDIR = workdir; REPL_BUILDDIR = workdir
+  CFAKE_SRCDIR = workdir; CFAKE_BUILDDIR = workdir
   S.tc = tc or {}
   do
     local _cid, _cver = _compiler_id_and_version(tc and tc.CC, false)
@@ -13615,7 +13615,7 @@ function repl_script(scriptfile, workdir, tc)
     S.tc.CMAKE_C_COMPILER_VERSION = cache_vars["CMAKE_C_COMPILER_VERSION"] or _cver
     S.tc.CMAKE_CXX_COMPILER_VERSION = cache_vars["CMAKE_CXX_COMPILER_VERSION"] or _xver
   end
-  init_state(S.tc, REPL_DEFINES)
+  init_state(S.tc, CFAKE_DEFINES)
   -- -P scripts run from the generated Makefile. The knob arrives either
   -- as -DCFAKE_ALLOW_NETWORK=... at configure time (persisted in
   -- config.mak, exported by make) or through the environment at make time.
@@ -13640,7 +13640,7 @@ function repl_script(scriptfile, workdir, tc)
   return 0
 end
 
--- C driver calls: dofile then repl_main(REPL_SRCDIR, REPL_BUILDDIR, repl.toolchain())
+-- C driver calls: dofile then repl_main(CFAKE_SRCDIR, CFAKE_BUILDDIR, repl.toolchain())
 
 -- ================= emitter (config.mak + Makefile) =================
 -- Q4 elaborated (HOST_TOOLS): per-target opt-in property.
@@ -13814,7 +13814,7 @@ local function rel_or_abs(builddir, path)
   end
   local _norm = S._norm_abs(path)
   local _bd = S._norm_abs(builddir)
-  local _sd = (REPL_SRCDIR and REPL_SRCDIR ~= "") and S._norm_abs(REPL_SRCDIR) or nil
+  local _sd = (CFAKE_SRCDIR and CFAKE_SRCDIR ~= "") and S._norm_abs(CFAKE_SRCDIR) or nil
   if _norm == _bd then _cv = "."
   elseif _norm:sub(1, #_bd + 1) == _bd .. "/" then _cv = _norm:sub(#_bd + 2)
   elseif _sd and (_norm == _sd or _norm:sub(1, #_sd + 1) == _sd .. "/") then
@@ -13895,11 +13895,11 @@ S._target_out_dir_abs = function(t)
   return t.dir_bin
 end
 local function target_out_rel(t)
-  return S._rel_join(rel_or_abs(REPL_BUILDDIR, S._target_out_dir_abs(t)), target_filename(t))
+  return S._rel_join(rel_or_abs(CFAKE_BUILDDIR, S._target_out_dir_abs(t)), target_filename(t))
 end
 local function target_out_abs(t) return S._target_out_dir_abs(t) .. "/" .. target_filename(t) end
 S._target_depfile_rel = function(t)
-  local b = rel_or_abs(REPL_BUILDDIR, t.dir_bin)
+  local b = rel_or_abs(CFAKE_BUILDDIR, t.dir_bin)
   if b == "." then b = "" end
   return (b == "" and "" or (b .. "/")) .. "CMakeFiles/" .. tostring(t.name) .. ".dir/link.d"
 end
@@ -14183,8 +14183,8 @@ local function deps_on_str(t)
       if not dd:find(":", 1, true) and not dd:find("%%", 1, true) then parts[#parts+1] = dd end
     elseif custom_targets[dd] then parts[#parts+1] = dd
     elseif generated and generated[dd] then parts[#parts+1] = dd
-    elseif dd:sub(1,1) == "/" and generated and generated[rel_or_abs(REPL_BUILDDIR, dd)] then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
-    elseif dd:sub(1,1) == "/" then parts[#parts+1] = rel_or_abs(REPL_BUILDDIR, dd)
+    elseif dd:sub(1,1) == "/" and generated and generated[rel_or_abs(CFAKE_BUILDDIR, dd)] then parts[#parts+1] = rel_or_abs(CFAKE_BUILDDIR, dd)
+    elseif dd:sub(1,1) == "/" then parts[#parts+1] = rel_or_abs(CFAKE_BUILDDIR, dd)
     else parts[#parts+1] = dd end
     end
   end
@@ -14663,9 +14663,9 @@ script_mode_command = function(cmd)
     if #_parts >= 2 then return script_mode_command(_parts) end
     return nil
   end
-  if first ~= "cfake" and first ~= "${CMAKE_COMMAND}" and first ~= "cmake" and first ~= "cmake-repl" and not first:match("/cfake$") and not first:match("/cmake$") and not first:match("/cmake%-repl$") and not first:match("cfake%-lua") and not first:match("cfake%-jit") then
+  if first ~= "cfake" and first ~= "${CMAKE_COMMAND}" and first ~= "cmake" and first ~= "cfake" and not first:match("/cfake$") and not first:match("/cmake$") and not first:match("/cmake%-repl$") and not first:match("cfake%-lua") and not first:match("cfake%-jit") then
     local _ef = expand_all(first, nil)
-    if _ef ~= "cfake" and _ef ~= "cmake" and _ef ~= "cmake-repl" and not _ef:match("/cfake$") and not _ef:match("/cmake$") and not _ef:match("/cmake%-repl$") and not _ef:match("cfake%-") then return nil end
+    if _ef ~= "cfake" and _ef ~= "cmake" and _ef ~= "cfake" and not _ef:match("/cfake$") and not _ef:match("/cmake$") and not _ef:match("/cmake%-repl$") and not _ef:match("cfake%-") then return nil end
     first = _ef
   end
   if tostring(cmd[2] or "") == "-E" then
@@ -14892,9 +14892,9 @@ script_mode_command = function(cmd)
 end
 function repl_emit_files(srcdir, builddir)
   srcdir = S._norm_abs(srcdir); builddir = S._norm_abs(builddir)
-  REPL_SRCDIR = srcdir; REPL_BUILDDIR = builddir
+  CFAKE_SRCDIR = srcdir; CFAKE_BUILDDIR = builddir
   prof("emit-start")
-  local R = REPL_RESULT
+  local R = CFAKE_RESULT
   local tc = R.tc or repl.toolchain()
   local prefix = R.get_var("CMAKE_INSTALL_PREFIX") or ""
   local function gv(n) return R.get_var(n) end
@@ -15036,7 +15036,7 @@ function repl_emit_files(srcdir, builddir)
   local _mk_total = 0
   local _mk_writes = 0
   local function mw(_s)
-    if _s:sub(1, 1) == "\t" then _s = S._rewrite_abs_paths(_s, builddir, REPL_SRCDIR) end
+    if _s:sub(1, 1) == "\t" then _s = S._rewrite_abs_paths(_s, builddir, CFAKE_SRCDIR) end
     _mk_writes = _mk_writes + 1
     _mk_total = _mk_total + #_s
     _mk_parts[#_mk_parts+1] = _s
@@ -15256,7 +15256,7 @@ function repl_emit_files(srcdir, builddir)
     local _parts = {}
     for _s in tostring(_base):gmatch("[^/]+") do _parts[#_parts+1] = _s end
     local _top = {}
-    for _s in tostring(REPL_BUILDDIR):gmatch("[^/]+") do _top[#_top+1] = _s end
+    for _s in tostring(CFAKE_BUILDDIR):gmatch("[^/]+") do _top[#_top+1] = _s end
     local _walk = {}
     for _i, _v in ipairs(_parts) do _walk[_i] = _v end
     for _u = 1, _nup do _walk[#_walk] = nil end
@@ -15265,8 +15265,8 @@ function repl_emit_files(srcdir, builddir)
     if _eq then
       local _tail = {}
       for _i = _nup + 1, #_segs do _tail[#_tail+1] = _segs[_i] end
-      if #_tail == 0 then return REPL_BUILDDIR end
-      return REPL_BUILDDIR .. "/" .. table.concat(_tail, "/")
+      if #_tail == 0 then return CFAKE_BUILDDIR end
+      return CFAKE_BUILDDIR .. "/" .. table.concat(_tail, "/")
     end
     -- Not the top dir: the relative path points at a subdirectory
     -- that has no Makefile (parent of a nested target binary dir).
@@ -15275,7 +15275,7 @@ function repl_emit_files(srcdir, builddir)
     -- so install works; keep trailing components.
     local _allup = true
     for _, _s in ipairs(_segs) do if _s ~= ".." and _s ~= "." then _allup = false break end end
-    if _allup then return REPL_BUILDDIR end
+    if _allup then return CFAKE_BUILDDIR end
     return _p
   end
   -- POST_STAMPS must be defined before all: is read. Make expands rule
@@ -15319,8 +15319,8 @@ function repl_emit_files(srcdir, builddir)
     if _use_automoc and t.type ~= "INTERFACE" then
       local _adir = t.props.AUTOGEN_BUILD_DIR
       if _adir == nil or _adir == "" then _adir = t.dir_bin .. "/" .. t.name .. "_autogen" end
-      if _adir:sub(1,1) ~= "/" then _adir = REPL_BUILDDIR .. "/" .. _adir end
-      local _ts = S._rel_join(rel_or_abs(REPL_BUILDDIR, _adir), "timestamp")
+      if _adir:sub(1,1) ~= "/" then _adir = CFAKE_BUILDDIR .. "/" .. _adir end
+      local _ts = S._rel_join(rel_or_abs(CFAKE_BUILDDIR, _adir), "timestamp")
       mw(_ts .. ":\n")
       mw("\t$(Q)mkdir -p " .. dirname(_ts) .. " && touch -- '" .. _ts:gsub("'", "'\\''") .. "'\n\n")
     end
@@ -15508,7 +15508,7 @@ function repl_emit_files(srcdir, builddir)
         if _has_cxx and (#_added > 0 or _has_moc) then
           local _autogen_dir = t.props.AUTOGEN_BUILD_DIR
           if _autogen_dir == nil or _autogen_dir == "" then _autogen_dir = t.dir_bin .. "/" .. t.name .. "_autogen"
-          elseif tostring(_autogen_dir):sub(1,1) ~= "/" then _autogen_dir = REPL_BUILDDIR .. "/" .. tostring(_autogen_dir) end
+          elseif tostring(_autogen_dir):sub(1,1) ~= "/" then _autogen_dir = CFAKE_BUILDDIR .. "/" .. tostring(_autogen_dir) end
           t._autogen_dir = _autogen_dir
           t._mocs_unity = _autogen_dir .. "/mocs_compilation.cpp"
           t.sources[#t.sources+1] = t._mocs_unity
@@ -15527,7 +15527,7 @@ function repl_emit_files(srcdir, builddir)
           if data then
             local base = stem_of(basename(sp))
             if data:find(base .. ".moc", 1, true) then
-              local _mocout = S._rel_join(rel_or_abs(REPL_BUILDDIR, t.dir_bin), t.name .. "_autogen/include/" .. base .. ".moc")
+              local _mocout = S._rel_join(rel_or_abs(CFAKE_BUILDDIR, t.dir_bin), t.name .. "_autogen/include/" .. base .. ".moc")
               _mocincs[#_mocincs+1] = {out = _mocout, src = sp}
             end
           end
@@ -15602,7 +15602,7 @@ function repl_emit_files(srcdir, builddir)
       if _autogen_dir == nil or _autogen_dir == "" then
         _autogen_dir = t.dir_bin .. "/" .. t.name .. "_autogen"
       elseif tostring(_autogen_dir):sub(1,1) ~= "/" then
-        _autogen_dir = REPL_BUILDDIR .. "/" .. tostring(_autogen_dir)
+        _autogen_dir = CFAKE_BUILDDIR .. "/" .. tostring(_autogen_dir)
       else
         _autogen_dir = tostring(_autogen_dir)
       end
@@ -15637,7 +15637,7 @@ function repl_emit_files(srcdir, builddir)
     if _adir == nil or _adir == "" then
       _adir = t.dir_bin .. "/" .. t.name .. "_autogen"
     elseif tostring(_adir):sub(1,1) ~= "/" then
-      _adir = REPL_BUILDDIR .. "/" .. tostring(_adir)
+      _adir = CFAKE_BUILDDIR .. "/" .. tostring(_adir)
     else
       _adir = tostring(_adir)
     end
@@ -15677,8 +15677,8 @@ function repl_emit_files(srcdir, builddir)
     local _parents = {
       {"CurrentSource", t.dir_src},
       {"CurrentBinary", t.dir_bin},
-      {"ProjectSource", R.get_var("CMAKE_SOURCE_DIR") or REPL_SRCDIR or ""},
-      {"ProjectBinary", R.get_var("CMAKE_BINARY_DIR") or REPL_BUILDDIR or ""},
+      {"ProjectSource", R.get_var("CMAKE_SOURCE_DIR") or CFAKE_SRCDIR or ""},
+      {"ProjectBinary", R.get_var("CMAKE_BINARY_DIR") or CFAKE_BUILDDIR or ""},
     }
     local _seed, _parent = nil, nil
     for _, _p in ipairs(_parents) do
@@ -16434,9 +16434,9 @@ function repl_emit_files(srcdir, builddir)
             end
           end
           if #_pch_headers > 0 then
-            _pch_rel = S._rel_join(rel_or_abs(REPL_BUILDDIR, t.dir_bin), "CMakeFiles/" .. t.name .. ".dir/cmake_pch.hxx")
+            _pch_rel = S._rel_join(rel_or_abs(CFAKE_BUILDDIR, t.dir_bin), "CMakeFiles/" .. t.name .. ".dir/cmake_pch.hxx")
             local _pch_abs = _pch_rel
-            if _pch_rel:sub(1,1) ~= "/" then _pch_abs = REPL_BUILDDIR .. "/" .. _pch_rel end
+            if _pch_rel:sub(1,1) ~= "/" then _pch_abs = CFAKE_BUILDDIR .. "/" .. _pch_rel end
             local _h = io.popen("mkdir -p -- '" .. dirname(_pch_abs):gsub("'", "'\\''") .. "'"); if _h then _h:close() end
             local _pf = io.open(_pch_abs, "w")
             if _pf then
@@ -16676,7 +16676,7 @@ function repl_emit_files(srcdir, builddir)
       end
       if t._autogen_dir then
         local _autogen_dir2 = t._autogen_dir or (t.dir_bin .. "/" .. t.name .. "_autogen")
-        dir_incs[#dir_incs+1] = rel_or_abs(REPL_BUILDDIR, _autogen_dir2 .. "/include")
+        dir_incs[#dir_incs+1] = rel_or_abs(CFAKE_BUILDDIR, _autogen_dir2 .. "/include")
       end
       if moc_bin ~= "" then
         local _mocflags = ""
@@ -16691,7 +16691,7 @@ function repl_emit_files(srcdir, builddir)
         local _unity_lines = {}
         local _autogen_dir = t._autogen_dir or (t.dir_bin .. "/" .. t.name .. "_autogen")
         for _, _hh in ipairs(t._automoc_headers) do
-          local _mocout = rel_or_abs(REPL_BUILDDIR, _autogen_dir .. "/include/moc_" .. _hh.stem .. ".cpp")
+          local _mocout = rel_or_abs(CFAKE_BUILDDIR, _autogen_dir .. "/include/moc_" .. _hh.stem .. ".cpp")
           _unity_lines[#_unity_lines+1] = '#include "moc_' .. _hh.stem .. '.cpp"'
           automoc_out[#automoc_out+1] = _mocout
           mw(_mocout .. ": " .. rel_or_abs(builddir, _hh.header) .. (moc_dep ~= "" and (" " .. moc_dep) or "") .. "\n")
@@ -16700,7 +16700,7 @@ function repl_emit_files(srcdir, builddir)
         end
         if t._mocs_unity then
           local _unity_abs = t._mocs_unity
-          if _unity_abs:sub(1,1) ~= "/" then _unity_abs = REPL_BUILDDIR .. "/" .. _unity_abs end
+          if _unity_abs:sub(1,1) ~= "/" then _unity_abs = CFAKE_BUILDDIR .. "/" .. _unity_abs end
           do local _mh = io.popen("mkdir -p -- '" .. dirname(_unity_abs):gsub("'", "'\\''") .. "'"); if _mh then _mh:close() end end
           local _uf = assert(io.open(_unity_abs, "w"))
           _uf:write("// generated by cfake AUTOMOC unity\n")
@@ -17912,18 +17912,18 @@ function repl_emit_files(srcdir, builddir)
   -- Oracle only generates an install target when the project defined
   -- install() rules. With none (e.g. CMAKE_INSTALL_PREFIX empty gates
   -- them off, luv), `make install` must fail "No rule to make target"
-  -- instead of silently doing nothing. cfake --install (REPL_INSTALL_ONLY)
+  -- instead of silently doing nothing. cfake --install (CFAKE_INSTALL_ONLY)
   -- keeps the target so the driver still reaches the rules when present;
   -- with zero installs there is nothing to run and oracle fails too.
   if #(R.installs or {}) > 0 then
-    mw("ifeq ($(REPL_INSTALL_ONLY),1)\ninstall:\nelse\ninstall: all\nendif\n")
+    mw("ifeq ($(CFAKE_INSTALL_ONLY),1)\ninstall:\nelse\ninstall: all\nendif\n")
   end
   local _inst_comp = nil
   local function iw(s)
     if _inst_comp ~= nil and type(s) == "string" and s:sub(1,1) == "\t" and s:sub(-1) == "\n" then
       local body = s:sub(2, -2)
       body = body:gsub("^%$%(Q%)", "")
-      mw("\t$(Q)if [ -z \"$(REPL_COMPONENT)\" ] || [ \"$(REPL_COMPONENT)\" = \"" .. _inst_comp .. "\" ]; then " .. body .. "; fi\n")
+      mw("\t$(Q)if [ -z \"$(CFAKE_COMPONENT)\" ] || [ \"$(CFAKE_COMPONENT)\" = \"" .. _inst_comp .. "\" ]; then " .. body .. "; fi\n")
     else
       mw(s)
     end
@@ -18060,7 +18060,7 @@ function repl_emit_files(srcdir, builddir)
               local _hp = tostring(_h)
               local _src = _hp
               if _hp:sub(1,1) ~= "/" then
-                local _cands2 = {(rec.dir and rec.dir.src) or "", (t.dir_src or ""), dirname(t.dir_src or ""), (t.dir_bin or builddir), REPL_SRCDIR}
+                local _cands2 = {(rec.dir and rec.dir.src) or "", (t.dir_src or ""), dirname(t.dir_src or ""), (t.dir_bin or builddir), CFAKE_SRCDIR}
                 for _, _base in ipairs(_cands2) do
                   if _base ~= "" and file_exists(_base .. "/" .. _hp) then _src = _base .. "/" .. _hp; break end
                 end
@@ -18116,7 +18116,7 @@ function repl_emit_files(srcdir, builddir)
           if file_exists(_cs) then srcd = _cs elseif file_exists(_cb) then srcd = _cb else srcd = _cs end
         elseif not file_exists(dd) then
           -- absolute build-tree path that does not exist: try matching tail under source dir (e.g. build/include/llvm-c -> src/include/llvm-c, contents identical for plain headers; generated ones live under build include/llvm which exists)
-          local _rel = dd:match("^" .. REPL_BUILDDIR:gsub("%W", "%%%1") .. "/(.+)$") or dd:match("^" .. (builddir):gsub("%W", "%%%1") .. "/(.+)$")
+          local _rel = dd:match("^" .. CFAKE_BUILDDIR:gsub("%W", "%%%1") .. "/(.+)$") or dd:match("^" .. (builddir):gsub("%W", "%%%1") .. "/(.+)$")
           if _rel then local _cand = (rec.dir.src or srcdir) .. "/" .. _rel; local _h = io.popen("test -d \"" .. _cand:gsub('"', '\\"') .. "\" && echo y"); local _o = _h and _h:read("*a"); if _h then _h:close() end; if _o and _o:find("y") then srcd = _cand end end
         end
         local trailing = dd:sub(-1) == "/"
@@ -18356,7 +18356,7 @@ function repl_emit_files(srcdir, builddir)
     local _proj = get_var("CMAKE_PROJECT_NAME") or R.project_name or ""
     local _bt = tostring(get_var("CMAKE_BUILD_TYPE") or "")
     local _ip = tostring(get_var("CMAKE_INSTALL_PREFIX") or "")
-    local _src = tostring(get_var("CMAKE_SOURCE_DIR") or REPL_SRCDIR or "")
+    local _src = tostring(get_var("CMAKE_SOURCE_DIR") or CFAKE_SRCDIR or "")
     local _mkp = ""
     do
       local _h = io.popen("command -v make 2>/dev/null")
@@ -18448,7 +18448,7 @@ function repl_emit_files(srcdir, builddir)
           local _bi = sx:match("^%$<BUILD_INTERFACE:(.*)>$") or sx:match("^%$<BUILD_LOCAL_INTERFACE:(.*)>$")
           local _ii = sx:match("^%$<INSTALL_INTERFACE:(.*)>$")
           if _ii then sx = _ii elseif _bi then sx = _bi end
-          if not sx:find(REPL_BUILDDIR, 1, true) and not sx:find(REPL_SRCDIR, 1, true) then _incs2[#_incs2+1] = sx end
+          if not sx:find(CFAKE_BUILDDIR, 1, true) and not sx:find(CFAKE_SRCDIR, 1, true) then _incs2[#_incs2+1] = sx end
         end
         if #_incs2 > 0 then _props2[#_props2+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(_incs2, ";") .. '"' end
         if #_props2 > 0 then _lines2[#_lines2+1] = "set_target_properties(" .. _ns2 .. _ename2 .. " PROPERTIES " .. table.concat(_props2, " ") .. ")\n" end
@@ -18506,7 +18506,7 @@ function repl_emit_files(srcdir, builddir)
             elseif _bi then sx = _bi end
             -- never bake build/source tree paths into an installed description;
             -- pkg-config Cflags (or the consumer's CPPFLAGS) carry the real -I.
-            if not sx:find(REPL_BUILDDIR, 1, true) and not sx:find(REPL_SRCDIR, 1, true) then incs[#incs+1] = sx end
+            if not sx:find(CFAKE_BUILDDIR, 1, true) and not sx:find(CFAKE_SRCDIR, 1, true) then incs[#incs+1] = sx end
           end
           -- Define the imported target so config-mode consumers that
           -- include this file get usable targets. Flags stay name-based.
@@ -18553,7 +18553,7 @@ end
 -- Kind: option | dependent | cache | define (-D only) | builtin.
 -- Dependent options also append " [if: <condition>]" to the doc field.
 function repl_list_vars()
-  local R = REPL_RESULT
+  local R = CFAKE_RESULT
   local meta = R.cache_meta or {}
   local order = R.cache_order or {}
   local seen_alias = {}

@@ -229,10 +229,10 @@ int main(int argc, char **argv) {
     char icmd[8192];
     char ibuf[4096];
     const char *idir = abspath(install_dir, ibuf, sizeof ibuf);
-    if (prefix_arg && component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 REPL_COMPONENT='%s' prefix='%s'", idir, component_arg, prefix_arg);
-    else if (prefix_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 prefix='%s'", idir, prefix_arg);
-    else if (component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1 REPL_COMPONENT='%s'", idir, component_arg);
-    else snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= REPL_INSTALL_ONLY=1", idir);
+    if (prefix_arg && component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= CFAKE_INSTALL_ONLY=1 CFAKE_COMPONENT='%s' prefix='%s'", idir, component_arg, prefix_arg);
+    else if (prefix_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= CFAKE_INSTALL_ONLY=1 prefix='%s'", idir, prefix_arg);
+    else if (component_arg) snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= CFAKE_INSTALL_ONLY=1 CFAKE_COMPONENT='%s'", idir, component_arg);
+    else snprintf(icmd, sizeof icmd, "make -C '%s' install POST_STAMPS= CFAKE_INSTALL_ONLY=1", idir);
     int irc = system(icmd);
     return irc == 0 ? 0 : 1;
   }

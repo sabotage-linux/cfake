@@ -1,8 +1,8 @@
 # GTest via $PKG_CONFIG (gtest, gtest_main) first, then -lgtest probe.
-if(DEFINED _CMAKE_REPL_FINDGTEST_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDGTEST_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDGTEST_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDGTEST_INCLUDED 1)
 pkg_check_modules(_GTEST_PC gtest)
 if(_GTEST_PC_FOUND)
   set(GTEST_INCLUDE_DIRS "${_GTEST_PC_INCLUDE_DIRS}")

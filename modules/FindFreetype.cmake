@@ -1,9 +1,9 @@
 # Freetype: pkg-config first for flags/version, compiler probes for the
 # header and library. No include/lib paths are hardcoded.
-if(DEFINED _CMAKE_REPL_FINDFREETYPE_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDFREETYPE_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDFREETYPE_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDFREETYPE_INCLUDED 1)
 set(FREETYPE_FOUND FALSE)
 pkg_check_modules(PC_FREETYPE QUIET freetype2)
 if(PC_FREETYPE_FOUND)

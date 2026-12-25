@@ -1,9 +1,9 @@
-# cmake-repl GNUInstallDirs: lib, never lib64. No filesystem probes.
+# cfake GNUInstallDirs: lib, never lib64. No filesystem probes.
 # FULL_ vars are prefix + relative. Empty prefix yields /bin, /lib, ...
-if(DEFINED _CMAKE_REPL_GNUINSTALLDIRS_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_GNUINSTALLDIRS_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_GNUINSTALLDIRS_INCLUDED 1)
+set(_CMAKE_CFAKE_GNUINSTALLDIRS_INCLUDED 1)
 set(_prefix "${CMAKE_INSTALL_PREFIX}")
 if("${_prefix}" STREQUAL "/")
   set(_prefix "")

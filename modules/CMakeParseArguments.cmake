@@ -1,5 +1,5 @@
-# cmake_parse_arguments is implemented natively by cmake-repl.
-if(DEFINED _CMAKE_REPL_CMAKEPARSEARGUMENTS_INCLUDED)
+# cmake_parse_arguments is implemented natively by cfake.
+if(DEFINED _CMAKE_CFAKE_CMAKEPARSEARGUMENTS_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_CMAKEPARSEARGUMENTS_INCLUDED 1)
+set(_CMAKE_CFAKE_CMAKEPARSEARGUMENTS_INCLUDED 1)

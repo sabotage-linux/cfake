@@ -2144,22 +2144,22 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     lua_pushcfunction(L, th_gc); lua_setfield(L, -2, "__gc");
     lua_pushcfunction(L, l_th_flat); lua_setfield(L, -2, "__tostring");
     lua_pop(L, 1); }
-  lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
-  lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");
-  if (scriptfile) { lua_pushstring(L, scriptfile); lua_setglobal(L, "REPL_SCRIPT"); }
+  lua_pushstring(L, srcdir); lua_setglobal(L, "CFAKE_SRCDIR");
+  lua_pushstring(L, builddir); lua_setglobal(L, "CFAKE_BUILDDIR");
+  if (scriptfile) { lua_pushstring(L, scriptfile); lua_setglobal(L, "CFAKE_SCRIPT"); }
   resolve_exepath(argv0);
-  lua_pushstring(L, g_argv0); lua_setglobal(L, "REPL_EXE_PATH");
+  lua_pushstring(L, g_argv0); lua_setglobal(L, "CFAKE_EXE_PATH");
   { const char *share = repl_share_dir(argv0);
-    lua_pushstring(L, share); lua_setglobal(L, "REPL_SHARE");
+    lua_pushstring(L, share); lua_setglobal(L, "CFAKE_SHARE");
     /* dev-tree convenience: ./modules next to the source tree, or the
-       exe dir's sibling modules/ (cmake-repl/cfake dev layout) */
-    if (access("modules/GNUInstallDirs.cmake", 0) == 0) { lua_pushstring(L, "."); lua_setglobal(L, "REPL_SHARE"); }
+       exe dir's sibling modules/ (cfake/cfake dev layout) */
+    if (access("modules/GNUInstallDirs.cmake", 0) == 0) { lua_pushstring(L, "."); lua_setglobal(L, "CFAKE_SHARE"); }
     else {
       char _db[2048]; snprintf(_db, sizeof _db, "%s", g_argv0);
       char *_sl = strrchr(_db, '/');
       if (_sl) { *_sl = 0;
         char _mb[2400]; snprintf(_mb, sizeof _mb, "%s/modules/GNUInstallDirs.cmake", _db);
-        if (access(_mb, 0) == 0) { lua_pushstring(L, _db); lua_setglobal(L, "REPL_SHARE"); }
+        if (access(_mb, 0) == 0) { lua_pushstring(L, _db); lua_setglobal(L, "CFAKE_SHARE"); }
       }
     } }
   /* defines table */
@@ -2194,7 +2194,7 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
     lua_pushstring(L, vbuf); lua_setfield(L, -2, name);
   }
   if (prefix_override) { lua_pushstring(L, prefix_override); lua_setfield(L, -2, "CMAKE_INSTALL_PREFIX"); }
-  lua_setglobal(L, "REPL_DEFINES");
+  lua_setglobal(L, "CFAKE_DEFINES");
   /* Load the embedded evaluator (bin2c source bytes). Source text,
      not bytecode: LuaJIT rejects Lua 5.2 bytecode. */
   if (luaL_loadbuffer(L, (const char *)cfake_eval_lua, cfake_eval_lua_len, "cfake-eval") != 0 || lua_pcall(L, 0, 0, 0) != 0) {

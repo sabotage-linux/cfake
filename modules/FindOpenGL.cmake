@@ -1,10 +1,10 @@
 # OpenGL via compiler link probes.  Do not copy pkg-config's transitive
 # includes/libs into consumers: pkg-config files for GL stacks often list
 # internal/driver include dirs that must not leak into every target.
-if(DEFINED _CMAKE_REPL_FINDOPENGL_INCLUDED)
+if(DEFINED _CMAKE_CFAKE_FINDOPENGL_INCLUDED)
   return()
 endif()
-set(_CMAKE_REPL_FINDOPENGL_INCLUDED 1)
+set(_CMAKE_CFAKE_FINDOPENGL_INCLUDED 1)
 set(OPENGL_INCLUDE_DIR "")
 set(OPENGL_INCLUDE_DIRS "")
 if(COMMAND check_library_exists)

@@ -36,7 +36,7 @@ OBJS := $(SRCS:.c=.o)
 
 all: cfake $(FAKECC)
 
-src/version.h: VERSION tools/make-version.sh
+src/version.h: VERSION
 	@sh tools/make-version.sh
 
 ifeq ($(USE_LUAJIT),1)
@@ -59,7 +59,6 @@ LUA_INCS := -I$(LUA_DIR)
 endif
 
 src/%.o: src/%.c src/version.h
-	@sh tools/make-version.sh
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
 
 src/eval_data.o: src/eval_data.c

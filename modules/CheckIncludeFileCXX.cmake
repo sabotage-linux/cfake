@@ -1,4 +1,4 @@
-if(DEFINED _CMAKE_REPL_CheckIncludeFileCXX)
+if(DEFINED _CMAKE_CFAKE_CheckIncludeFileCXX)
   return()
 endif()
-set(_CMAKE_REPL_CheckIncludeFileCXX 1)
+set(_CMAKE_CFAKE_CheckIncludeFileCXX 1)
