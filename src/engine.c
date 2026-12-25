@@ -43,7 +43,6 @@ static char g_argv0[2048];
 const char *repl_share_dir(const char *argv0) {
   (void)argv0;
   const char *env = getenv("CFAKE_SHARE");
-  if (!env || !*env) env = getenv("CFAKE_SHARE");
   if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
   char exebuf[2048];
   ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
