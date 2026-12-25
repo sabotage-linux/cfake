@@ -181,8 +181,7 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
       /* accept silently: compat flag */
     } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
-      printf("cfake " CFAKE_VERSION_FULL " (drop-in cmake replacement; C + Lua)\n"
-             "generated Makefiles never call back into cfake\n");
+      printf("cfake " CFAKE_VERSION_FULL " (drop-in cmake replacement; C + Lua)\n");
       return 0;
     } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
       printf("cfake " CFAKE_VERSION_FULL " -- usage: cfake [options] [source-dir]\n"
