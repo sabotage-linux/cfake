@@ -11245,10 +11245,9 @@ local function find_module_file(name)
       S._sys_module_dirs = {}
       local _seen_sd = {}
       local _found_sd = {}
-      for _, _pat in ipairs({"/usr/share/cmake-*/Modules", "/usr/share/cmake/Modules", "/usr/local/share/cmake-*/Modules", "/usr/local/share/cmake/Modules"}) do
+      for _, _pat in ipairs({"/usr/share/cmake/Modules", "/usr/share/cmake-*/Modules"}) do
         for _, _ln in ipairs(ls_glob(_pat)) do if _ln ~= "" and not _seen_sd[_ln] then _seen_sd[_ln] = true; _found_sd[#_found_sd+1] = _ln end end
       end
-      table.sort(_found_sd)
       S._sys_module_dirs = _found_sd
     end
     for _, _ln in ipairs(S._sys_module_dirs) do dirs[#dirs+1] = _ln end
