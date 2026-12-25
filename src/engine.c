@@ -37,24 +37,55 @@ static const char *G_srcdir, *G_builddir;
 static char g_share[2048];
 static char g_argv0[2048];
 
+/* Resolve argv[0] to the real executable path, once per run.
+   Contains a slash: use it directly. Otherwise search PATH.
+   If the found path is itself a symlink (bin/cmake -> cfake),
+   readlink() it so the exe dir points at the real binary's home. */
+/* Resolve argv[0] to the real executable path, once per run. Result in
+   g_argv0. Contains a slash: use it directly. Otherwise search PATH.
+   If the found path is itself a symlink (bin/cmake -> cfake),
+   readlink() it so the exe dir points at the real binary's home. */
+static void resolve_exepath(const char *argv0) {
+  const char *a0 = (argv0 && *argv0) ? argv0 : "cfake";
+  snprintf(g_argv0, sizeof g_argv0, "%s", a0);
+  if (!strchr(a0, '/')) {
+    const char *p = getenv("PATH");
+    char cand[2048];
+    if (!p) p = "";
+    while (*p) {
+      const char *colon = strchr(p, ':');
+      size_t plen = colon ? (size_t)(colon - p) : strlen(p);
+      if (plen + strlen(a0) + 2 < sizeof cand) {
+        snprintf(cand, sizeof cand, "%.*s/%s", (int)plen, p, a0);
+        if (access(cand, X_OK) == 0) { snprintf(g_argv0, sizeof g_argv0, "%s", cand); break; }
+      }
+      if (!colon) break;
+      p = colon + 1;
+    }
+  }
+  /* Follow a symlink chain (bounded, so a loop can't spin forever). */
+  char target[2048];
+  for (int i = 0; i < 8; i++) {
+    ssize_t n = readlink(g_argv0, target, sizeof target - 1);
+    if (n <= 0) break;
+    target[n] = 0;
+    snprintf(g_argv0, sizeof g_argv0, "%s", target);
+  }
+}
+
 /* Modules dir: CFAKE_SHARE env wins, else <exe>/../share/cfake.
    eval.lua itself is embedded, so no exe lookup is needed for it.
    Modules stay as installed files: projects include() them by path. */
 const char *repl_share_dir(const char *argv0) {
-  (void)argv0;
   const char *env = getenv("CFAKE_SHARE");
   if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
-  char exebuf[2048];
-  ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
-  if (el > 0) {
-    exebuf[el] = 0;
-    char buf[2048]; snprintf(buf, sizeof buf, "%s", exebuf);
-    char *slash = strrchr(buf, '/');
-    if (slash) {
-      *slash = 0; /* .../bin */
-      char *s2 = strrchr(buf, '/');
-      if (s2) { *s2 = 0; snprintf(g_share, sizeof g_share, "%s/share/cfake", buf); return g_share; }
-    }
+  resolve_exepath(argv0);
+  char buf[2048]; snprintf(buf, sizeof buf, "%s", g_argv0);
+  char *slash = strrchr(buf, '/');
+  if (slash) {
+    *slash = 0; /* .../bin */
+    char *s2 = strrchr(buf, '/');
+    if (s2) { *s2 = 0; snprintf(g_share, sizeof g_share, "%s/share/cfake", buf); return g_share; }
   }
   snprintf(g_share, sizeof g_share, "share/cfake");
   return g_share;
