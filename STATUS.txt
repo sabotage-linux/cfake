@@ -1,11 +1,20 @@
 cfake progress report
 =====================
 
-Updated: 2026-12-24 (Qt5 sweep fixed; fakecc sweep harness documented)
+Updated: 2026-12-25 (final sweep after build-type/autogen/import fixes)
 
 Current state
 -------------
 - Remote /cfake is canonical. Latest fixes are committed in:
+    f820330 eval: follow directory ancestry for imported targets
+    0d4eac6 eval: fix old-style find_package_handle_standard_args
+    3b82073 eval: default build type from environment flags
+    f40b763 eval: preserve double slash in imported link directories
+    0b5dc13 eval: honor source skip properties in autogen
+    94f6f45 eval: lift rpath dir normalizer to target scope
+    b202401 eval: quote install directory paths for spaces
+    055c047 tools: guard tree diff against binary response files
+    0812d0b tools: close stdin for timed sweep builds
     e032e70 eval: match cmake build rpath implicit dirs and ordering
     ef9466b eval: defer imported interface link interface expansion
     366b828 eval: scope imported targets per directory
@@ -50,16 +59,29 @@ Sweep result
 ------------
 - 64 CMake packages in /tmp/sweep-cmake/cmake-pkgs.txt were swept
   with real CMake and cfake using /tmp/sweep-cmake/run-one.sh.
-  Logs:  /tmp/sweep-cmake/logs/<pkg>-<mode>.log
-  Diffs: /tmp/sweep-cmake/logs/<pkg>-diff-new.txt (older helper) and
-         /tmp/sweep-cmake/logs/<pkg>-diff-final.txt (current helper)
+  Logs:  /tmp/sweep-cmake/logs-final/<pkg>-<mode>.log
+  Diffs: /tmp/sweep-cmake/logs-final/<pkg>-diff-final.txt
+- Final sweep (2026-12-25, 64 packages both modes):
+  * 56 packages diff RC=0, including llvm-clang601 (4124 artifacts),
+    llvm23 (5764 artifacts, exact match), dolphin, innoextract,
+    msgpack, mbedtls, tome2, sdl2-sound, tesseract, tigervnc-viewer,
+    wabt, weechat, wla-dx, yaml-cpp and znc.
+  * accepted diff RC=1 categories: libjpeg-turbo (27 ASM sizes),
+    libx265 (18 ASM sizes), obs-studio (19 accepted rundir link/
+    depfile diffs), qt5 (87 accepted config/bootstrap object size
+    diffs), qt6 (4656 artifacts both, 0 missing/extra, 133 accepted
+    AUTOUIC hash-path/rpath/order/size diffs).
+  * known baseline/environment outcomes unchanged: awesome real
+    RC=2/cfake RC=0 diff0; drawpile real RC=1/cfake RC=0;
+    mysql/neovim/softethervpn both RC=2 same install failure;
+    qt4 both RC=2 bootstrap; vvvvvv both RC=1; webkitgtk2 real
+    RC=2/cfake RC=0.
+  Host suite is green after the final code edits.
 - Every unblocked package either matches exactly or has only accepted
   intentional differences.
 - Newly verified with supplied tarballs:
-    llvm-clang601  real/cfake both RC=0; 3115 artifacts, 0 missing/extra,
-                   2 differing (extra -pthread, accepted)
-    llvm23         real/cfake both RC=0; 4019 artifacts, 0 missing/extra,
-                   43 differing (extra -pthread, accepted)
+    llvm-clang601  real/cfake both RC=0; 4124 artifacts, exact match
+    llvm23         real/cfake both RC=0; 5764 artifacts, exact match
     wabt           real/cfake both RC=0; 106 artifacts, 0 differing
                    (recipe now passes -DBUILD_TESTS=OFF for missing gtest)
     dolphin        real/cfake both RC=0; 499 artifacts, 0 differing
@@ -70,11 +92,12 @@ Sweep result
   check_linker_flag results survive helper function scope.
 - Qt6: both real CMake and cfake sweeps pass cleanly (RC=0):
   configure, build and full install. Build-tree comparison with
-  /cfake/tools/fake-tree-diff.py sees 4635 artifacts in both trees,
-  0 missing, 0 extra. Differences are accepted categories only:
-  extra -pthread links, rpath ordering, archive member order,
-  config-test object binary sizes, and build-path-derived AUTOGEN /
-  QT_TESTCASE_SOURCEDIR paths.
+  /cfake/tools/fake-tree-diff.py sees 4656 artifacts in both trees,
+  0 missing, 0 extra, and 133 differing. Differences are accepted
+  categories only: build-path-derived AUTOUIC .qt/<hash> include
+  paths and rpath ordering, archive member order, and config-test
+  object binary sizes. AUTORCC now honors SKIP_AUTOGEN so the extra
+  duplicate qrc objects are gone.
   Installed-tree comparison now matches the real CMake stage exactly:
   10788 entries in both, 0 missing, 0 extra. General fixes landed for
   target headers over-installed via INCLUDES DESTINATION, unfiltered
@@ -105,8 +128,11 @@ Sweep result
 - Accepted intentional differences:
     libjpeg-turbo  27 ASM objects differ only in binary size
     libx265        18 ASM objects differ only in binary size
-    llvm-clang601  2 link commands differ only in extra -pthread
-    llvm23         43 link commands differ only in extra -pthread
+    obs-studio     19 accepted rundir link/depfile path differences
+    qt5            87 accepted config/bootstrap object size diffs
+    qt6            133 accepted AUTOUIC hash/rpath/order/size diffs
+    llvm-clang601  0 differing (exact match)
+    llvm23         0 differing (exact match)
 - General fixes landed this round:
     * precompiled headers honor CMAKE_DISABLE_PRECOMPILE_HEADERS.
     * Makefile rpath flags preserve $ORIGIN dollar signs.
@@ -147,6 +173,19 @@ Sweep result
     * AUTOUIC generates ui_*.h under <target>_autogen/include; AUTORCC
       generates qrc_*.cpp under the CMake-compatible autogen checksum
       directory and adds the object to the target.
+    * AUTOGEN source scanning honors SKIP_AUTOGEN and SKIP_AUTOMOC,
+      SKIP_AUTOUIC, SKIP_AUTORCC.
+    * Imported target visibility follows add_subdirectory ancestry,
+      not only physical source-path prefixes (fixes llvm23 zstd).
+    * project() seeds empty CMAKE_BUILD_TYPE and the final default is
+      Custom only when env CFLAGS/CXXFLAGS/LDFLAGS are set, otherwise
+      empty like CMake; semantics documented in AGENTS.md.
+    * old-style FPHSA calls treat arg 2 as the failure message.
+    * install(DIRECTORY) quotes paths containing spaces.
+    * imported link dirs preserve raw //lib spelling.
+    * build/link rpath dir normalizer shared in target scope.
+    * fake-tree-diff tolerates binary object lines/response files;
+      sweep run-one closes stdin.
 
 Recipe / packaging changes outside /cfake
 -----------------------------------------
@@ -190,18 +229,18 @@ Blocked / environment notes
 - qt5: resolved. Recipe uses configured CC/CXX in the qmake mkspec;
   sweep make wrappers unset FAKE_CC for Qt bootstrap qmake,
   config.tests and CMake probes so host tools/probes run for real;
-  fakecc's linked-tool stub now creates qvkgen outputs. Both real CMake
+  fakecc's linked-tool stub creates qvkgen outputs. Both real CMake
   and cfake complete configure, build and full install (RC=0). Build
-  tree comparison: 5329 artifacts in both, 0 missing, 0 extra, 133
-  differing - all accepted categories (31 config-test object binary
-  sizes, 91 real-built bootstrap qmake objects differing only by
-  debug/build-path bytes, 11 QT_TESTCASE_BUILDDIR path flags). Logs:
-  qt5-real.log, qt5-cfake.log, qt5-diff-full.txt. The diff needed
-  --map because the real tree was moved to /dev/shm after Btrfs
-  metadata exhaustion with two large trees on the root filesystem.
+  tree comparison: 5329 artifacts in both, 0 missing, 0 extra, 87
+  differing - all accepted config-test/bootstrap object binary size
+  differences. Logs: /tmp/sweep-cmake/logs-final/qt5-*.log and
+  qt5-diff-final.txt.
 - qt6: resolved. Both real CMake and cfake complete build and install
-  with RC=0; build-tree artifact diff has no missing/extra files and
-  only accepted differences. Logs: qt6-real.log, qt6-cfake.log.
+  with RC=0; 4656 artifacts in both, 0 missing, 0 extra, 133 accepted
+  differences only. Logs: /tmp/sweep-cmake/logs-final/qt6-*.log and
+  qt6-diff-final.txt.
+- llvm23: resolved. Both real CMake and cfake complete RC=0; 5764
+  artifacts each, 0 missing/extra/differing (exact match).
 - webkitgtk2: cfake completes full build; real CMake aborts early at
   offlineasm because fake LLIntOffsetsExtractor emits no magic values.
 - obs-studio: resolved. Real and cfake configure, build and install
@@ -246,6 +285,10 @@ Work notes (saved while answering questions)
   SOURCE_DATE_EPOCH=0 in their recipes; both rebuilt with 0 differing
   artifacts between real CMake and cfake.
 - /tmp/sweep-cmake work and stage directories were cleaned after
-  verification; logs remain in /tmp/sweep-cmake/logs.
+  verification; logs remain in /tmp/sweep-cmake/logs and
+  /tmp/sweep-cmake/logs-final.
 - Qt5 unblocked and verified in both modes; host suite green after
   fakecc qvkgen stub, harness and AGENTS.md additions.
+- Final sweep completed 2026-12-25; host suite green after the final
+  code edits. Remaining non-zero results are the documented accepted
+  categories and environment baselines only.
