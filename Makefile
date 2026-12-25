@@ -36,7 +36,7 @@ OBJS := $(SRCS:.c=.o)
 
 all: cfake $(FAKECC)
 
-src/version.h: VERSION
+src/version.h: VERSION FORCE
 	@sh tools/make-version.sh
 
 ifeq ($(USE_LUAJIT),1)
