@@ -37,10 +37,6 @@ static const char *G_srcdir, *G_builddir;
 static char g_share[2048];
 static char g_argv0[2048];
 
-/* Resolve argv[0] to the real executable path, once per run.
-   Contains a slash: use it directly. Otherwise search PATH.
-   If the found path is itself a symlink (bin/cmake -> cfake),
-   readlink() it so the exe dir points at the real binary's home. */
 /* Resolve argv[0] to the real executable path, once per run. Result in
    g_argv0. Contains a slash: use it directly. Otherwise search PATH.
    If the found path is itself a symlink (bin/cmake -> cfake),
@@ -75,11 +71,12 @@ static void resolve_exepath(const char *argv0) {
 
 /* Modules dir: CFAKE_SHARE env wins, else <exe>/../share/cfake.
    eval.lua itself is embedded, so no exe lookup is needed for it.
-   Modules stay as installed files: projects include() them by path. */
+   Modules stay as installed files: projects include() them by path.
+   Call resolve_exepath() first; argv0 is not used here. */
 const char *repl_share_dir(const char *argv0) {
+  (void)argv0;
   const char *env = getenv("CFAKE_SHARE");
   if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
-  resolve_exepath(argv0);
   char buf[2048]; snprintf(buf, sizeof buf, "%s", g_argv0);
   char *slash = strrchr(buf, '/');
   if (slash) {
@@ -2150,25 +2147,19 @@ int run_cmake(Toolchain *tc, const char *srcdir, const char *builddir,
   lua_pushstring(L, srcdir); lua_setglobal(L, "REPL_SRCDIR");
   lua_pushstring(L, builddir); lua_setglobal(L, "REPL_BUILDDIR");
   if (scriptfile) { lua_pushstring(L, scriptfile); lua_setglobal(L, "REPL_SCRIPT"); }
-  { char exebuf[4096]; const char *exep = NULL;
-    ssize_t el = readlink("/proc/self/exe", exebuf, sizeof exebuf - 1);
-    if (el > 0) { exebuf[el] = 0; exep = exebuf; }
-    else if (argv0) exep = argv0;
-    if (exep) { lua_pushstring(L, exep); lua_setglobal(L, "REPL_EXE_PATH"); } }
-  { const char *share = repl_share_dir(argv0 ? argv0 : "cfake");
+  resolve_exepath(argv0);
+  lua_pushstring(L, g_argv0); lua_setglobal(L, "REPL_EXE_PATH");
+  { const char *share = repl_share_dir(argv0);
     lua_pushstring(L, share); lua_setglobal(L, "REPL_SHARE");
     /* dev-tree convenience: ./modules next to the source tree, or the
        exe dir's sibling modules/ (cmake-repl/cfake dev layout) */
     if (access("modules/GNUInstallDirs.cmake", 0) == 0) { lua_pushstring(L, "."); lua_setglobal(L, "REPL_SHARE"); }
     else {
-      char _exe2[2048];
-      ssize_t _el = readlink("/proc/self/exe", _exe2, sizeof _exe2 - 1);
-      if (_el > 0) { _exe2[_el] = 0; char _db[2048]; snprintf(_db, sizeof _db, "%s", _exe2);
-        char *_sl = strrchr(_db, '/');
-        if (_sl) { *_sl = 0;
-          char _mb[2400]; snprintf(_mb, sizeof _mb, "%s/modules/GNUInstallDirs.cmake", _db);
-          if (access(_mb, 0) == 0) { lua_pushstring(L, _db); lua_setglobal(L, "REPL_SHARE"); }
-        }
+      char _db[2048]; snprintf(_db, sizeof _db, "%s", g_argv0);
+      char *_sl = strrchr(_db, '/');
+      if (_sl) { *_sl = 0;
+        char _mb[2400]; snprintf(_mb, sizeof _mb, "%s/modules/GNUInstallDirs.cmake", _db);
+        if (access(_mb, 0) == 0) { lua_pushstring(L, _db); lua_setglobal(L, "REPL_SHARE"); }
       }
     } }
   /* defines table */
