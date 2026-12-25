@@ -11245,7 +11245,7 @@ local function find_module_file(name)
       S._sys_module_dirs = {}
       local _seen_sd = {}
       local _found_sd = {}
-      for _, _pat in ipairs({"/opt/cmake/share/cmake-*/Modules", "/usr/share/cmake-*/Modules", "/usr/share/cmake/Modules", "/usr/local/share/cmake-*/Modules", "/usr/local/share/cmake/Modules"}) do
+      for _, _pat in ipairs({"/usr/share/cmake-*/Modules", "/usr/share/cmake/Modules", "/usr/local/share/cmake-*/Modules", "/usr/local/share/cmake/Modules"}) do
         for _, _ln in ipairs(ls_glob(_pat)) do if _ln ~= "" and not _seen_sd[_ln] then _seen_sd[_ln] = true; _found_sd[#_found_sd+1] = _ln end end
       end
       table.sort(_found_sd)
@@ -18363,7 +18363,7 @@ function repl_emit_files(srcdir, builddir)
       if _h then _mkp = _h:read("*l") or ""; _h:close() end
     end
     if _mkp == "" then _mkp = "make" end
-    local _cmk = file_exists("/opt/cmake/bin/cmake") and "/opt/cmake/bin/cmake" or "cmake"
+    local _cmk = "cmake"
     local function _cache_val(v)
       return tostring(v or ""):gsub("[%z\n\r]", " ")
     end
