@@ -8,6 +8,7 @@
 #include <sched.h>
 #include "probe.h"
 #include "engine.h"
+#include "version.h"
 
 static char buf_a[4096], buf_b[4096], buf_c[4096];
 static char *norm_path(char *dst) {
@@ -180,11 +181,11 @@ int main(int argc, char **argv) {
     } else if (strcmp(a, "-Wno-dev") == 0 || strcmp(a, "--no-warn-unused-cli") == 0) {
       /* accept silently: compat flag */
     } else if (strcmp(a, "--version") == 0 || strcmp(a, "-version") == 0) {
-      printf("cfake 0.1 (drop-in cmake replacement; C + Lua)\n"
+      printf("cfake " CFAKE_VERSION_FULL " (drop-in cmake replacement; C + Lua)\n"
              "generated Makefiles never call back into cfake\n");
       return 0;
     } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
-      printf("usage: cfake [options] [source-dir]\n"
+      printf("cfake " CFAKE_VERSION_FULL " -- usage: cfake [options] [source-dir]\n"
              "  -D<name>[=value]     cmake cache definition (all -DCMAKE_* accepted)\n"
              "  -S <src>  -B <build> source and build dirs\n"
              "  --prefix=<dir>       alias for -DCMAKE_INSTALL_PREFIX (default /usr/local)\n"
@@ -193,7 +194,23 @@ int main(int argc, char **argv) {
              "  -P <script>          run script file (cmake -P mode), no build files written\n"
              "env: CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS\n"
              "     CROSS_COMPILE AR RANLIB STRIP PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR\n"
-             "writes: <build>/config.mak and <build>/Makefile (standalone, no cfake callback)\n");
+             "writes: <build>/config.mak and <build>/Makefile (standalone, no cfake callback)\n"
+             "cfake knobs (env vars; ALLOW_NETWORK and FIND_BASIC also via -D):\n"
+             "  CFAKE_ALLOW_NETWORK=ON   permit network downloads (also -DCFAKE_ALLOW_NETWORK=ON)\n"
+             "  CFAKE_FIND_BASIC=ON      fast package search (also -DCFAKE_FIND_BASIC=ON)\n"
+             "  CFAKE_SHARE=<dir>        module dir (else <exe>/../share/cfake)\n"
+             "  CFAKE_JOBS=<n>           probe parallelism\n"
+             "  CFAKE_VERBOSE=1          verbose compiler probes\n"
+             "  CFAKE_PIN_CPU=<n|off>    pin whole process tree to CPU n, off clears mask\n"
+             "  CFAKE_TH_THRESHOLD=<n>   thread-list splice threshold (default 16)\n"
+             "  CFAKE_GC_PAUSE=<n>       Lua incremental GC pause (default 110)\n"
+             "  CFAKE_GC_STEPMUL=<n>     Lua incremental GC step multiplier (default 140)\n"
+             "  CFAKE_PROFILE=1          timing profile to stderr\n"
+             "  CFAKE_TRANSPILE=0        disable cmake-to-Lua transpiler\n"
+             "  CFAKE_TRACE_TARGETS=1    target/module tracing (also CFAKE_TRACE_ALL_TARGETS)\n"
+             "  CFAKE_DEBUG_PARSE=1      parse-tree dumps; also CFAKE_DEBUG_TARGETS,\n"
+             "  CFAKE_DEBUG_DIRCHECK, CFAKE_DEBUG_INSTALL, CFAKE_DEBUG_SCOPES,\n"
+             "  CFAKE_DEBUG_TRANSPILE, CFAKE_DEBUG_DEPOPT, CFAKE_DEBUG_CPAARG\n");
       return 0;
     } else if (a[0] == '-') {
       /* Unknown flag: accept for compat, warn once. Covers -G, --trace, etc. */

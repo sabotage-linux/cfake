@@ -36,6 +36,9 @@ OBJS := $(SRCS:.c=.o)
 
 all: cfake $(FAKECC)
 
+src/version.h: VERSION tools/make-version.sh
+	@sh tools/make-version.sh
+
 ifeq ($(USE_LUAJIT),1)
 cfake: $(OBJS) src/eval_data.o .lua-flavour-record
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUAJIT_LIBS) -lm -ldl
@@ -55,7 +58,8 @@ else
 LUA_INCS := -I$(LUA_DIR)
 endif
 
-src/%.o: src/%.c
+src/%.o: src/%.c src/version.h
+	@sh tools/make-version.sh
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
 
 src/eval_data.o: src/eval_data.c
@@ -99,6 +103,6 @@ install: all
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cpack
 
 clean:
-	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) $(FAKECC) .lua-flavour .lua-flavour.tmp
+	rm -f $(OBJS) src/eval_data.o src/eval_data.c $(LUA_OBJS) cfake $(BIN2C) $(FAKECC) .lua-flavour .lua-flavour.tmp src/version.h
 
 .PHONY: all install clean
