@@ -37,6 +37,10 @@ static const char *G_srcdir, *G_builddir;
 static char g_share[2048];
 static char g_argv0[2048];
 
+#ifndef BUILTIN_PREFIX
+#define BUILTIN_PREFIX "/usr/local"
+#endif
+
 /* Resolve argv[0] to the real executable path, once per run. Result in
    g_argv0. Contains a slash: use it directly. Otherwise search PATH.
    If the found path is itself a symlink (bin/cmake -> cfake),
@@ -69,7 +73,8 @@ static void resolve_exepath(const char *argv0) {
   }
 }
 
-/* Modules dir: CFAKE_SHARE env wins, else <exe>/../share/cfake.
+/* Modules dir: CFAKE_SHARE env wins, else the baked-in build prefix
+   (BUILTIN_PREFIX/share/cfake), else <exe>/../share/cfake.
    eval.lua itself is embedded, so no exe lookup is needed for it.
    Modules stay as installed files: projects include() them by path.
    Call resolve_exepath() first; argv0 is not used here. */
@@ -77,6 +82,8 @@ const char *repl_share_dir(const char *argv0) {
   (void)argv0;
   const char *env = getenv("CFAKE_SHARE");
   if (env && *env) { snprintf(g_share, sizeof g_share, "%s", env); return g_share; }
+  { char bp[2048]; snprintf(bp, sizeof bp, "%s/share/cfake", BUILTIN_PREFIX);
+    if (access(bp, F_OK) == 0) { snprintf(g_share, sizeof g_share, "%s", bp); return g_share; } }
   char buf[2048]; snprintf(buf, sizeof buf, "%s", g_argv0);
   char *slash = strrchr(buf, '/');
   if (slash) {

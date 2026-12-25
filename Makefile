@@ -16,6 +16,8 @@ CFLAGS ?= -O3 -g
 CPPFLAGS ?=
 LDFLAGS ?=
 PREFIX ?= /usr/local
+# Baked-in install prefix for the runtime module lookup (engine.c).
+BUILTIN_PREFIX ?= $(PREFIX)
 # Host compiler for build-time tools (bin2c). Cross builds keep the
 # target CC for the product and HOSTCC for the tool.
 HOSTCC ?= cc
@@ -59,7 +61,7 @@ LUA_INCS := -I$(LUA_DIR)
 endif
 
 src/%.o: src/%.c src/version.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
+	$(CC) $(CPPFLAGS) -DBUILTIN_PREFIX='"$(BUILTIN_PREFIX)"' $(CFLAGS) $(LUA_INCS) -Isrc -c $< -o $@
 
 src/eval_data.o: src/eval_data.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
