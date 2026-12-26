@@ -29,6 +29,9 @@ USE_SYSTEM_LUA ?=
 USE_LUAJIT ?=
 LUAJIT_CFLAGS ?=
 LUAJIT_LIBS ?=
+
+-include config.mak
+
 LUA_DIR := lua52
 LUA_SRCS := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c $(LUA_DIR)/print.c,$(wildcard $(LUA_DIR)/*.c))
 LUA_OBJS := $(LUA_SRCS:.c=.o)
