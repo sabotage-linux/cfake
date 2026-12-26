@@ -98,9 +98,10 @@ $(FAKECC): tools/fakecc.c
 	$(HOSTCC) $(CPPFLAGS) -O3 -static -o $@ $<
 
 install: all
-	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules
+	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/cfake/modules/Internal
 	install -m 755 cfake $(DESTDIR)$(PREFIX)/bin/cfake
 	install -m 644 modules/*.cmake $(DESTDIR)$(PREFIX)/share/cfake/modules/
+	install -m 644 modules/Internal/*.cmake $(DESTDIR)$(PREFIX)/share/cfake/modules/Internal/
 	install -m 644 modules/CMakeConfigurableFile.in $(DESTDIR)$(PREFIX)/share/cfake/modules/
 	ln -sfn modules $(DESTDIR)$(PREFIX)/share/cfake/Modules
 	ln -sf cfake $(DESTDIR)$(PREFIX)/bin/cmake

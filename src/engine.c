@@ -63,13 +63,54 @@ static void resolve_exepath(const char *argv0) {
       p = colon + 1;
     }
   }
-  /* Follow a symlink chain (bounded, so a loop can't spin forever). */
+  /* Follow a symlink chain (bounded, so a loop can't spin forever).
+     A relative link target is resolved against the link's directory,
+     so the result stays usable as an absolute command path. */
   char target[2048];
   for (int i = 0; i < 8; i++) {
     ssize_t n = readlink(g_argv0, target, sizeof target - 1);
     if (n <= 0) break;
     target[n] = 0;
-    snprintf(g_argv0, sizeof g_argv0, "%s", target);
+    if (target[0] == '/' || !strchr(g_argv0, '/')) {
+      snprintf(g_argv0, sizeof g_argv0, "%s", target);
+    } else {
+      char dir[2048];
+      snprintf(dir, sizeof dir, "%s", g_argv0);
+      char *slash = strrchr(dir, '/');
+      if (slash) {
+        *slash = 0;
+        snprintf(g_argv0, sizeof g_argv0, "%s/%s", dir, target);
+      } else {
+        snprintf(g_argv0, sizeof g_argv0, "%s", target);
+      }
+    }
+  }
+  /* Make the result absolute: CMAKE_COMMAND is used from build
+     directories far below the configure-time cwd. */
+  if (g_argv0[0] != '/') {
+    char cwd[2048];
+    if (getcwd(cwd, sizeof cwd)) {
+      char tmp[2048];
+      snprintf(tmp, sizeof tmp, "%s/%s", cwd, g_argv0);
+      snprintf(g_argv0, sizeof g_argv0, "%s", tmp);
+    }
+  }
+  /* Collapse /./ and duplicate slashes so the path matches what the
+     user typed (and config.mak stays tidy). */
+  {
+    char out[2048];
+    size_t o = 0;
+    for (size_t i = 0; g_argv0[i] && o + 1 < sizeof out; ) {
+      if (g_argv0[i] == '/' && g_argv0[i + 1] == '.'
+          && (g_argv0[i + 2] == '/' || g_argv0[i + 2] == 0)) {
+        i += 2;
+        continue;
+      }
+      if (g_argv0[i] == '/' && g_argv0[i + 1] == '/' && o > 0) { i++; continue; }
+      out[o++] = g_argv0[i++];
+    }
+    out[o] = 0;
+    if (o > 0) snprintf(g_argv0, sizeof g_argv0, "%s", out);
   }
 }
 

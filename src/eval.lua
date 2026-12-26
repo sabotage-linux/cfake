@@ -2578,6 +2578,14 @@ reg("generate_export_header", function(args)
   if not macro_name then macro_name = pfx .. base .. "_EXPORT" end
   if not file then file = cur_dir().bin .. "/" .. tostring(base):lower() .. "_export.h" end
   if file:sub(1,1) ~= "/" then file = cur_dir().bin .. "/" .. file end
+  -- Build-side export symbol: the compile flag is -D<DEFINE_SYMBOL>,
+  -- defaulting to the target name plus _EXPORTS. The header condition
+  -- must use the same spelling, not the BASE_NAME macro prefix.
+  local _exp_cond = t.props.DEFINE_SYMBOL
+  if _exp_cond == nil or _exp_cond == "" then
+    _exp_cond = tostring(t.name):gsub("[^%w_]", "_") .. "_EXPORTS"
+  end
+  _exp_cond = tostring(_exp_cond)
   local guard = pfx .. base .. "_EXPORT_H"
   local noexp = pfx .. base .. "_NO_EXPORT"
   local dep = pfx .. base .. "_DEPRECATED"
@@ -2588,7 +2596,7 @@ reg("generate_export_header", function(args)
     "#ifdef " .. base .. "_STATIC_DEFINE",
     "#  define " .. macro_name,
     "#  define " .. noexp,
-    "#elif defined(" .. base .. "_EXPORTS)",
+    "#elif defined(" .. _exp_cond .. ")",
     "#  if defined(_MSC_VER)",
     "#    define " .. macro_name .. " __declspec(dllexport)",
     "#    define " .. noexp,
@@ -8100,6 +8108,22 @@ reg_check("check_struct_has_member", function(args)
   if header then for _, h in ipairs(list_of(header)) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end end
   code = code .. "\nint main(void)\n{\n  (void)sizeof(((" .. tostring(struct) .. " *)0)->" .. tostring(member) .. ");\n  return 0;\n}\n"
   _defer_check(var, _submit_compile(lang == "CXX", code, req_extra()))
+end)
+reg_check("check_prototype_definition", function(args)
+  -- check_prototype_definition(FUNCTION PROTOTYPE RETURN HEADER VAR)
+  -- Compiles a definition using the expected prototype. A conflicting
+  -- declaration in HEADER makes the compile fail.
+  local fn, proto, ret, header, var = args[1], args[2], args[3], args[4], args[5]
+  if var == nil then return end
+  if get_var(var) ~= nil then return end
+  local code = ""
+  local _tcflags = tostring(S.tc and S.tc.CFLAGS or "") .. " " .. tostring(S.tc and S.tc.CXXFLAGS or "") .. " " .. tostring(S.tc and S.tc.CPPFLAGS or "")
+  if _tcflags:find("_GNU_SOURCE", 1, true) then code = code .. "#define _GNU_SOURCE 1\n" end
+  if header then
+    for _, h in ipairs(list_of(tostring(header))) do if h ~= "" then code = code .. "#include <" .. h .. ">\n" end end
+  end
+  code = code .. "\n" .. tostring(proto) .. " { return " .. tostring(ret) .. "; }\nint main(void){ return 0; }\n"
+  _defer_check(var, _submit_compile(false, code, req_extra()))
 end)
 reg_check("check_type_exists", function(args)
   -- check_type_exists(<type> <headers...> <resultVar>) -- libarchive spelling.
@@ -14942,6 +14966,7 @@ function repl_emit_files(srcdir, builddir)
     local v = gv(k)
     if v ~= nil then cm:write(k .. "=" .. tostring(v) .. "\n") end
   end
+  cm:write("CFAKE_EXECUTABLE=" .. tostring(CFAKE_EXE_PATH or "cfake") .. "\n")
   cm:write("prefix=" .. prefix .. "\n")
   cm:write("CC=" .. (tc.CC or "cc") .. "\nCXX=" .. (tc.CXX or "c++") .. "\nHOSTCC=" .. (tc.HOSTCC or tc.CC or "cc") .. "\nHOSTCXX=" .. (tc.HOSTCXX or tc.CXX or "c++") .. "\n")
   -- User -DCMAKE_<LANG>_FLAGS=-std=... lives in cache_vars; the root
@@ -16001,8 +16026,10 @@ function repl_emit_files(srcdir, builddir)
     -- through. Convert \003$(X) to $(X) here so make expands it.
     s = s:gsub("\003%$%(([%w_-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
     s = s:gsub("%$%(([%w_-]+_OUT[%w_]*)%)", function(_r) return "\001" .. _r .. "\002" end)
+    s = s:gsub("%$%(CFAKE_EXECUTABLE%)", "\001CFAKE_EXECUTABLE\002")
     s = s:gsub("%$", "$$")
     s = s:gsub("\001([%w_-]+_OUT[%w_]*)\002", function(_r) return "$(" .. _r .. ")" end)
+    s = s:gsub("\001CFAKE_EXECUTABLE\002", "$(CFAKE_EXECUTABLE)")
     return s
   end
   local function map_command_first(e)
@@ -16164,6 +16191,7 @@ function repl_emit_files(srcdir, builddir)
               if _e == "" and (tostring(a) == "" or (_segq and _segq[_ai])) then _e = "\001QEMPTY\001" end
               -- COMMAND_EXPAND_LISTS splits semicolon lists into
               -- separate shell words, even for quoted/VERBATIM args.
+              if _e == CFAKE_EXE_PATH and _e ~= "" then _e = "\003$(CFAKE_EXECUTABLE)" end
               if _e ~= "\001QEMPTY\001" and c.expand_lists and _e:find(";", 1, true) then
                 for _p in (_e .. ";"):gmatch("(.-);") do
                   if _p ~= "" then
@@ -17883,6 +17911,10 @@ function repl_emit_files(srcdir, builddir)
   for _, t in ipairs(real_targets) do
     for _, s in ipairs(t._objs or {}) do dirset[dirname(s)] = true end
     dirset[dirname(target_out_rel(t))] = true
+    -- The link depfile lives in CMakeFiles/<target>.dir/, which may
+    -- differ from the object dir when sources are partitioned. It must
+    -- exist before ld opens it (ld.bfd fails with EINVAL otherwise).
+    dirset[dirname(S._target_depfile_rel(t))] = true
   end
   for g in pairs(generated) do dirset[dirname(g)] = true end
   mw("# order-only directories\n")

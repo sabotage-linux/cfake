@@ -7,3 +7,4 @@ cfake
 tools/fakecc
 tools/fake++
 __pycache__/
+src/version.h
