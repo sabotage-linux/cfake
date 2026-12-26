@@ -17877,7 +17877,8 @@ function repl_emit_files(srcdir, builddir)
       end
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. _gen_src_dep_str .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
-      mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
+      mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir)
+        .. (_ldep ~= "" and (" " .. (dirname(S._target_depfile_rel(t)) == "." and "." or dirname(S._target_depfile_rel(t)))) or "") .. "\n")
       mw("\t$(Q)" .. comp .. " -shared" .. soname_flag .. _ldep .. _link_shared_flag .. _link_cxxflags .. _link_cfg_flags .. build_rpath_flag() .. " " .. _link_ldflags .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
       -- build-time symlinks (Q5 yes): libX.so -> libX.so.<version>, libX.so.<soversion> -> libX.so.<version>
       if t.type == "SHARED" and (t.props.VERSION or t.props.SOVERSION) then
@@ -17905,7 +17906,8 @@ function repl_emit_files(srcdir, builddir)
       if truthy(t.props.ENABLE_EXPORTS) then _expflags = " -Wl,--export-dynamic -rdynamic" end
       mw(out_rel .. ": $(" .. t.name .. "_OBJS) " .. table.concat(link_file_deps, " ") .. _gen_src_dep_str .. " " .. deps_on_str(t) .. "\n")
       mw("\t$(ECHO) [LD] " .. out_rel .. "\n")
-      mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir) .. "\n")
+      mw("\t$(Q)mkdir -p " .. (odir == "." and "." or odir)
+        .. (_ldep ~= "" and (" " .. (dirname(S._target_depfile_rel(t)) == "." and "." or dirname(S._target_depfile_rel(t)))) or "") .. "\n")
       mw("\t$(Q)" .. comp .. _expflags .. _ldep .. _link_cxxflags .. _link_cfg_flags .. " " .. _link_ldflags .. " " .. build_rpath_flag() .. " " .. table.concat(linkopts, " ") .. " " .. table.concat(linkdirs, " ") .. " -o " .. out_rel .. " $(" .. t.name .. "_OBJS) " .. table.concat(link_toks, " ") .. build_rpath_link_flag() .. "\n")
     end
     if _ep_on then _ep_link = _ep_link + (_now() - _ep_t2) end
@@ -18240,6 +18242,14 @@ function repl_emit_files(srcdir, builddir)
         end
         local function _unq(_x)
           _x = tostring(_x or ""):match("^%s*(.-)%s*$") or ""
+          do
+            local _br = _x:match("^%[(=*)%[(.*)%]%=*%]$")
+            if _br and _br == (_x:match("^%[(=*)%[") or "") then
+              local _eq = _x:match("^%[(=*)%[")
+              local _inner = _x:sub(#_eq + 3, #_x - #_eq - 2)
+              _x = _inner
+            end
+          end
           if _x:sub(1,1) == '"' and _x:sub(-1) == '"' and #_x >= 2 then
             _x = _x:sub(2,-2):gsub('\\"', '"'):gsub("\\n", "\n"):gsub("\\t", "\t")
           end
@@ -18351,7 +18361,37 @@ function repl_emit_files(srcdir, builddir)
               elseif _cu == "CONFIGURE_FILE" then
                 local _src = _unq(_args[1] or ""); local _dst = _unq(_args[2] or "")
                 _lines[#_lines+1] = "cp -- " .. shell_quote(_src) .. " " .. shell_quote(_dst)
-              elseif _cu == "IF" or _cu == "ELSE" or _cu == "ENDIF" or _cu == "MESSAGE" then
+              elseif _cu == "EXECUTE_PROCESS" then
+        -- install(CODE) scripts (glslang) run tool commands with
+        -- execute_process(COMMAND ... -E create_symlink ... WORKING_DIRECTORY ...).
+        -- Translate the -E subcommands to shell; skip the rest.
+        local _tk = _splitargs(_body)
+        local _wd = nil
+        local _cmd = {}
+        local _i2 = 1
+        while _i2 <= #_tk do
+          local _t = _unq(_tk[_i2])
+          if _t == "COMMAND" then
+            _i2 = _i2 + 1
+            while _i2 <= #_tk do
+              local _n2 = tostring(_tk[_i2]):match("^%s*(%u[%u_]*)%s*$")
+              if _n2 then break end
+              _cmd[#_cmd+1] = _unq(_tk[_i2]); _i2 = _i2 + 1
+            end
+          elseif _t == "WORKING_DIRECTORY" then
+            _wd = _unq(_tk[_i2+1] or ""); _i2 = _i2 + 2
+          else _i2 = _i2 + 1 end
+        end
+        if #_cmd >= 3 and _cmd[2] == "-E" then
+          local _sub2 = tostring(_cmd[3]):lower()
+          local _pre = (_wd and _wd ~= "") and ("cd -- " .. shell_quote(_wd) .. " && ") or ""
+          if _sub2 == "create_symlink" and _cmd[4] and _cmd[5] then
+            _lines[#_lines+1] = _pre .. "rm -f -- " .. shell_quote(_cmd[5]) .. " && ln -sfn -- " .. shell_quote(_cmd[4]) .. " " .. shell_quote(_cmd[5])
+          elseif (_sub2 == "copy" or _sub2 == "copy_if_different") and _cmd[4] and _cmd[5] then
+            _lines[#_lines+1] = _pre .. "cp -f -- " .. shell_quote(_cmd[4]) .. " " .. shell_quote(_cmd[5])
+          end
+        end
+      elseif _cu == "IF" or _cu == "ELSE" or _cu == "ENDIF" or _cu == "MESSAGE" then
                 -- control flow / diagnostics: keep processing statements; unconditional
                 -- DESTDIR prepend is equivalent for the common Qt link script pattern.
               else
