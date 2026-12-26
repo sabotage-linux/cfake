@@ -14564,6 +14564,11 @@ local function link_closure(t, seen_targets, out, outdirs)
         -- (recursive completion loops forever on a true cycle).
         seen_targets[resolved] = _prev + 1
         out[#out+1] = "$(" .. resolved .. "_OUT)"
+        -- The repeated archive's own dependencies must follow it
+        -- again: cmake re-emits the whole pending component chain.
+        -- Without this a static lib that needs an archive emitted
+        -- earlier (mbedtls -> mbedcrypto) stays unresolved.
+        link_closure(lt, seen_targets, out, outdirs)
       elseif not _prev then
         seen_targets[resolved] = 1
         if lt.type ~= "INTERFACE" then out[#out+1] = "$(" .. resolved .. "_OUT)" end
