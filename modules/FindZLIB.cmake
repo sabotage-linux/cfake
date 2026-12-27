@@ -17,11 +17,22 @@ elseif(_ZLIB_PC_FOUND)
   set(ZLIB_INCLUDE_DIRS "${_ZLIB_PC_INCLUDE_DIRS}")
   set(ZLIB_INCLUDE_DIR "${_ZLIB_PC_INCLUDE_DIRS}")
 endif()
-check_library_exists(z "deflate" "" HAVE_LIBZ)
+# Prefer a real path: a cross toolchain does not search the host
+# library directories, so a bare -lz cannot be probed there. Fall back
+# to the flag when no file is found.
+find_library(ZLIB_LIBRARY_NAMES NAMES z zlib)
+if(NOT ZLIB_LIBRARY_NAMES MATCHES "-NOTFOUND")
+  set(ZLIB_LIBRARY "${ZLIB_LIBRARY_NAMES}")
+  check_library_exists("${ZLIB_LIBRARY}" "deflate" "" HAVE_LIBZ)
+else()
+  check_library_exists(z "deflate" "" HAVE_LIBZ)
+endif()
 if(HAVE_LIBZ)
   set(ZLIB_FOUND TRUE)
-  set(ZLIB_LIBRARIES "-lz")
-  set(ZLIB_LIBRARY "-lz")
+  if(NOT ZLIB_LIBRARY)
+    set(ZLIB_LIBRARY "-lz")
+  endif()
+  set(ZLIB_LIBRARIES "${ZLIB_LIBRARY}")
   if(NOT DEFINED ZLIB_INCLUDE_DIRS)
     set(ZLIB_INCLUDE_DIRS "")
   endif()
@@ -33,6 +44,6 @@ find_package_handle_standard_args(ZLIB REQUIRED_VARS ZLIB_LIBRARIES VERSION_VAR 
 if(ZLIB_FOUND AND NOT TARGET ZLIB::ZLIB)
   add_library(ZLIB::ZLIB INTERFACE IMPORTED)
   set_target_properties(ZLIB::ZLIB PROPERTIES
-    INTERFACE_LINK_LIBRARIES "-lz"
+    INTERFACE_LINK_LIBRARIES "${ZLIB_LIBRARIES}"
     INTERFACE_INCLUDE_DIRECTORIES "${ZLIB_INCLUDE_DIRS}")
 endif()
