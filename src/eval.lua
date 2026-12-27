@@ -6502,7 +6502,8 @@ classify_source = function(path)
   elseif ext == ".C" then r = "CXX"
   elseif low == ".c" then r = "C"
   elseif low == ".cpp" or low == ".cxx" or low == ".cc" or low == ".c++" then r = "CXX"
-  elseif low == ".s" or low == ".asm" then r = "ASM" end
+  elseif low == ".s" or low == ".asm" then r = "ASM"
+  elseif low == ".o" or low == ".obj" then r = "OBJECT" end
   S._cls_cache[ext] = r
   if r == "ASM" then return asm_enabled() and "ASM" or "OTHER" end
   return r
@@ -15987,7 +15988,13 @@ function repl_emit_files(srcdir, builddir)
     local _seen_obj = {}
     local _seen_src = {}
     local function _add_source_obj(s)
-      if (classify_source(s) == "C" or classify_source(s) == "CXX" or classify_source(s) == "ASM") and not _header_only(t, s) then
+      local _cls0 = classify_source(s)
+      if _cls0 == "OBJECT" then
+        -- A pre-built or generated object file in the source list is
+        -- linked as-is (zig adds a custom-command-produced zig1.o).
+        local _op = rel_or_abs(builddir, src_abs(t, s))
+        if not _seen_obj[_op] then _seen_obj[_op] = true; objs[#objs+1] = _op end
+      elseif (_cls0 == "C" or _cls0 == "CXX" or _cls0 == "ASM") and not _header_only(t, s) then
         -- Same physical source via two spellings (agnostic/../media_driver_next
         -- vs media_driver_next, media_driver//media_interface double slash)
         -- must compile once. Intel-media-driver lists both spellings;
