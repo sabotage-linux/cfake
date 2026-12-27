@@ -14512,7 +14512,10 @@ S._static_topo_list = function(root)
     if disc[lt.name] then return end
     disc[lt.name] = #disc + 1
     deps[lt.name] = {}
-    for _, lib in ipairs(S._propagated_link_libs(lt) or {}) do
+    -- The root's own link line uses its private deps too; everything
+    -- reached from it propagates only the PUBLIC ones.
+    local libs = (lt == root) and (lt.link_libs or {}) or (S._propagated_link_libs(lt) or {})
+    for _, lib in ipairs(libs) do
       local sv = tostring(lib)
       local e = sv
       if e:find("$<", 1, true) then e = expand_all(e, lt.name) end
