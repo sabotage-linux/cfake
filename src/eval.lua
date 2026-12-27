@@ -16181,7 +16181,7 @@ function repl_emit_files(srcdir, builddir)
         for _seg_i, seg in ipairs(segs) do
           local sc = script_mode_command(seg)
           if sc then
-            segcmds[#segcmds+1] = sc
+            segcmds[#segcmds+1] = esc_dollars(sc)
           else
             local parts = {}
             if tostring(seg[2] or "") == "ARGS" then local _ns = {seg[1]}; for _i = 3, #seg do _ns[#_ns+1] = seg[_i] end; seg = _ns end
@@ -16244,7 +16244,9 @@ function repl_emit_files(srcdir, builddir)
             segcmds[#segcmds+1] = table.concat(parts, " ")
           end
         end
-        if #segcmds > 0 then mw("\t$(Q)" .. wd .. recipe_escape(esc_dollars(table.concat(segcmds, " && "))) .. "\n") end
+        -- Every segment is already make-escaped (shell_quote_recipe
+        -- and esc_dollars double the dollar signs once each).
+        if #segcmds > 0 then mw("\t$(Q)" .. wd .. recipe_escape(table.concat(segcmds, " && ")) .. "\n") end
       end
       for _, _sec in ipairs(_secondary_outs) do
         mw("\n" .. _sec .. ": " .. _primary_out .. "\n")
@@ -16814,12 +16816,24 @@ function repl_emit_files(srcdir, builddir)
       t._defflags_target = _target_defs
     end
     local _direct_cache = {}
+    -- A preprocessor directive must start its line. Scanning the whole
+    -- file text instead picks up includes inside string literals
+    -- (clang's NeonEmitter emits "#include <arm_bf16.h>"), which turns
+    -- a generated header into a prerequisite of the tool that makes it.
+    local function _scan_includes(txt)
+      local _dn = {}
+      for _line in tostring(txt):gmatch("[^\n]*") do
+        local _q = _line:match("^%s*#%s*include%s*\"([^\"]+)\"")
+        if _q then _dn[#_dn+1] = _q end
+        local _a = _line:match("^%s*#%s*include%s*<([^>]+)>")
+        if _a then _dn[#_dn+1] = _a end
+      end
+      return _dn
+    end
     local function _direct_of_t(hp)
       local _dn = _direct_cache[hp]
       if not _dn then
-        _dn = {}
-        for _i2 in hp:gmatch("#%s*include%s*\"([^\"]+)\"") do _dn[#_dn+1] = _i2 end
-        for _i2 in hp:gmatch("#%s*include%s*<([^>]+)>") do _dn[#_dn+1] = _i2 end
+        _dn = _scan_includes(hp)
         _direct_cache[hp] = _dn
       end
       return _dn
@@ -17141,12 +17155,7 @@ function repl_emit_files(srcdir, builddir)
           local _srcdata = read_all(sp) or ""
           if _ep_on then _ep_read = _ep_read + (_now() - _ep_r0) end
           local _incnames = {}
-          for _inc in _srcdata:gmatch("#%s*include%s*\"([^\"]+)\"") do
-            _incnames[_inc] = true
-          end
-          for _inc in _srcdata:gmatch("#%s*include%s*<([^>]+)>") do
-            _incnames[_inc] = true
-          end
+          for _, _inc in ipairs(_scan_includes(_srcdata)) do _incnames[_inc] = true end
           local _ep_g0 = _ep_on and _now() or 0
           local _tsrc_gen = t._tsrc_gen_set
           if not _tsrc_gen then
