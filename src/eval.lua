@@ -13727,6 +13727,17 @@ local function shell_quote_recipe(s)
   -- remaining $ signs are doubled for make.
   local m = s:match("^%$%(([%w_-]+_OUT[%w_]*)%)$")
   if m then return "$(" .. m .. ")" end
+  -- Custom-command argv is emitted the way cmake emits it: a word of
+  -- safe characters with balanced double quotes keeps the quotes, and
+  -- the shell strips them at run time. Escaping them instead hands the
+  -- tool a literal \" (llvm-tblgen could not find its combiner name).
+  -- Define flags never come here; they need the escaped form.
+  if s:sub(1, 2) ~= "-D" and s:sub(1, 2) ~= "-U"
+     and s:find('"', 1, true) and not s:find("[\\%$`' \t\n\r]")
+     and (select(2, s:gsub('"', '"')) % 2 == 0)
+     and s:find('^[%w_@%+%=:,./%-"]+$') then
+    return s
+  end
   if s:sub(1, 1) == "\003" then
     local rest = s:sub(2)
     local m2 = rest:match("^%$%(([%w_-]+_OUT[%w_]*)%)$")
