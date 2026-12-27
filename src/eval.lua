@@ -5807,6 +5807,10 @@ reg("get_property", function(args)
       local _sv = t.props[prop]
       if S._is_rope(_sv) then _sv = S._rope_flat(_sv) end
       if _sv == nil then _sv = S._std_target_prop(t, prop) end
+      if _sv == nil and (prop == "LOCATION" or prop:match("^LOCATION_")) then
+        local _cl = compute_target_location(t, (prop == "LOCATION") and (get_var("CMAKE_BUILD_TYPE") or "") or prop:sub(10))
+        if _cl ~= "" then _sv = _cl end
+      end
       if _sv == nil then _scope_set(cur_scope(), tostring(outvar), _UNDEF)
       else set_var(outvar, _sv) end
     else
@@ -5917,6 +5921,16 @@ local function compute_target_location(t, cfg)
     local loc = t.props["IMPORTED_LOCATION_" .. tostring(cfg or "")] or t.props.IMPORTED_LOCATION or ""
     if loc == "" then
       for _k, _v in pairs(t.props) do if _k:match("^IMPORTED_LOCATION") and _v ~= "" then loc = _v; break end end
+    end
+    if loc == "" then
+      -- Imported INTERFACE target described by link flags only (-lz):
+      -- its LOCATION is that flag. LLVM's llvm-config asks for LOCATION
+      -- on ZLIB::ZLIB to build --system-libs.
+      local _ill = t.props.INTERFACE_LINK_LIBRARIES or ""
+      if S._is_rope(_ill) then _ill = S._rope_flat(_ill) end
+      local _items = {}
+      for _x in tostring(_ill):gmatch("[^;]+") do _items[#_items+1] = _x end
+      if #_items == 1 and _items[1]:sub(1,2) == "-l" then loc = _items[1] end
     end
     return loc
   end
