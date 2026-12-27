@@ -14571,7 +14571,7 @@ local function link_closure(t, seen_targets, out, outdirs)
         end
       else
       local _prev = seen_targets[resolved]
-      if _prev and lt.type == "STATIC" and _prev < 2 then
+      if _prev and lt.type == "STATIC" and _prev < 6 then
         -- Later occurrence of an already emitted static archive: the
         -- linker needs it again here. Emit the archive only; its deps
         -- repeat via the trailing segment pass, not by recursion
