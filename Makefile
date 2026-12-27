@@ -14,7 +14,7 @@
 CC ?= cc
 CFLAGS ?= -O3 -g
 CPPFLAGS ?=
-LDFLAGS ?=
+LDFLAGS ?= -static
 PREFIX ?= /usr/local
 # Baked-in install prefix for the runtime module lookup (engine.c).
 BUILTIN_PREFIX ?= $(PREFIX)
