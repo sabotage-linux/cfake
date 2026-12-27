@@ -18286,11 +18286,11 @@ function repl_emit_files(srcdir, builddir)
           local _cs = (rec.dir.src or srcdir) .. "/" .. dd
           local _cb = (rec.dir.bin or builddir) .. "/" .. dd
           if file_exists(_cs) then srcd = _cs elseif file_exists(_cb) then srcd = _cb else srcd = _cs end
-        elseif not file_exists(dd) then
-          -- absolute build-tree path that does not exist: try matching tail under source dir (e.g. build/include/llvm-c -> src/include/llvm-c, contents identical for plain headers; generated ones live under build include/llvm which exists)
-          local _rel = dd:match("^" .. CFAKE_BUILDDIR:gsub("%W", "%%%1") .. "/(.+)$") or dd:match("^" .. (builddir):gsub("%W", "%%%1") .. "/(.+)$")
-          if _rel then local _cand = (rec.dir.src or srcdir) .. "/" .. _rel; local _h = io.popen("test -d \"" .. _cand:gsub('"', '\\"') .. "\" && echo y"); local _o = _h and _h:read("*a"); if _h then _h:close() end; if _o and _o:find("y") then srcd = _cand end end
         end
+        -- An absolute directory is installed from where it is named. A
+        -- build-tree dir may not exist yet at configure time: the
+        -- tablegen'd headers land there during the build, so falling
+        -- back to the source tree would install an incomplete copy.
         local trailing = dd:sub(-1) == "/"
         local base = basename(dd:gsub("/+$", ""))
         local targetdir = trailing and dest_for(dest) or (dest_for(dest) .. "/" .. base)
