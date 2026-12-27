@@ -14538,9 +14538,11 @@ S._static_topo_list = function(root)
   -- keeping the discovery order between independent entries (cmake
   -- orders the component graph the same way).
   local disc, deps, dep_count = {}, {}, {}
+  local _n_disc = 0
   local function collect(lt)
     if disc[lt.name] then return end
-    disc[lt.name] = #disc + 1
+    _n_disc = _n_disc + 1
+    disc[lt.name] = _n_disc
     deps[lt.name] = {}
     -- The root's own link line uses its private deps too; everything
     -- reached from it propagates only the PUBLIC ones.
