@@ -13691,6 +13691,9 @@ function shell_quote(s)
   s = tostring(s)
   if s == "" then return "''" end
   if s:find("^[%w_@%+%=:,./%-]+$") then return s end
+  -- Single quotes need no escaping: a word carrying a double quote
+  -- (-combiners="Foo") must reach the tool with the quotes stripped.
+  if not s:find("'", 1, true) and not s:find("[\n\r\t]") then return "'" .. s .. "'" end
   if s:find('^[%w_@%+%=:,./%-"]+$') and s:find('"', 1, true) and (select(2, s:gsub('"', '"')) % 2 == 0) then return '"' .. s:gsub('"', '\\"') .. '"' end
   if not s:find("[\n\r\t]") then return "'" .. s:gsub("'", "'\\''") .. "'" end
   local parts = {}; local i = 1; local cur = ""
