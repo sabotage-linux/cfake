@@ -14497,6 +14497,101 @@ local function _static_cycle_nodes(root)
   return result
 end
 
+-- cmake emits link libraries in the topological order of the component
+-- graph: every static archive appears after all the archives that use
+-- it, so one pass is enough for a DAG. The DFS first-occurrence walk
+-- below cannot do that for large diamonds (LLVM), where the same
+-- archive is needed again from a branch visited later. Reorder the
+-- static archive tokens into that topological order at the top level.
+S._static_topo_list = function(root)
+  -- Kahn topological sort over the reachable non-imported targets,
+  -- keeping the discovery order between independent entries (cmake
+  -- orders the component graph the same way).
+  local disc, deps, dep_count = {}, {}, {}
+  local function collect(lt)
+    if disc[lt.name] then return end
+    disc[lt.name] = #disc + 1
+    deps[lt.name] = {}
+    for _, lib in ipairs(S._propagated_link_libs(lt) or {}) do
+      local sv = tostring(lib)
+      local e = sv
+      if e:find("$<", 1, true) then e = expand_all(e, lt.name) end
+      for _p in e:gmatch("[^;%s]+") do
+        local lo = _p:match("^%$<LINK_ONLY:(.*)>$") or _p
+        local rt = targets[S._resolve_target_for_dir(lo, lt.dir_src)]
+        if rt and not rt.imported and rt.type ~= "EXECUTABLE" then
+          if not deps[lt.name][rt.name] then
+            deps[lt.name][rt.name] = true
+          end
+          collect(rt)
+        end
+      end
+    end
+  end
+  collect(root)
+  -- dep_count[n] = how many targets require n. A target is emitted only
+  -- once every one of its users has been emitted.
+  for n, d in pairs(deps) do
+    for dn in pairs(d) do dep_count[dn] = (dep_count[dn] or 0) + 1 end
+  end
+  local names = {}
+  for n in pairs(disc) do names[#names+1] = n end
+  table.sort(names, function(a, b) return disc[a] < disc[b] end)
+  local ready = {}
+  for _, n in ipairs(names) do if (dep_count[n] or 0) == 0 then ready[#ready+1] = n end end
+  local order, done = {}, {}
+  while #ready > 0 do
+    table.sort(ready, function(a, b) return disc[a] < disc[b] end)
+    local n = table.remove(ready, 1)
+    if not done[n] then
+      done[n] = true
+      local t = targets[n]
+      if t and t.type == "STATIC" then order[#order+1] = n end
+      for dn in pairs(deps[n]) do
+        dep_count[dn] = (dep_count[dn] or 0) - 1
+        if (dep_count[dn] or 0) <= 0 and not done[dn] then ready[#ready+1] = dn end
+      end
+    end
+  end
+  -- Anything left sits on a cycle: append in discovery order so the
+  -- existing cycle epilogue can repeat it.
+  for _, n in ipairs(names) do
+    if not done[n] then
+      local t = targets[n]
+      if t and t.type == "STATIC" then order[#order+1] = n end
+    end
+  end
+  return order
+end
+
+S._apply_static_topo = function(root, out)
+  for _, tok in ipairs(out) do
+    if tostring(tok):find("--whole%-archive") then return end
+  end
+  local list = S._static_topo_list(root)
+  if #list == 0 then return end
+  local toks, set = {}, {}
+  for _, n in ipairs(list) do
+    local tk = "$(" .. n .. "_OUT)"
+    toks[#toks+1] = tk; set[tk] = true
+  end
+  local newout, placed = {}, false
+  for _, tok in ipairs(out) do
+    if type(tok) == "string" and set[tok] then
+      if not placed then
+        for _, tt in ipairs(toks) do newout[#newout+1] = tt end
+        placed = true
+      end
+    else
+      newout[#newout+1] = tok
+    end
+  end
+  if placed then
+    for i = 1, #out do out[i] = nil end
+    for i, v in ipairs(newout) do out[i] = v end
+  end
+end
+
 local function link_closure(t, seen_targets, out, outdirs)
   -- seen_targets is the per-link-line emitted set (never cleared): first
   -- occurrence wins. Without this, dense DAGs (LLVM) blow up exponentially.
@@ -14630,6 +14725,7 @@ local function link_closure(t, seen_targets, out, outdirs)
       end
     end
   end
+  if _is_top_entry then S._apply_static_topo(seen_targets.__root or t, out) end
   local _has_cycle = false
   if seen_targets.__in_cycle then for _k in pairs(seen_targets.__in_cycle) do _has_cycle = true; break end end
   if _is_top_entry and _has_cycle and seen_targets.__cycle_segment and #seen_targets.__cycle_segment > 0 then
