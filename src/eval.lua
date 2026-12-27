@@ -18162,6 +18162,11 @@ function repl_emit_files(srcdir, builddir)
   local function _install_cmd(mode, src, dst)
     return "install -D -m " .. mode .. " " .. src .. " " .. dst .. " 2>/dev/null || test -f " .. dst
   end
+  -- install(CODE ...) and install(SCRIPT ...) records share one variable
+  -- scope in cmake's cmake_install.cmake. Keep the code text of the
+  -- preceding CODE records so a SCRIPT can run with the same values.
+  local _inst_code_ctx = {}
+  local _inst_script_n = 0
   for _, rec in ipairs(R.installs or {}) do
     _inst_comp = rec.component
     if rec.kind == "TARGETS" then
@@ -18382,6 +18387,7 @@ function repl_emit_files(srcdir, builddir)
       end
     elseif rec.kind == "CODE" then
       local code = expand_genex_in_string(tostring(rec.code or ""), nil)
+      if code:find("set%s*%(", 1) then _inst_code_ctx[#_inst_code_ctx+1] = code end
       -- common pattern: copy_if_not_exists("src" "dst")
       local s, dst = code:match('copy_if_not_exists%s*%(%s*"([^"]+)"%s*"([^"]+)"%s*%)')
       if s then
@@ -18564,7 +18570,20 @@ function repl_emit_files(srcdir, builddir)
         iw("\t$(Q)" .. table.concat(_lines, " && ") .. "\n")
       end
     elseif rec.kind == "SCRIPT" then
-      iw("\t$(Q)echo \"install(SCRIPT " .. tostring(rec.script) .. ") skipped by cfake\" >&2\n")
+      -- cmake runs the script with cmake -P in the install context.
+      -- Emit a wrapper that replays the earlier install(CODE) set()
+      -- statements and then includes the script, so install-time
+      -- variables (zig_EXE, ZIG_INSTALL_ARGS) reach it.
+      _inst_script_n = _inst_script_n + 1
+      local _wrap = builddir .. "/CMakeFiles/cfake-install-" .. _inst_script_n .. ".cmake"
+      local _wf = io.open(_wrap, "w")
+      if _wf then
+        for _, _ct in ipairs(_inst_code_ctx) do _wf:write(_ct, "\n") end
+        _wf:write("include(\"" .. tostring(rec.script) .. "\")\n")
+        _wf:close()
+      end
+      local _rel = rel_or_abs(builddir, _wrap)
+      iw("\t$(Q)$(CFAKE_EXECUTABLE) -P " .. _rel .. "\n")
     elseif rec.kind == "EXPORT_INSTALL" then
       local dest = rec.destination or "lib/cmake"
       local fname = rec.file or (rec.export .. ".cmake")
