@@ -199,6 +199,7 @@ local function truthy(v)
   return true
 end
 local classify_source
+local compute_target_location
 local script_mode_command
 S.truthy = truthy
 local cache_vars = {}
@@ -5916,7 +5917,7 @@ reg("set_directory_properties", function(args)
 end)
 
 local target_filename_fwd = nil
-local function compute_target_location(t, cfg)
+compute_target_location = function(t, cfg)
   if t.imported then
     local loc = t.props["IMPORTED_LOCATION_" .. tostring(cfg or "")] or t.props.IMPORTED_LOCATION or ""
     if loc == "" then
