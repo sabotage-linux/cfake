@@ -7072,6 +7072,9 @@ reg("target_link_libraries", function(args)
   for i = 2, #args do
     local a = tostring(args[i])
     if a == "PRIVATE" or a == "PUBLIC" or a == "INTERFACE" then cur = a
+    elseif a == "LINK_PUBLIC" then cur = "PUBLIC"
+    elseif a == "LINK_PRIVATE" then cur = "PRIVATE"
+    elseif a == "LINK_INTERFACE_LIBRARIES" then cur = "INTERFACE"
     elseif a == "debug" or a == "optimized" or a == "general" then -- ignore config qualifier, keep next lib
     elseif a == "$<LINK_ONLY>" then
     else
