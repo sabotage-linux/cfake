@@ -6695,9 +6695,9 @@ reg("add_custom_command", function(args, ctx)
     elseif a == "COMMAND" then mode = "COMMAND"; i = i + 1
     elseif a == "TARGET" then target_mode = args[i+1]; mode = "TARGET"; i = i + 2
     elseif a == "POST_BUILD" or a == "PRE_BUILD" or a == "PRE_LINK" then mode = "PHASE"; i = i + 1
-    elseif a == "COMMENT" then comment = args[i+1]; i = i + 2
-    elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; i = i + 2
-    elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then i = i + 2
+    elseif a == "COMMENT" then comment = args[i+1]; mode = nil; i = i + 2
+    elseif a == "WORKING_DIRECTORY" then workdir = args[i+1]; mode = nil; i = i + 2
+    elseif a == "DEPFILE" or a == "JOB_POOL" or a == "JOB_SERVER_AWARE" then mode = nil; i = i + 2
     elseif a == "VERBATIM" then verbatim = true; i = i + 1
     elseif a == "USES_TERMINAL" or a == "COMMAND_EXPAND_LISTS" or a == "DEPENDS_EXPLICIT_ONLY" then
       if a == "COMMAND_EXPAND_LISTS" then expand_lists = true end
