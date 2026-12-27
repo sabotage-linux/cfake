@@ -12422,6 +12422,15 @@ local function find_kind(args, kind)
   end
   if kind == "program" then
     for _, n in ipairs(names) do
+      -- CMAKE_PREFIX_PATH is searched before PATH, with the bin/sbin
+      -- suffixes typical for installed prefixes (zig-config: LLVM's
+      -- llvm-config lives in the prefix given by -DCMAKE_PREFIX_PATH).
+      for _, _pb in ipairs(_prefix_bases) do
+        for _, _sub in ipairs({"bin", "sbin"}) do
+          local _cand = _prefix_join(_pb, _sub) .. "/" .. tostring(n)
+          if file_exists(_cand) then _find_set(var, _cand); _scope_set(cur_scope(), var, _cand); return end
+        end
+      end
       if not _no_default then
         local out, rc = repl.execute({"sh", "-c", "command -v '" .. tostring(n):gsub("'", "'\\''") .. "'"})
         out = (out or ""):gsub("%s+$", "")
