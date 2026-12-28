@@ -14614,8 +14614,13 @@ S._apply_static_topo = function(root, out)
   for _, tok in ipairs(out) do
     if type(tok) == "string" and set[tok] then
       if not placed then
+        -- First archive slot holds the whole topological order.
         for _, tt in ipairs(toks) do newout[#newout+1] = tt end
         placed = true
+      else
+        -- A later occurrence of an archive is a project-declared
+        -- repeat (graphite2 links its base archive twice); keep it.
+        newout[#newout+1] = tok
       end
     else
       newout[#newout+1] = tok
