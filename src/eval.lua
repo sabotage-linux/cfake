@@ -18778,11 +18778,13 @@ function repl_emit_files(srcdir, builddir)
           local props = {}
           if mod then props[#props+1] = 'INTERFACE_PKGCONFIG_MODULE "' .. mod .. '"' end
           if #plainlibs > 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. '"' end
-          if not mod and #plainlibs == 0 then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "-l' .. tostring(oname or _ename) .. '"' end
+          -- A header-only INTERFACE target has no artifact to link.
+          local _is_iface = (t.type == "INTERFACE" or t.type == "INTERFACE_LIBRARY")
+          if not mod and #plainlibs == 0 and not _is_iface then props[#props+1] = 'INTERFACE_LINK_LIBRARIES "-l' .. tostring(oname or _ename) .. '"' end
           if not mod and #plainlibs > 0 and (t.type == "STATIC_LIBRARY" or t.type == "SHARED_LIBRARY" or t.type == "MODULE_LIBRARY" or t.type == "OBJECT_LIBRARY") then
             props[#props+1] = 'INTERFACE_LINK_LIBRARIES "' .. table.concat(plainlibs, ";") .. ';-l' .. tostring(oname or _ename) .. '"'
           end
-          if not mod then props[#props+1] = 'INTERFACE_LINK_DIRECTORIES "${_IMPORT_PREFIX}/lib"' end
+          if not mod and not _is_iface then props[#props+1] = 'INTERFACE_LINK_DIRECTORIES "${_IMPORT_PREFIX}/lib"' end
           if #incs > 0 then props[#props+1] = 'INTERFACE_INCLUDE_DIRECTORIES "' .. table.concat(incs, ";") .. '"' end
           if #props > 0 then lines[#lines+1] = "set_target_properties(" .. ns .. _ename .. " PROPERTIES " .. table.concat(props, " ") .. ")\n" end
         end
