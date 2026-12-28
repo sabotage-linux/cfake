@@ -1,203 +1,198 @@
-cfake
-=====
+# cfake
 
-Drop-in cmake replacement. C + Lua (vendored Lua 5.2.4 for development;
-the release build links system Lua, see Makefile USE_SYSTEM_LUA=1).
-The evaluator eval.lua is embedded into the binary at build time
-by a HOSTCC-built bin2c tool as source bytes. No file lookup and
-no /proc/self/exe tricks at run time.
-It evaluates CMakeLists.txt scripts and generates config.mak plus a
-standalone GNU Makefile. The generated Makefile never calls cfake.
+Drop-in replacement for CMake.
 
-Build (plain GNU make, no network, no generated files):
-  make -C cfake
-  make -C cfake install PREFIX=/usr/local DESTDIR=/tmp/stage
-System-Lua build:
-  make -C cfake USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...
-LuaJIT build (see memory note below):
-  make -C cfake USE_LUAJIT=1 LUAJIT_CFLAGS=... LUAJIT_LIBS=...
+cfake reads a project's `CMakeLists.txt` files, evaluates them exactly the
+way CMake does at configure time, and writes out the same two things a
+Linux builder needs:
 
-Lua engines and memory (measured on a full qt6 configure):
-Default engine is vendored Lua 5.2. A full qt6 configure
-(basic search mode) takes about 110 s wall on the test
-machine with peak RSS near 750 MB. System Lua 5.2 release
-builds measure in the same band.
-LuaJIT needs more RAM for large projects. Use LuaJIT only
-on a machine with more than 16 GB RAM. The shipped GC values
-stay at pause 110 and step multiplier 140. Small projects
-under a few hundred targets fit either engine in a few
-hundred MB.
+- `config.mak` - every cache variable, the toolchain, the install prefix
+  and the per-target flags, as plain make variables.
+- a standalone GNU `Makefile` - ready to be driven by the standard `make`.
 
-Use (recipe compatible; every -DCMAKE_WHATEVER is parsed):
-  cfake [options] [source-dir]
-  cfake -S <src> -B <build> -DNAME=value ...
-  cfake --prefix=<dir> ...   (alias for -DCMAKE_INSTALL_PREFIX)
-Options -Wno-dev, -G <gen>, --trace etc. are accepted and ignored.
+The generated build files do not need cfake again. Apart from the cases
+where a project itself asks for `cmake -P` at build time, the build is a
+pure GNU make build from that point on.
 
-Knob listing (ccmake-like):
-  cfake --list-vars [-DNAME=value ...] [source-dir]
-  cfake -L ...            (alias; --list-cache also accepted)
-Evaluates the project exactly like a configure run (probes included),
-writes no build files, and prints one TSV line per knob:
-  NAME<TAB>TYPE<TAB>VALUE<TAB>KIND<TAB>DOC
-TYPE is BOOL/STRING/PATH/... VALUE is the effective value (your -D wins,
-then the project default). KIND is option (option()), dependent
-(cmake_dependent_option(), with "[if: <condition>]" appended to DOC),
-cache (set(... CACHE ...)), define (only from your -D), or builtin
-(cfake's own CMAKE_* knobs).
-Options with a known set of accepted values append " [a, b, ...]"
-to the DOC field. The set comes from set_property(CACHE .. PROPERTY
-STRINGS ..), from upstream hardcoded lists (CMAKE_BUILD_TYPE), from
-STREQUAL comparisons against literals seen during evaluation, and
-from BOOL type (ON, OFF). Note CMAKE_BUILD_TYPE only names the
-per-config flag variables here; it injects no flags by design.
-So for a project like llama.cpp,
-GGML_AVX_VNNI shows up with its default and help text, ready to pass
-as -DGGML_AVX_VNNI=ON/OFF.
-Default prefix is /usr/local (autoconf rule). Empty -DCMAKE_INSTALL_PREFIX=
-stays empty (sabotage empty-prefix rule). "/." and "/" normalize to empty.
+cfake is written in C with an embedded Lua 5.2 evaluator. The binary has
+no runtime dependency on the source tree or on any CMake files.
 
-Toolchain comes only from the environment (blog5):
-  CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS
-  CROSS_COMPILE AR RANLIB STRIP LD NM OBJCOPY
-  PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
-CC/CXX may be multi-word ("triplet-gcc -L/root/lib -isystem /root/include").
-CMAKE_BUILD_TYPE is kept as a variable but adds no flags; optimization is
-whatever CFLAGS/CXXFLAGS say. No toolchain file exists. Probes compile or
-link test code with CC/CPPFLAGS/CFLAGS/LDFLAGS; they never run a target
-binary and never scan the host filesystem for headers or libraries.
-find_package uses package-specific Find modules/config files. With
-CFAKE_FIND_BASIC=ON (cache variable or environment) it first checks
-pkg-config and a direct -l<name> compiler link probe derived from the
-package name, and falls back to the package files if both fail. The
-fast path probes headers/libraries with the configured compiler so
-the toolchain include and lib paths are honoured, and creates the
-usual imported targets/compile usage. PKG_CONFIG overrides the
-pkg-config executable for all probes and pkg_check_modules calls.
+## Why
 
-Platform identity (target vs host), never uname:
-  CMAKE_SYSTEM_NAME / CMAKE_SYSTEM_PROCESSOR / CMAKE_SYSTEM_VERSION /
-  CMAKE_SYSTEM describe the TARGET and are derived at configure time from
-  the target compiler's own predefined macros ($CC $CPPFLAGS $CFLAGS -dM -E),
-  refined by $CC -dumpmachine. CMAKE_HOST_SYSTEM_* describe the HOST and
-  are derived the same way from HOSTCC (with no target flags). Upstream
-  cmake keeps the same split: CMAKE_SYSTEM_* is "the OS we build for"
-  (defaults to the host values only when nothing sets it), while
-  CMAKE_HOST_SYSTEM_* is "the OS cmake itself runs on" -- and upstream
-  only sets the target from the host via uname when no toolchain or
-  -DCMAKE_SYSTEM_NAME override exists. Here the target always comes from
-  the compiler, so cross builds and "gcc -m32" style flag tricks answer
-  correctly. -DCMAKE_SYSTEM_NAME=... and -DCMAKE_SYSTEM_PROCESSOR=...
-  on the command line override the probe and mark CMAKE_CROSSCOMPILING
-  TRUE, as a toolchain file would upstream. CMAKE_SYSTEM_VERSION is
-  empty unless passed explicitly (the kernel release of the build host
-  is a host fact, exposed only as CMAKE_HOST_SYSTEM_VERSION would be by
-  upstream, which we leave empty rather than calling uname -r).
-  UNIX/APPLE/WIN32/CYGWIN/MSYS/MINGW/MSVC follow the derived target name.
-  The raw relevant macro lines and both triplets land in config.mak as
-  comments / CMAKE_SYSTEM_TRIPLET / CMAKE_HOST_SYSTEM_TRIPLET.
+- Build software that ships CMakeLists.txt without installing CMake.
+- Configure runs in a fixed, predictable environment: all toolchain
+  information comes from environment variables, so the build can be
+  driven from a script or inside a chroot.
+- The result of a configuration is a normal `config.mak` plus `Makefile`
+  that any make user can read, edit a variable in, and run.
 
-HOST_TOOLS (Q4): set_target_properties(gen PROPERTIES HOST_TOOLS ON)
-compiles and links that target with HOSTCC/HOSTCXX and plain ar/ranlib.
-Native builds: no-op. Cross builds: other targets keep CC/CROSS_COMPILE.
-No second configure run is needed.
+## Building and installing
 
-Finding libraries and install(EXPORT) (Q6): nothing about where a library
-lives is hardcoded. With a properly configured compiler, "-lssl" links
-libssl wherever it is (the -L path comes from LDFLAGS), and pkg-config
-describes the same thing. Order is always: $PKG_CONFIG first (env
-PKG_CONFIG wins, then <triplet>-pkg-config, then pkg-config; honouring
-PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR), then a direct -l<name> link
-probe with the compiler as configured. install(EXPORT <set> DESTINATION
-<dir>) therefore writes a description only, one line per target:
-  # cfake-target: name=X type=SHARED pkgconfig=demofoo libs=-lm
-No absolute library path and no install prefix is baked into that file,
-so cross builds and DESTDIR stay correct. Consumer side find_package
-reads the description, asks $PKG_CONFIG for the module, and falls back
-to plain -l<name> plus the consumer's own CPPFLAGS/LDFLAGS. The format
-can grow a field whenever a real consumer needs one (see
-tests/demo-export/run.sh).
+```sh
+make
+make install PREFIX=/usr/local DESTDIR=/tmp/stage
+```
 
-cfake specific extensions
-------------------------------
-These are the repl-only knobs. Upstream cmake has no equivalent; recipes
-that use them need cfake (or a one-line patch where noted).
+Options:
 
-HOST_TOOLS / HOST_COMPILER (target property, Q4):
-  set_target_properties(gen PROPERTIES HOST_TOOLS ON)
-  Builds only that target with HOSTCC/HOSTCXX and plain ar/ranlib.
-  HOST_COMPILER ON is accepted as a spelling alias. No second configure.
+- `USE_SYSTEM_LUA=1 LUA_CFLAGS=... LUA_LIBS=...` builds against the
+  system Lua instead of the vendored one.
+- `USE_LUAJIT=1 LUAJIT_CFLAGS=... LUAJIT_LIBS=...` builds against
+  LuaJIT.
+- `LDFLAGS` defaults to `-static`, so the produced `cfake` binary runs
+  inside a chroot and on other machines too.
+- `make install` also installs `cmake` and `cpack` symlinks and the
+  module directory `share/cfake/modules`.
 
-INTERFACE_PKGCONFIG_MODULE (imported-target property):
-  set_target_properties(x PROPERTIES INTERFACE_PKGCONFIG_MODULE demofoo)
-  Tells the link closure to add $PKG_CONFIG --libs demofoo tokens.
-  Our EXPORT files set this from the pkgconfig= field of the description.
+## Usage
 
-CFAKE_PKGCONFIG_MODULE (target property, internal):
-  Same effect as INTERFACE_PKGCONFIG_MODULE for targets created by our
-  find_package fallback. Projects should use INTERFACE_PKGCONFIG_MODULE.
+The command line is compatible with CMake; recipes that call
+`cmake` work after replacing the program name.
 
-Compiler identity override (for bespoke compilers such as cproc, 8cc):
-  cfake identifies the compiler by predefined macros, like upstream.
-  An unknown compiler reports Unknown. It never guesses GNU.
-  To declare a compatibility surface, pass both variables:
-    -DCMAKE_C_COMPILER_ID=CPROC -DCMAKE_C_COMPILER_SIMULATE_ID=GNU
-    -DCMAKE_CXX_COMPILER_ID=CPROC -DCMAKE_CXX_COMPILER_SIMULATE_ID=GNU
-  Scripts that branch on the ID then see CPROC, while GNU-surface
-  checks (CMAKE_COMPILER_IS_GNUCC and friends) still pass through
-  the SIMULATE_ID. Versions come from the compiler itself.
+```sh
+cfake [options] [source-dir]
+cfake -S src -B build -DNAME=value ...
+cfake --prefix=/usr ...          # alias for -DCMAKE_INSTALL_PREFIX
+```
 
-CFAKE_FIND_BASIC (cache variable or environment, default OFF):
-  Prefer cheap package discovery before evaluating package-specific
-  Find<name>.cmake or <name>Config.cmake files. Probes pkg-config
-  (honouring PKG_CONFIG/PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR) and
-  a direct -l<name> compiler link probe, then falls back to package
-  files when they fail. With OFF the package files run first and the
-  probes remain the last resort. Compiler probes use CC/CPPFLAGS/
-  CFLAGS/LDFLAGS, so cross-toolchain paths stay authoritative.
+Options that do not apply here (`-Wno-dev`, `-G <generator>`, `--trace`,
+...) are accepted and ignored, so existing build scripts do not need to
+be edited. Every `-DCMAKE_WHATEVER=value` is parsed and available to the
+project.
 
-CFAKE_ALLOW_NETWORK (cache variable or environment, default OFF):
-  -DCFAKE_ALLOW_NETWORK=ON permits network downloads. The knob
-  gates file(DOWNLOAD ...) at configure time, ExternalProject_Add, and
-  the build-time helper scripts for llama.cpp UI assets and test models.
-  In all cases the download tool is curl. file(DOWNLOAD) honours STATUS
-  and EXPECTED_HASH. Without STATUS a failed download is a fatal error.
-  At build time the generated Makefile exports the knob from config.mak,
-  so a -P script sees the configure-time choice. Default OFF keeps the
-  no-network-during-build policy of blog 5.
+The generated build is used with plain make:
 
-CFAKE_VERBOSE=1 (environment):
-  Echoes every probe compile/link and pkg-config invocation on stderr.
-  The generated Makefile printf debugging equivalent is "make V=1".
+```sh
+cmake -S src -B build -DCMAKE_INSTALL_PREFIX=/usr
+make -C build -j8          # add V=1 for the command lines
+make -C build install DESTDIR=/tmp/stage
+```
 
-CFAKE_SHARE=<dir> (environment):
-  Directory holding modules/*.cmake. Defaults to
-  <exe-dir>/../share/cfake. eval.lua is embedded, so no share
-  lookup is needed for it.
+## Knob listing
 
-CFAKE_DEBUG_PARSE / CFAKE_DEBUG_INSTALL (environment, debug):
-  Dump parsed command nodes / install records on stderr. For developing
-  cfake itself; not part of the stable interface.
+A ccmake-like listing of everything the project lets you configure:
 
-The EXPORT description format (Q6), one line per installed target:
-  # cfake-target: name=X type=SHARED pkgconfig=<module> libs=<...>
-  # cfake-target: name=X type=STATIC fallback=-l<name> libs=<...>
-Fields: name, type, pkgconfig (module for $PKG_CONFIG), libs (plain
-link tokens, ;-joined), inc (interface include dirs, ;-joined; build and
-source tree paths are never written), fallback (-l<name> when there is
-no pkg-config module). Consumers: find_package(<name>) in cfake
-searches <prefix>/lib/cmake/<name>/ (and CMAKE_PREFIX_PATH equivalents)
-for *Targets.cmake and understands these lines.
+```sh
+cfake --list-vars [-DNAME=value ...] [source-dir]
+cfake -L ...                     # alias; --list-cache is also accepted
+```
 
-Divergences from upstream cmake:
-- No network: FetchContent, ExternalProject_Add, file(DOWNLOAD) fail loudly.
-- check_*_source_runs and try_run use compile-only probes (cross-safe).
-- file(GLOB) results freeze at configure time; re-run cfake after
-  adding sources. No build-time reconfigure callback exists.
-- Per-config flags (CMAKE_C_FLAGS_DEBUG etc.) are empty by design.
-- GNUInstallDirs here always uses lib, never lib64, and probes nothing.
+The project is evaluated exactly as for a configure run (probes
+included), no build files are written, and one TSV line is printed per
+knob:
 
-Chroot test example (sabotage-native):
-  CONFIG=/root/sabotage-root/config ./enter-chroot /bin/sh -c \
-    'cd /tmp && mkdir -p b && cd b && /src/cfake/cfake ...'
-Generated build: make -C <build> [-jN] [V=1]; make install DESTDIR=<stage>.
+```
+NAME	TYPE	VALUE	KIND	DOC
+```
+
+- `TYPE` is `BOOL`, `STRING`, `PATH`, ...
+- `VALUE` is the effective value: your `-D` wins, then the project
+  default.
+- `KIND` is `option` (from `option()`), `dependent` (from
+  `cmake_dependent_option()`), `cache` (from `set(... CACHE ...)`),
+  `define` (only given with `-D`), or `builtin` (cfake's own `CMAKE_*`
+  knobs).
+- `DOC` is the help text. When a knob has a known set of accepted values
+  they are appended as `[a, b, ...]`.
+
+## Toolchain and platform detection
+
+Everything about the toolchain comes from the environment:
+
+```
+CC CXX HOSTCC HOSTCXX CPPFLAGS CFLAGS CXXFLAGS LDFLAGS
+CROSS_COMPILE AR RANLIB STRIP LD NM OBJCOPY
+PKG_CONFIG PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+```
+
+`CC`/`CXX` may be multi-word, for example
+`"x86_64-linux-gnu-gcc -L/root/lib -isystem /root/include"`.
+`CMAKE_BUILD_TYPE` is kept as a variable and does not add optimisation
+flags; whatever `CFLAGS`/`CXXFLAGS` say is what the compiler gets.
+
+The target platform is derived from the target compiler's own predefined
+macros and `-dumpmachine`, never from `uname`:
+
+- `CMAKE_SYSTEM_NAME`, `CMAKE_SYSTEM_PROCESSOR` describe the target.
+- `CMAKE_HOST_SYSTEM_NAME`, `CMAKE_HOST_SYSTEM_PROCESSOR` describe the
+  host (from `HOSTCC`).
+- `UNIX`, `APPLE`, `WIN32`, `MINGW`, ... follow the target.
+- `-DCMAKE_SYSTEM_NAME=...` on the command line marks the build as
+  crossing, as a toolchain file would upstream.
+
+Cross builds therefore work from flags alone: building with
+`CC="gcc -m32"` or a cross compiler with a sysroot gives the right
+answers without a toolchain file.
+
+Feature probes compile and link small programs with the configured
+compiler. They never execute the produced binary and never scan the
+host filesystem for libraries.
+
+## Packages, libraries and installs
+
+`find_package()` uses package-specific `Find<name>.cmake` and
+`<name>Config.cmake` files. `pkg-config` is consulted first; a direct
+`-l<name>` link probe with the configured compiler is the fallback.
+Compiler probes use your `CPPFLAGS`/`LDFLAGS`, so paths from a cross
+toolchain stay authoritative.
+
+`install(EXPORT ...)` writes a self-contained description of the
+installed targets. Nothing about where a library lives is hardcoded and
+no install prefix is baked in, so `DESTDIR` and cross builds stay
+correct.
+
+## cfake extensions
+
+These knobs have no upstream CMake equivalent. Projects that use them
+need cfake.
+
+- `set_target_properties(<target> PROPERTIES HOST_TOOLS ON)` - build and
+  link that target with `HOSTCC`/`HOSTCXX` and the host `ar`/`ranlib`.
+  Useful for generator tools in a cross build. No second configure run
+  is needed. `HOST_COMPILER ON` is accepted as an alias.
+- `set_target_properties(<target> PROPERTIES
+  INTERFACE_PKGCONFIG_MODULE <module>)` - add `pkg-config --libs`
+  tokens for that module to the link line.
+- `-DCMAKE_C_COMPILER_ID=CPROC -DCMAKE_C_COMPILER_SIMULATE_ID=GNU` (and
+  the CXX pair) - declare a compiler's compatibility surface for
+  bespoke compilers. Scripts see the given ID while GNU checks still
+  pass through the simulated ID.
+
+Environment knobs:
+
+- `CFAKE_FIND_BASIC=ON` - prefer pkg-config and a direct `-l<name>`
+  compiler probe over package-specific `Find`/config files; the files
+  remain the fallback. Also read as a cache variable set with `-D`.
+- `CFAKE_ALLOW_NETWORK=ON` - allow network downloads during configure
+  and build (`file(DOWNLOAD)`, `ExternalProject_Add`, asset fetch
+  scripts). Off by default: a build never touches the network.
+- `CFAKE_VERBOSE=1` - echo every probe and pkg-config invocation on
+  stderr.
+- `CFAKE_SHARE=<dir>` - directory holding `modules/*.cmake`. Defaults
+  to `<exe-dir>/../share/cfake`.
+
+## Differences from CMake
+
+- No network at configure time. `FetchContent`, `ExternalProject_Add`
+  and `file(DOWNLOAD)` fail unless `CFAKE_ALLOW_NETWORK=ON`.
+- `check_*_source_runs` and `try_run` use compile-only probes, which
+  keeps cross builds safe.
+- `file(GLOB)` results are fixed at configure time. Re-run cfake after
+  adding source files.
+- Per-config flag variables (`CMAKE_C_FLAGS_DEBUG`, ...) are empty;
+  flags come from the environment.
+- `GNUInstallDirs` uses `lib`, never `lib64`.
+- The default install prefix is `/usr/local`. An explicitly empty
+  `-DCMAKE_INSTALL_PREFIX=` stays empty; `/` and `/.` normalise to
+  empty.
+
+## Generated build files
+
+- `config.mak` holds the cache, the toolchain and the install prefix.
+  Changing a variable there and re-running `make` is a normal workflow.
+- The `Makefile` has the usual targets: `all`, `install`, `clean`,
+  `test`, plus per-target rules. `make V=1` prints the full command
+  lines.
+- When a project's custom command asks for `cmake -P`, the rule runs
+  `$(CFAKE_EXECUTABLE)`, which `config.mak` points at the cfake binary
+  used for the configuration.
