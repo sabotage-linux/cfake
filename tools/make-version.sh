@@ -25,4 +25,11 @@ fi
   printf '#define CFAKE_VERSION "%s"\n' "$VERSION"
   printf '#define CFAKE_VERSION_FULL "%s"\n' "$DESC"
 } > src/version.h.tmp
-mv src/version.h.tmp src/version.h
+# Only replace the header when the text changed. Moving it in
+# unconditionally would touch version.h on every make run and make
+# every object out of date (a plain "make install" recompiled all).
+if cmp -s src/version.h.tmp src/version.h; then
+  rm -f src/version.h.tmp
+else
+  mv src/version.h.tmp src/version.h
+fi

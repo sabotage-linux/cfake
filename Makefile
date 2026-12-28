@@ -45,13 +45,13 @@ src/version.h: VERSION FORCE
 	@sh tools/make-version.sh
 
 ifeq ($(USE_LUAJIT),1)
-cfake: $(OBJS) src/eval_data.o .lua-flavour-record
+cfake: $(OBJS) src/eval_data.o
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUAJIT_LIBS) -lm -ldl
 else ifeq ($(USE_SYSTEM_LUA),1)
-cfake: $(OBJS) src/eval_data.o .lua-flavour-record
+cfake: $(OBJS) src/eval_data.o
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUA_LIBS) -lm -ldl
 else
-cfake: $(OBJS) src/eval_data.o $(LUA_OBJS) .lua-flavour-record
+cfake: $(OBJS) src/eval_data.o $(LUA_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) src/eval_data.o $(LUA_OBJS) -lm -ldl
 endif
 
@@ -80,10 +80,14 @@ LUA_FLAVOUR := $(if $(USE_LUAJIT),luajit,$(if $(USE_SYSTEM_LUA),system,vendored)
 _STORED_FLAVOUR := $(shell cat .lua-flavour 2>/dev/null)
 ifneq ($(_STORED_FLAVOUR),$(LUA_FLAVOUR))
 $(OBJS): FORCE
+cfake: .lua-flavour
 endif
-.PHONY: .lua-flavour-record
-.lua-flavour-record: FORCE
-	@printf '%s\n' '$(LUA_FLAVOUR)' > .lua-flavour.tmp && mv .lua-flavour.tmp .lua-flavour
+# Real file, rewritten only when the flavour text changes, so an
+# unchanged flavour does not force a relink on every make run.
+.lua-flavour: FORCE
+	@printf '%s\n' '$(LUA_FLAVOUR)' > .lua-flavour.tmp; \
+	 if cmp -s .lua-flavour.tmp .lua-flavour; then rm -f .lua-flavour.tmp; \
+	 else mv .lua-flavour.tmp .lua-flavour; fi
 FORCE:
 
 # Embed eval.lua as a C array. Works for every Lua flavour: the bytes
