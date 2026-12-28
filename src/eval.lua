@@ -7023,7 +7023,7 @@ reg("target_include_directories", function(args)
     for _, x in ipairs(list) do out[#out+1] = x end
     return out
   end
-  local function resolve_dirs(list)
+  local function resolve_dirs(list, keep_inst)
     local out = {}
     local _fl = {}
     for _, x in ipairs(list) do
@@ -7033,7 +7033,13 @@ reg("target_include_directories", function(args)
       if _bi ~= nil then
         for _, _pp in ipairs(list_of(_bi)) do _fl[#_fl+1] = _pp end
       elseif _ii ~= nil then
-        -- drop install interface dirs at build time
+        -- drop install interface dirs at build time, but remember them
+        -- for the installed export file (INTERFACE_INCLUDE_DIRECTORIES
+        -- relative to the prefix).
+        if keep_inst then
+          t.includes_inst = t.includes_inst or {}
+          for _, _pp in ipairs(list_of(_ii)) do t.includes_inst[#t.includes_inst+1] = _pp end
+        end
       else
         for _, part in ipairs(list_of(_xs)) do _fl[#_fl+1] = part end
       end
@@ -7050,14 +7056,14 @@ reg("target_include_directories", function(args)
   end
   if _before then
     t.includes_priv = _prepend(t.includes_priv, resolve_dirs(items.PRIVATE))
-    local _pub = resolve_dirs(items.PUBLIC)
+    local _pub = resolve_dirs(items.PUBLIC, true)
     t.includes_priv = _prepend(t.includes_priv, _pub)
     t.includes_pub = _prepend(t.includes_pub, _pub)
-    t.includes_pub = _prepend(t.includes_pub, resolve_dirs(items.INTERFACE))
+    t.includes_pub = _prepend(t.includes_pub, resolve_dirs(items.INTERFACE, true))
   else
     for _, x in ipairs(resolve_dirs(items.PRIVATE)) do t.includes_priv[#t.includes_priv+1] = x end
-    for _, x in ipairs(resolve_dirs(items.PUBLIC)) do t.includes_priv[#t.includes_priv+1] = x; t.includes_pub[#t.includes_pub+1] = x end
-    for _, x in ipairs(resolve_dirs(items.INTERFACE)) do t.includes_pub[#t.includes_pub+1] = x end
+    for _, x in ipairs(resolve_dirs(items.PUBLIC, true)) do t.includes_priv[#t.includes_priv+1] = x; t.includes_pub[#t.includes_pub+1] = x end
+    for _, x in ipairs(resolve_dirs(items.INTERFACE, true)) do t.includes_pub[#t.includes_pub+1] = x end
   end
 end)
 reg("target_compile_definitions", function(args)
@@ -18761,6 +18767,11 @@ function repl_emit_files(srcdir, builddir)
             else plainlibs[#plainlibs+1] = "-l" .. sx end
           end
           local incs = {}
+          for _, x in ipairs(t.includes_inst or {}) do
+            local _ix = tostring(x)
+            if _ix:sub(1,1) ~= "/" and _ix:sub(1,2) ~= "$" then _ix = "${_IMPORT_PREFIX}/" .. _ix:gsub("^/+", "") end
+            incs[#incs+1] = _ix
+          end
           for _, x in ipairs(t.includes_pub or {}) do
             local sx = tostring(x)
             local _bi = sx:match("^%$<BUILD_INTERFACE:(.*)>$") or sx:match("^%$<BUILD_LOCAL_INTERFACE:(.*)>$")
